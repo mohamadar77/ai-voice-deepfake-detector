@@ -1,8 +1,8 @@
 # Architecture and delivery decisions
 
 Owner: Mohamad Abo-Ras. Planned 6 October 2026; restructured 27 October 2026;
-reconciled 16 December 2026. Presented 5 November 2026; signed off for release as
-`v0.1.0` (see [`roadmap.md`](roadmap.md)).
+reconciled 16 December 2026. Presented 5 November 2026; released as `v0.1.0` on
+16 December 2026 (see [`roadmap.md`](roadmap.md)).
 
 This is the architecture and scope addendum to the frozen final proposal
 (`AI_Voice_Deepfake_Detector_Final_Project_Proposal.docx`; see "Proposal and document

@@ -132,8 +132,8 @@ reproducible environment.
 
 ## Release process
 
-Phase 1 was presented on 5 November 2026 and signed off by the owner on 16 December for
-release as `v0.1.0`. The sign-off record, waivers and remaining items live in
+Phase 1 was presented on 5 November 2026, then signed off by the owner and released as
+`v0.1.0` on 16 December. The sign-off record, waivers and remaining items live in
 `TODO-Plan.md` and `docs/roadmap.md`. This governance guide does not close any task,
 authorize a waiver or create a release.
 

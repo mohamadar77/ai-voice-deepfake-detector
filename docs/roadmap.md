@@ -15,17 +15,18 @@ detector, and scientifically demonstrate where it succeeds, where it fails, and 
 - **Phase 1, graduation release (presented 5 November 2026).** A working
   end-to-end system, correct methodology, experiments with recorded seeds and
   configurations, measured results and failure analysis, a demo and a presentation.
-  Correctness is never traded for the deadline. Signed off on 16 December 2026 for
-  release as `v0.1.0` (see below).
+  Correctness is never traded for the deadline. Released as
+  [`v0.1.0`](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases/tag/v0.1.0)
+  on 16 December 2026.
 - **Phase 2, post-graduation research.** Everything in
   [`research-backlog.md`](research-backlog.md). Not started in Phase 1.
 
 ## Where the project stands (16 December 2026)
 
-**Presented, and signed off for release as `v0.1.0`.** The presentation was delivered
+**Presented, and released as `v0.1.0`.** The presentation was delivered
 on **5 November 2026** (owner, recorded 2026-11-06; no repository artifact records the
 event). On 16 December the owner approved three dated waivers (W1-W3), four deviations
-(D1-D4) and the release choices. The release is out once the tag exists. The feature
+(D1-D4) and the release choices, and `v0.1.0` was published the same day. The feature
 freeze (26 October) has passed: no new models, datasets or extensions. Milestones G0 to
 G3 are complete in substance. G4 is partly delivered and G5 is waived:
 
@@ -36,7 +37,7 @@ G3 are complete in substance. G4 is partly delivered and G5 is waived:
 | G2 CNN and protocol freeze | Four CNN runs (clean and augmented, two seeds), robustness spec with silence-trim diagnostic, all-candidate FROZEN record | `reports/evaluation_freeze_g2.json` |
 | G3 locked evaluation and demo | Locked scoring and report REPORTED 18 Oct; deployed model recorded 20 Oct; serving API, Streamlit UI, Docker image, latency benchmark and container parity; model card draft | [`evaluation-results-g2.md`](evaluation-results-g2.md), [`deployed-model-decision.md`](deployed-model-decision.md), [`model-card.md`](model-card.md) |
 | G4 release and verification | **Partly delivered, after the date.** Demo record 6 Nov; fresh-checkout run of data preparation and the baseline 16 Dec. CNN retraining and the locked re-score are waived (W2) | [`reproduction.md`](reproduction.md), [`data.md`](data.md); [#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107), [#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108), [#109](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/109), [#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110), [#112](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/112) stay open |
-| G5 rehearsal and backup | **Waived 16 Dec (W3).** No rehearsal, backup recording or fallback check is recorded | Decisions table in [`../TODO-Plan.md`](../TODO-Plan.md); [#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111) closes with the tag |
+| G5 rehearsal and backup | **Waived 16 Dec (W3).** No rehearsal, backup recording or fallback check is recorded | Decisions table in [`../TODO-Plan.md`](../TODO-Plan.md); [#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111) closed with the release |
 | Presentation | **Delivered 5 Nov 2026** | Owner statement, recorded 2026-11-06; not corroborated by a repository artifact |
 
 Two items planned for G2 were not delivered: the EDA / exclusion report with the
@@ -45,25 +46,23 @@ shortcut-only baseline (#6, waiver W1) and the training-fitted PCA / K-means dia
 threshold, checkpoint or locked number
 ([`evaluation-protocol.md`](evaluation-protocol.md) section 8).
 
-## Remaining work to close Phase 1
+## Open after the release
 
-1. **Verify the release commit, then tag it** ([#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111)):
-   CI green, the full test suite on Linux VM, and the hygiene sweep. The owner gives
-   the go-ahead for the tag and the release notes.
+Phase 1 is closed. None of these blocks it, and the `v0.1.0` tag is not moved or reused:
+a correction goes into a new version.
+
+1. **Review the serving code** ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)), which handles
+   uploads.
 2. **Complete the record where it is still possible (owner).** The demo clip counts, the
    own-voice clip's score on the day and the prompt author
    ([#109](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/109)); the presenting laptop's architecture, whose container was never
    parity-checked against the `linux/amd64` evaluation build
    ([#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108)); and the dataset mirror URL
    ([#112](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/112)) in [`data.md`](data.md).
-
-These stay open after the release and do not block it:
-
-- The rest of the fresh-checkout reproduction: CNN training, the locked evaluation and
-  the report ([#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107), waiver W2).
-- The model card's open items; it is released marked DRAFT
-  ([#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110)).
-- The serving code review ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)).
+3. **The rest of the fresh-checkout reproduction:** CNN training, the locked evaluation and
+   the report ([#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107), waiver W2).
+4. **The model card's open items;** it was released marked DRAFT
+   ([#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110)).
 
 ## Optional, and never required for sign-off
 
@@ -107,4 +106,4 @@ a deviation, and the presentation has been rehearsed.
 
 **Amended 16 December 2026 (owner, waiver W3).** The rehearsal condition is waived: the
 presentation has been delivered and no rehearsal is recorded. The three unmet acceptance
-lines have dated waivers (W1-W3), so Phase 1 is done when `v0.1.0` is tagged.
+lines have dated waivers (W1-W3). With `v0.1.0` tagged on the same day, Phase 1 is done.

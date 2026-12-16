@@ -4,7 +4,7 @@ Owner: Mohamad Abo-Ras. Created 13 October 2026.
 
 Phase 1 is the graduation release. It was **presented on 5 November 2026** and
 delivers a complete, scientifically credible AI application with a demonstration. It
-was signed off on 16 December 2026 for release as `v0.1.0`, with three waivers: see
+was released as `v0.1.0` on 16 December 2026, with three waivers: see
 [`../TODO-Plan.md`](../TODO-Plan.md) for the sign-off record and
 [`roadmap.md`](roadmap.md) for what stays open. The Phase 1 evidence stays frozen.
 

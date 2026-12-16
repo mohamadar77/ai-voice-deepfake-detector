@@ -2,8 +2,8 @@
 
 Owner: Mohamad Abo-Ras  
 Created: 4 October 2026  
-Presented: 5 November 2026 (owner, recorded 2026-11-06). Release: `v0.1.0`, see the sign-off record at the end  
-Last reconciled with the repository: 16 December 2026 (release sign-off). Previous reconciliations: 6 November 2026 (after the presentation; see `reports/documentation-reconciliation-step2a.md`) and 27 October 2026 (documentation cleanup; see [docs/README.md](docs/README.md))
+Presented: 5 November 2026 (owner, recorded 2026-11-06). Released: [`v0.1.0`](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases/tag/v0.1.0), 16 December 2026  
+Last reconciled with the repository: 16 December 2026 (after the release). Previous reconciliations: 6 November 2026 (after the presentation; see `reports/documentation-reconciliation-step2a.md`) and 27 October 2026 (documentation cleanup; see [docs/README.md](docs/README.md))
 
 Build and evaluate a reproducible detector for human versus synthesized or voice converted speech. Compare an MFCC feature baseline with a Convolutional Neural Network (CNN), study unfamiliar attacks and audio distortions, and demonstrate a working application.
 
@@ -56,7 +56,7 @@ shown; what is still owed is in the [roadmap](docs/roadmap.md). The G4/G5 issues
 | Open | [#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108) | Decide and record the presentation machine; verify container + venue path there | G4 | §10 |
 | Open | [#109](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/109) | Record the demo set (consented own voice + synthetic clips) with tool, version and terms | G4 | §9/§13 |
 | Open | [#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110) | Finalize the model card or keep it DRAFT | G4 | §10 |
-| Open | [#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111) | Rehearsal, offline fallback, backup recording and release tag | G5 | §13 |
+| Done | [#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111) | Release tag. Rehearsal, offline fallback and backup recording were waived, not done (W3) | G5 | §13 |
 | Open | [#112](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/112) | Record the exact `dataset.zip` mirror download URL in `docs/data.md` | G4 | §2 |
 | Open (findings) | [#83](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/83), [#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84), [#103](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/103) | Threshold non-transfer, silence-cue reliance, own-voice false alarm (anecdotal) | n/a | §8/§13 |
 | Open (review) | [#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89) | `/code-review` of the merged serving slice | n/a | §9 |
@@ -82,25 +82,21 @@ changes a locked result.
 | 27 October-1 November | **Partly delivered, after the date.** Presenting machine and demo set recorded 6 Nov; fresh-checkout run of data preparation and the baseline 16 Dec. #107-#110 and #112 stay open for the rest | G4: release and slides | Deck and speaker notes exist and were corrected on 27 Oct and 3 Nov. CNN retraining and the locked re-score are waived (W2); container parity on the presenting laptop was never run |
 | 2-4 November | **Waived 16 Dec (W3)** | G5: rehearsal and backup | No rehearsal, backup recording or offline-fallback verification is recorded anywhere in the repository |
 | 5 November | **Delivered** (owner, recorded 2026-11-06) | Presentation | Owner statement only; no repository artifact records the event (no tag, no commit after 3 Nov). Delivered with G4/G5 open |
-| after 5 November | **Signed off for release as `v0.1.0`** (owner, 16 Dec) | Release and sign-off | Sign-off record below. Three acceptance lines are waived with dated reasons (W1-W3) and four deviations recorded (D1-D4). The release is out once the tag exists (#111) |
+| after 5 November | **Released as [`v0.1.0`](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases/tag/v0.1.0)**, 16 Dec | Release and sign-off | Sign-off record below. Three acceptance lines are waived with dated reasons (W1-W3) and four deviations recorded (D1-D4) |
 
 Budget: estimated 110–150 focused hours, approximately 140–190 with 25% contingency, plus unattended compute. Record actual owner availability at G0; the date is not a feasibility guarantee. **13 October:** G1 slipped about 4 days and the 25% contingency is spent. Owner focused hours per week are still unrecorded and must be recorded now. The cut list is in the roadmap/review.
 
 ## Next actions (16 December 2026)
 
-The owner settled the release decision on 16 December: three waivers, four deviations
-and the release choices are in the decisions table at the end. What is left for
-Phase 1, in order:
+Phase 1 is released as [`v0.1.0`](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases/tag/v0.1.0). Nothing below blocks it. The tag is not moved or
+reused: a correction goes into a new version.
 
-1. Verify the release commit (CI, full suite on Linux VM, hygiene sweep), then tag
-   `v0.1.0` and publish the release notes on the owner's go-ahead (#111, §13).
+1. Review the serving code, which handles uploads (#89).
 2. Add what only the owner knows, if it can still be recovered: the demo clip counts,
    the own-voice clip's score on the day, the prompt author and the presenting laptop's
    architecture (#108, #109), and the `dataset.zip` mirror URL (#112, §2).
-
-Open, but not blocking the release: the EDA work (#6), the rest of the fresh-checkout
-reproduction (#107), the model card's open items (#110) and the serving code review
-(#89).
+3. Open for later: the EDA work (#6), the rest of the fresh-checkout reproduction (#107)
+   and the model card's open items (#110).
 
 ## 1. Repository and environment
 
@@ -318,14 +314,14 @@ ASVspoof 2021 DF/WaveFake, frozen audio transformers, LSTM/extra classifiers, cl
 - [x] Describe lessons learned and future work based on measured results. (Slide 12 in outline: 6 findings + Phase 2 list.)
 - [x] Prepare a presentation of at most 12 minutes; show ideas, plots and behavior rather than code. **2026-10-20:** 12-slide outline in `docs/presentation-outline.md` with speaker notes and time allocations; the 12-slide HTML deck `docs/presentation.html` exists (slides v0, PR #105) and was synchronized with the outline on 2026-10-27, then corrected again on 2026-11-03 (PR #122/#123: slide 10's invalid-input beat called for an MP3 upload the Streamlit uploader cannot accept; the beat now uses `too_short.wav` and `digital_silence.wav` through the UI with MP3 rejection shown via `curl`). The deck was delivered on 2026-11-05. **Changed after delivery, 2026-11-06:** slide 10 gained the `Voice by Ondoku3.com` credit that Ondoku3's free tier requires and that the delivered deck did not carry, so the file now differs from what the audience saw in that one respect ([`docs/data.md`](docs/data.md), "Ondoku3 terms"). Timing was never rehearsed on the record (#111).
 - [x] Allocate approximately 1 minute motivation, 2 data, 2 methods, 3 results, 2 demo, 1 conclusions and 1 buffer. See outline.
-- [ ] Freeze features and organize release artifacts. Features were frozen on 26 October. The release is `v0.1.0` (see the sign-off record); the bundle archive stays private (#110).
+- [x] Freeze features and organize release artifacts. Features were frozen on 26 October. Released as `v0.1.0` on 16 December 2026; the bundle archive stays private (#110).
 - [x] Test demonstration startup and prepared samples on the presentation machine. **Done 2026-11-05** (owner record, 2026-11-06): the presenting laptop ran the image and the prepared clips locally and served live requests, so startup and samples were exercised on the machine that presented. Not a substitute for the clean-startup measurement G4 asked for - image size, cold start and container parity were never recorded there ([#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108)), and the earlier figures are from `Linux VM`.
 - [ ] Prepare a short backup recording, saved plots and a local fallback. The demo runs remotely over an SSH tunnel to the host, so the local fallback is the presentation image, frozen bundle and demo clips loaded on the laptop's Docker (`docker save`/`load`, `linux/amd64`), verified offline with score parity in G4. **Partial:** `scripts/demo_backup.py` generates pre-scored fallback JSON; needs host run. Waived: W3 (owner, 2026-12-16).
 - [x] Check every number in the deck, outline, model card and root README against `docs/evaluation-results-g2.md` and the committed freeze record. Done 2026-10-27: the pooled table re-derives exactly from its own confusion counts; the five thresholds, the deployed bundle hash (also the `configs/serving.yaml` pin), the freeze-record file hash `cfd1406c…`, manifest-hash and commit prefixes all match; the selection-rule means recompute. The sweep found and fixed three deck errors (CNN block 3 has no max-pool, so its output is 64×16×100; the augmentation probabilities are nested, about 25% of clips per transform per epoch, not 50%; A17 is not the hardest attack for `cnn_augmented_seed1`, A10 is) and replaced "roughly in half" with the measured 41–66% reduction.
-- [ ] Numbers that cannot be checked from the repository. These were to be confirmed against the host outputs **before** the presentation; the talk was given on 5 November without a recorded confirmation, so they were open again for the release. **Confirmed 2026-12-16 from the retained archive:** the locked report hash, the 574 bona fide threshold clips and 4.88% achieved FPR, and the development EER table. **Still unconfirmed**, and marked so in the release notes: the latency, memory, cold-start, image-size and package-count figures. The original list: the per-input-type latency figures, p99, peak RSS, cold start, container memory, image size and package count (`reports/latency_benchmark.json` and the Docker logs are not committed); the threshold set's 574 bona fide clips and 4.88% achieved FPR and the development EER table (run records on the host); the latency request count (see §10); the locked report JSON itself (hash `c0116ce2…`, on the host and in the archive).
+- [ ] Numbers that cannot be checked from the repository. These were to be confirmed against the host outputs **before** the presentation; the talk was given on 5 November without a recorded confirmation, so they were open again for the release. **Confirmed 2026-12-16 from the retained archive:** the locked report hash, the 574 bona fide threshold clips and 4.88% achieved FPR, and the development EER table. **Confirmed the same day from the original output files on the host:** every latency figure, the request count, peak RSS and the container parity result. A fresh install gave the same 91 packages, and a rebuilt image was 4.81 GB against the published 4.82 GB. **Cannot be confirmed**, because no output was kept: cold start, warm-up times and container memory. The original list: the per-input-type latency figures, p99, peak RSS, cold start, container memory, image size and package count (`reports/latency_benchmark.json` and the Docker logs are not committed); the threshold set's 574 bona fide clips and 4.88% achieved FPR and the development EER table (run records on the host); the latency request count (see §10); the locked report JSON itself (hash `c0116ce2…`, on the host and in the archive).
 - [ ] Rehearse and time the presentation, at least twice. No rehearsal is recorded; the presentation was delivered on 5 November without one on the record (#111). Waived: W3 (owner, 2026-12-16).
-- [ ] Release hygiene sweep at the tag: no secrets, `.env`, local absolute paths, raw or private audio, checkpoints or databases in Git. Partial check 2026-10-27 on tracked files: no audio, checkpoint, database, `.env` or `.DS_Store` files; the one local absolute path in this file was removed; `scripts/demo_setup.sh` and `scripts/setup_linux-vm.sh` still contain host-side `/root/...` paths, which are host paths, not personal data. Repeat at the tag.
-- [ ] Tag the final release and fill in the sign-off record at the end of the Final acceptance checklist (commit, model version, manifest hash and the other listed fields).
+- [x] Release hygiene sweep at the tag: no secrets, `.env`, local absolute paths, raw or private audio, checkpoints or databases in Git. Partial check 2026-10-27 on tracked files: no audio, checkpoint, database, `.env` or `.DS_Store` files; the one local absolute path in this file was removed; `scripts/demo_setup.sh` and `scripts/setup_linux-vm.sh` still contain host-side `/root/...` paths, which are host paths, not personal data. **Done on the release commit, 2026-12-16:** no audio, model, database or `.env` files, and a pattern search (which skips `uv.lock`) found no credentials, personal paths, private IP addresses or real hostname.
+- [x] Tag the final release and fill in the sign-off record at the end of the Final acceptance checklist (commit, model version, manifest hash and the other listed fields). **Done 2026-12-16:** `v0.1.0`.
 
 ## Final acceptance checklist
 
@@ -345,24 +341,24 @@ Any acceptance line that is waived rather than met needs a reason, its impact an
 ### Release sign-off record
 
 **Status 2026-12-16: complete for release `v0.1.0`.** The owner approved the three
-waivers, the four deviations and the release choices on 16 December. The record cannot
-contain the hash of its own commit or the test results for it, so the `v0.1.0` release
-notes carry both. Until that tag exists, Phase 1 is signed off but not released.
+waivers, the four deviations and the release choices on 16 December, and `v0.1.0` was
+tagged and published the same day. The commit and test results below were added after
+the tag, because a commit cannot contain its own hash.
 
 | Field | Value |
 | --- | --- |
-| Release commit / tag | Tag `v0.1.0`, matching `pyproject.toml`; the release notes name the commit |
+| Release commit / tag | [`v0.1.0`](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases/tag/v0.1.0) on `cff02b4a827f5be077db20c1b65cb294c3dd8406` |
 | Manifest hash | role-bearing `b932b8599f7202456b9e9a40b219870540e1bb1d9be5d0393011a764e1a133d1` (used by the locked evaluation); role-free `b172e50c3139c3e5e9be9464a67a563a88a90df38c5abdb446d49edf824f1faf`. Both reproduced from a fresh checkout on 2026-12-16 |
 | Selected model and checkpoint hash | `cnn_augmented_seed1`, bundle hash `999bd10a831fcdff43829fbc197c3d4991491153fcead7cf594c1a971e3fe8a0` (`docs/model-card.md`) |
 | Preprocessing version | `mel-v1` (CNN), `mfcc-v2` (LR) |
 | Operating threshold and selection rule | -1.251954287290573; 5% bona fide FPR on 5 reserved development speakers (`docs/model-card.md`, `docs/pre-tuning-protocol.md`) |
 | Primary evaluation report | `docs/evaluation-results-g2.md`; report file sha256 `c0116ce295b3c7f50a667bff79b77e3c476494b9e4cd895f36aae4421427ed2b`, checked against the archived file on 2026-12-16 (not in Git) |
 | Robustness report | same document, section 4 |
-| Test / CI command and result | `uv run ruff check .` and `uv run pytest`; the results for the release commit, in CI and on Linux VM, are in the release notes |
+| Test / CI command and result | `uv run ruff check .` and `uv run pytest` on the release commit. [CI](https://github.com/mohamadar77/ai-voice-deepfake-detector/actions/runs/49901141607): passed. Linux VM, new clone, 2026-12-16: lint clean, 626 passed, 1 skipped (it needs real clips) |
 | Demo startup command and result | `VOICE_DETECTOR_BUNDLE_DIR=<bundle> docker compose up --wait`. Linux VM, 2026-10-20: healthy, cold start 39 s. Presenting laptop, 2026-11-05: served live requests (owner record); no startup figures were recorded |
 | Unresolved acceptance items | None without a waiver (W1-W3). Disclosed and still open: model card DRAFT (#110); serving code review and provisional UI hint thresholds (#89); container parity on the presenting laptop (#108); demo clip counts and own-voice score (#109); mirror URL (#112); the CNN train-only test and the clean-startup check in §10 |
 | Approved scope limitations | the deviation register in `docs/architecture-and-delivery-plan.md`, including D1-D4 |
-| Sign-off date | The date of the `v0.1.0` tag. Waivers, deviations and release choices approved by the owner on 2026-12-16 |
+| Sign-off date | 2026-12-16 (owner) |
 
 ## Decisions and blockers
 
@@ -416,3 +412,4 @@ notes carry both. Until that tag exists, Phase 1 is signed off but not released.
 | 16 December 2026 | **Waiver W3** (owner): "The presentation and backup demonstration are ready". Waived: rehearsal, timing, backup recording and fallback check, including the roadmap's rehearsal condition. Reason: the presentation was delivered on 5 November, so a rehearsal or fallback check can no longer be done for it | No evidence for the 12-minute limit or a working fallback. No locked number changes | Close #111 after the tag |
 | 16 December 2026 | **Deviations D1-D4 recorded** (owner): no PCA or clustering views (#36); the organizers' source maps not used; experiment records not in SQLite (#54); no error review by duration and no example failures (#85) | Each proposal commitment is disclosed as not delivered, with its effect on the claims | See the deviation register |
 | 16 December 2026 | **Release choices** (owner): tag `v0.1.0`; code licence Apache-2.0; the model bundle stays private and only checksums are published (#110); release with the serving code review still open (#89) | The licence covers the code and documentation here, not the ASVspoof data or the model bundle. The missing review is listed as a known limitation | Verify the release commit, then tag on the owner's go-ahead |
+| 16 December 2026 | **Released** (owner): `v0.1.0` tagged on `cff02b4` and published after CI and the Linux VM check passed on that commit | Phase 1 is closed with three waivers and four deviations. #111 closed; #6, #89, #107-#110 and #112 stay open | Corrections go into a new version, never a moved tag |
