@@ -24,15 +24,16 @@ training/evaluation host" (DL120) and "Second host" below.
 
 **Which machine presented: the presenting laptop, locally (owner, recorded
 2026-11-06).** Neither host served the demo. The presentation ran the local path that
-[`../scripts/demo_setup.sh`](../scripts/demo_setup.sh) sets up: the
+[`../scripts/demo_setup.sh`](../scripts/demo_setup.sh) set up at the time (since
+16 December 2026 it runs directly on the Linux host and copies nothing): the
 `cnn_augmented_seed1` bundle and the demo clips copied from `Linux VM`, the
 image run in Docker Desktop on the laptop. The service answered uploads **live** and
 returned real responses; it was not a pre-scored fallback or screenshots. Valid audio
 and the invalid-input rejections were both demonstrated, the MP3 rejection through
 `curl` as the 3 November correction intended (PR #122/#123).
 
-**Caveat that follows from that choice.** `demo_setup.sh` describes the presenting
-laptop as the owner's M4 Pro, which is ARM64, and its step 1 warns about exactly this:
+**Caveat that follows from that choice.** An earlier `demo_setup.sh` described the
+presenting laptop as the owner's M4 Pro, which is ARM64, and its step 1 warns about exactly this:
 a native ARM64 image carries a different torch wheel from the `linux/amd64` wheel
 behind the locked evaluation and behind the recorded container parity (198 development
 clips, max |diff| 0.0, measured on `Linux VM`). **No parity run against the
@@ -47,7 +48,7 @@ The 13 October owner decision names the DL120 as the target and demo host and
 expects the laptop to run the offline fallback as an Intel Mac. Later artifacts
 disagree: the container configuration was verified on `Linux VM` and not on
 the DL120 ("not yet the DL120 presentation configuration", TODO-Plan §10), and
-`scripts/demo_setup.sh` describes the presentation Mac as an M4 Pro (ARM64) reaching
+an earlier `scripts/demo_setup.sh` described the presentation Mac as an M4 Pro (ARM64) reaching
 `Linux VM`. An ARM64 Mac runs the `linux/amd64` image under emulation, unlike
 the Intel assumption in the offline fallback bullet below, and on a different torch
 wheel from the one the recorded container parity was measured with (#108 comment,
