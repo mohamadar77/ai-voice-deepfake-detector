@@ -30,7 +30,7 @@ Suggested topics (review and add only those that accurately describe the maintai
 
 Keep the current public visibility unless the owner explicitly chooses otherwise. Before
 changing the About text or topics, verify they still match the project's current status
-and do not imply a released or production-ready detector.
+and do not imply a production-ready detector.
 
 ## Sources of truth and precedence
 
@@ -174,7 +174,7 @@ production readiness.
 
 This list is repository configuration guidance, not a second project task tracker.
 
-- [ ] Review the GitHub About description and topics.
+- [x] Review the GitHub About description and topics. Both match this guide (2026-12-16).
 - [ ] Protect `main` from deletion and force-push.
 - [ ] Require the existing `checks` workflow before merging pull requests.
 - [ ] Decide whether GitHub private vulnerability reporting is enabled.
