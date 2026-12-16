@@ -6,7 +6,10 @@
 #
 # Prerequisites:
 #   - Docker Desktop running
-#   - SSH access to the dev host (Linux VM)
+#   - SSH access to the dev host (Linux VM), given as DEV_HOST: user@host or an SSH
+#     config alias. The real hostname is deliberately not committed. For example:
+#       DEV_HOST=user@host bash scripts/demo_setup.sh
+#     Only needed when the bundle or the demo clips still have to be downloaded.
 #   - This repo checked out and up to date (git pull origin main)
 #
 # The script is meant to be run step-by-step, not all at once.
@@ -14,7 +17,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DEV_HOST="root@Linux VM"
+DEV_HOST="${DEV_HOST:-}"
 DEV_REPO="/root/ai-voice-deepfake-detector"
 BUNDLE_NAME="cnn_augmented_seed1"
 # Files that make up a CNN bundle (src/voice_detector/cnn_scoring.py). The service
@@ -28,6 +31,13 @@ bundle_complete() {
   for name in "${BUNDLE_FILES[@]}"; do
     [ -f "artifacts/$BUNDLE_NAME/$name" ] || return 1
   done
+}
+
+require_dev_host() {
+  [ -n "$DEV_HOST" ] && return
+  echo "ERROR: DEV_HOST is not set, so there is no host to download from."
+  echo "  → Re-run with DEV_HOST=user@host (or an SSH config alias)."
+  exit 1
 }
 
 cat <<'BANNER'
@@ -69,6 +79,7 @@ elif [ -e "artifacts/$BUNDLE_NAME" ]; then
   echo "  Inspect it, remove it yourself if it is stale, and re-run. Nothing was deleted."
   exit 1
 else
+  require_dev_host
   echo "Downloading bundle from $DEV_HOST..."
   mkdir -p artifacts
   scp -r "$DEV_HOST:$DEV_REPO/artifacts/$BUNDLE_NAME" artifacts/
@@ -92,6 +103,7 @@ echo "=== Step 3: Copying demo clips from dev host ==="
 if [ -d "demo_clips" ] && [ -f "demo_clips/human_speech.wav" ]; then
   echo "Demo clips already present — skipping."
 else
+  require_dev_host
   echo "Downloading demo clips from $DEV_HOST..."
   scp -r "$DEV_HOST:$DEV_REPO/demo_clips" .
   echo "Demo clips copied."
