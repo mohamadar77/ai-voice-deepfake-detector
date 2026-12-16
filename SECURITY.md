@@ -13,9 +13,8 @@ configuration, secret exposure or privacy leaks.
 
 ## Supported versions
 
-There is currently no published release or supported-version matrix. Until a release
-is tagged, report issues against the current `main` branch and include the affected
-commit when known.
+`v0.1.0` is the first release. There is no supported-version matrix: report issues
+against the current `main` branch and include the affected release or commit when known.
 
 ## Reporting a vulnerability
 

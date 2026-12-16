@@ -1,10 +1,10 @@
 # AI Voice Deepfake Detector
 
-A reproducible AI Engineering graduation project for distinguishing bona fide human speech from synthesized or voice-converted speech.
+An AI Engineering graduation project for distinguishing bona fide human speech from synthesized or voice-converted speech.
 
 ## Status
 
-Phase 1 (graduation release) was **presented on 5 November 2026** (owner, recorded 2026-11-06; no repository artifact records the event). It is **presented but not released**: no release tag exists, the sign-off record at the end of [`TODO-Plan.md`](TODO-Plan.md) is unfilled, and the G4 verification and G5 rehearsal issues ([#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107)-[#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111)) were still open when the talk was given. The feature freeze passed on 26 October. The deployed demo model is `cnn_augmented_seed1`, a compact log-Mel CNN (~23.7 K parameters) served through FastAPI and a Streamlit demo, packaged in Docker. The locked evaluation on ASVspoof 2019 LA is REPORTED. On unseen attacks the clean EER is 19.93% for the MFCC + Logistic Regression baseline and 6.68-11.77% for the four CNN runs; the deployed model is the highest of the four (11.77%) because it was chosen by a development-only rule written after the locked report had been read. The frozen decision threshold does not transfer to compressed or noisy audio. See the [model card](docs/model-card.md) (still a draft) and the [locked results](docs/evaluation-results-g2.md).
+Phase 1, the graduation release, was **presented on 5 November 2026** (owner's record; no repository artifact records the event) and signed off on 16 December for release as **`v0.1.0`**. The [releases page](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases) names the exact commit and its test results once the tag is published. The sign-off record at the end of [`TODO-Plan.md`](TODO-Plan.md) lists three waived acceptance lines: the data exploration report, reproduction of the CNNs and the locked results from a fresh checkout, and the rehearsal and backup demo. The deployed demo model is `cnn_augmented_seed1`, a compact log-Mel CNN (~23.7 K parameters) served through FastAPI and a Streamlit demo, packaged in Docker. The locked evaluation on ASVspoof 2019 LA is REPORTED. On unseen attacks the clean EER is 19.93% for the MFCC + Logistic Regression baseline and 6.68-11.77% for the four CNN runs; the deployed model is the highest of the four (11.77%) because it was chosen by a development-only rule written after the locked report had been read. The frozen decision threshold does not transfer to compressed or noisy audio. See the [model card](docs/model-card.md) (still a draft) and the [locked results](docs/evaluation-results-g2.md).
 
 This is a project evaluation, **not an official ASVspoof leaderboard result**. The output is an uncalibrated score and a decision at a fixed threshold. It is not proof of authenticity, not a speaker verifier and not for consequential decisions.
 
@@ -26,7 +26,7 @@ The study includes, all implemented and reported:
 - paired noise/compression evaluation;
 - a silence-trim shortcut diagnostic.
 
-Committed in the proposal but **not yet implemented**: training-fitted PCA/K-means diagnostics, the EDA / exclusion report and the shortcut-only baseline (open in [`TODO-Plan.md`](TODO-Plan.md)).
+Committed in the proposal but **not delivered in this release**: the PCA and clustering views, the EDA / exclusion report, the shortcut-only baseline, error review by duration and example failures, a source-recording audit, and experiment records in SQLite. Each is in the [deviation register](docs/architecture-and-delivery-plan.md).
 
 The evidence-assistant stretch is a no-go for this release. Audio transformers, extra datasets/models, cloud deployment, calibration/abstention, agents and MCP belong to the post-graduation research backlog.
 
@@ -124,7 +124,7 @@ See [`TODO-Plan.md`](TODO-Plan.md) for the implementation plan and [`AGENTS.md`]
 
 ## Reproduce and run the demo
 
-[`docs/reproduction.md`](docs/reproduction.md) is the verified command sequence from a
+[`docs/reproduction.md`](docs/reproduction.md) is the command sequence from a
 fresh checkout (manifest, features, LR baseline, four CNN runs, evaluation freeze,
 locked scoring, report, serving, Docker). The pinned demo model bundle and the dataset
 are not in Git, so the demo needs the trained `cnn_augmented_seed1` bundle:
@@ -135,17 +135,24 @@ uv run voice-detector serve                # API on 127.0.0.1:8000
 uv run streamlit run src/voice_detector/ui.py
 ```
 
-or, with Docker, `VOICE_DETECTOR_BUNDLE_DIR=/path/to/cnn_augmented_seed1 docker compose up --build --wait`. Fresh-checkout reproduction of the full pipeline has not yet been performed and recorded (open in the TODO plan).
+or, with Docker, `VOICE_DETECTOR_BUNDLE_DIR=/path/to/cnn_augmented_seed1 docker compose up --build --wait`. Data preparation and the LR baseline were reproduced from a fresh checkout on 16 December 2026, with a 2.6e-5 difference in the threshold and no changed decision. CNN training, the locked evaluation and the report have not been repeated ([#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107)).
 
 ## Deliverables
 
-Delivered: audited manifest, shared preprocessing, reproducible baseline and CNN experiments, locked evaluation and robustness reports with failure analysis, a versioned inference service and UI, container packaging, a draft model card, a 12-slide deck ([`docs/presentation.html`](docs/presentation.html)) and the 5 November presentation itself. Still open: the EDA report, PCA/K-means diagnostics, fresh-checkout reproduction, container verification and score parity on the presenting laptop, the demo clips' credit-notice condition, and the release tag and sign-off; see [`TODO-Plan.md`](TODO-Plan.md). The demo set itself is recorded in [`docs/data.md`](docs/data.md).
+Delivered: a manifest checked against the published counts, file checksums and exact duplicates, shared preprocessing, baseline and CNN experiments with recorded seeds and configurations, locked evaluation and robustness reports with failure analysis, a versioned inference service and UI, container packaging, a draft model card, a 12-slide deck ([`docs/presentation.html`](docs/presentation.html)) and the 5 November presentation itself. Still open: the EDA report, PCA/K-means diagnostics, the rest of the fresh-checkout reproduction, the serving code review, and container verification and score parity on the presenting laptop; see [`TODO-Plan.md`](TODO-Plan.md). The trained model bundle is not published; its checksums are in the [model card](docs/model-card.md). The demo set itself is recorded in [`docs/data.md`](docs/data.md).
 
 ## Data
 
 Dataset acquisition is deliberately not part of repository setup. ASVspoof 2019 LA audio must be obtained under its published terms (ODC-By 1.0; provenance, checksums and attribution notice in [`docs/data.md`](docs/data.md)). Large datasets and generated artifacts remain local or are distributed separately where their terms allow.
 
 > Contains information from the ASVspoof 2019 database (<https://datashare.ed.ac.uk/handle/10283/3336>), made available under the ODC Attribution License (<https://opendatacommons.org/licenses/by/1-0/>).
+
+## Licence
+
+The source code and documentation in this repository are licensed under the
+[Apache License 2.0](LICENSE), Copyright 2026 Mohamad Abo-Ras. The licence does not cover
+the ASVspoof 2019 data, which keeps its own licence (see [Data](#data)), the trained model
+bundle, which is not published, or third-party software and services.
 
 ## Contributing and repository governance
 

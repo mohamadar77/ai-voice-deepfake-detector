@@ -2,13 +2,30 @@
 
 How to go from a fresh checkout to the Phase 1 results and the demo.
 
-**Verification status (2026-10-27).** Subcommand names, flags and defaults below
-were checked against `voice-detector <command> --help` and `src/voice_detector/cli.py`
-at this commit. The pipeline itself was **not** re-run to write this guide, and a
-full fresh-checkout reproduction (data preparation, baseline, CNN, report) has not
-been performed or recorded; that item is still open in
-[`../TODO-Plan.md`](../TODO-Plan.md) §10. Treat the procedure as the intended
-path, and expect to correct small details when it is first executed end to end.
+**Verification status (2026-12-16).** Sections 1-5 have been run from a fresh checkout.
+Sections 6, 7, 10 and 12 have not been repeated since the original results: CNN
+training, the locked evaluation and report, the benchmarks and the archive step. Their
+command names, flags and defaults were checked against `voice-detector <command> --help`
+on 27 October. The rest of the reproduction is open in
+[`../TODO-Plan.md`](../TODO-Plan.md) §10 ([#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107)) and waived for `v0.1.0` (W2).
+
+The owner ran sections 1-5 on 16 December 2026 on Linux VM, in a new clone of
+`main` at `1de16b7`. It took about 15 minutes, with the dataset already extracted and in
+the file cache, and most packages in the local `uv` cache. No evaluation clip was scored.
+
+| Step | Result against the original |
+| --- | --- |
+| Install, lint, tests | Clean; 626 passed, 1 skipped (it needs real clips) |
+| Protocol counts | Match in all three partitions |
+| Manifest | 121,461 clips, identical hash `b172e50c…` |
+| Development reservation | Committed record preserved, identical hash `b932b859…` |
+| MFCC features | Same clips, windows and cache keys. 63% of the stored values differ, by at most 0.000244 |
+| LR baseline on development data | Identical `C`, EER (15.97%), macro F1, balanced accuracy, error counts and all 24,844 clip decisions. ROC AUC differs by 1.1e-7 |
+| LR threshold | **Not an exact match:** 1.2973205 against the published 1.2972940, a difference of 2.6e-5 |
+
+The run asked for the published threshold to seven decimals, so it is recorded as failing
+that check. The likely cause is rounding on a different processor. The original record does
+not name its hardware, so this cannot be proved. The published threshold stands.
 
 ## Prerequisites
 
@@ -16,7 +33,7 @@ path, and expect to correct small details when it is first executed end to end.
   cannot install the locked CPU `torch` wheel (`uv sync` fails on macOS x86_64), so
   nothing below runs on a Mac except `ruff`, which the CI also runs.
 - Python 3.12 and [`uv`](https://docs.astral.sh/uv/). Git. Docker with Compose v2
-  for section 11.
+  for sections 9 and 11.
 - ASVspoof 2019 LA, extracted, with the official CM protocols
   (provenance, licence, archive checksums: [`data.md`](data.md)). The repository
   does not download it. Point `VOICE_DETECTOR_LA_ROOT` at the extracted `LA`
@@ -59,8 +76,9 @@ uv run voice-detector protocol-audit \
     --split train
 ```
 
-Build the per-clip manifest (reads audio headers and hashes the files; takes
-hours):
+Build the per-clip manifest. It reads the audio headers and hashes every file. It took
+64 seconds on Linux VM with the files already in memory; a first read from disk
+takes longer:
 
 ```bash
 export VOICE_DETECTOR_LA_ROOT=/path/to/LA
@@ -119,6 +137,10 @@ reports/dev_reservation_frozen.json`, `--out-dir artifacts/lr_baseline`. It sele
 `C` on `dev_select`, sets the threshold on `dev_threshold`, and writes the bundle
 and a versioned development report. The bundle directory name (`lr_baseline`) is
 the candidate id used by section 7.
+
+Expect `C` = 0.01 and a development EER of 15.97%. The threshold may differ from the
+published 1.2972940 in the fifth decimal on another processor (see "Verification
+status").
 
 ## 6. CNN training (four runs)
 
@@ -281,9 +303,9 @@ bash scripts/archive_artifacts.sh \
 ```
 
 The original archive (`archive_g2_20261020`: 80 files, SHA-256 checksums, verified
-off-host) is held outside Git. Redistribution of the model bundle has not been
-decided, so there are no public artifact-retrieval instructions yet (open item in
-the TODO plan).
+off-host) is held outside Git. The owner decided on 16 December 2026 that the model
+bundle stays private, so there are no public artifact-retrieval instructions. Its
+checksums are in the [model card](model-card.md).
 
 ## Temporary audio handling
 
@@ -294,8 +316,10 @@ on rerun. See [`pipeline.md`](pipeline.md) and `tests/test_serving_observability
 
 ## Reproducibility records
 
-Training and evaluation steps write JSON run records (configuration, seed,
-dependency versions, Git commit, manifest hash, preprocessing settings, timing,
-hardware, metrics). The freeze record carries the lifecycle hashes. Records for the
+Training and evaluation steps write JSON run records. They do not all hold the same
+fields. The training records carry the configuration, seed, Git commit, preprocessing
+settings, timing and metrics, but no dependency versions or hardware, and the CNN
+records also lack the manifest hash ([#54](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/54)).
+The freeze record carries the lifecycle hashes. Records for the
 original runs are in the retained archive, not in Git, except the committed FROZEN
 freeze record and the development-reservation record.

@@ -1,7 +1,7 @@
 # Contributing
 
 Thank you for helping improve the AI Voice Deepfake Detector. This repository is a
-reproducible research and engineering project. Correct methodology, traceable evidence,
+research and engineering project. Correct methodology, traceable evidence,
 data provenance and honest limitations take precedence over a higher score or a larger
 feature set.
 
@@ -16,10 +16,10 @@ evaluation constraints.
 4. Check [`docs/roadmap.md`](docs/roadmap.md) and
    [`docs/research-backlog.md`](docs/research-backlog.md) before proposing scope.
 
-The presentation was delivered on 5 November 2026, but the repository records Phase 1
-as presented and not released. Do not describe the project as released or signed off
-unless the owner has completed the release decision and the evidence in `TODO-Plan.md`
-has been updated.
+The presentation was delivered on 5 November 2026, and the owner signed Phase 1 off on
+16 December for release as `v0.1.0`, with three waivers. It is released once that tag is
+on the [releases page](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases). Do not describe the
+waived items as done: the sign-off record in `TODO-Plan.md` lists them.
 
 ## Scope and research integrity
 

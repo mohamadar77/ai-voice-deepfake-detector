@@ -31,7 +31,7 @@ not listed in this file is not an authority; see "Not authoritative" at the end.
 
 | Document | Authoritative for |
 | --- | --- |
-| [`reproduction.md`](reproduction.md) | Verified commands, order, prerequisites and expected outputs, from a fresh checkout to the demo |
+| [`reproduction.md`](reproduction.md) | Commands, order, prerequisites and expected outputs, from a fresh checkout to the demo. Its verification status says which sections have been run |
 | [`environment.md`](environment.md) | Supported platforms, the hosts used, development loop, disk budget |
 
 ## Data

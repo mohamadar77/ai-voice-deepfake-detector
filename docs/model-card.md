@@ -1,6 +1,6 @@
 # Model card: `cnn_augmented_seed1` (deployed demo model)
 
-**Status: DRAFT** (written 2026-10-20; re-checked against the repository 2026-10-27 and again 2026-11-06). It stays DRAFT: the presentation was delivered on 5 November 2026 but none of the five blockers below was closed, and promoting the card would assert evidence that does not exist ([#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110)).
+**Status: DRAFT** (written 2026-10-20; last re-checked against the repository 2026-12-16). It is released with `v0.1.0` still marked DRAFT: the open items below are not all closed, and promoting the card would assert evidence that does not exist ([#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110)).
 Every number below is copied from a committed source (`docs/evaluation-results-g2.md`,
 `docs/deployed-model-decision.md`, `configs/*.yaml`) or from the host verification logs
 named in the text. Nothing here is a new measurement. This is a project evaluation,
@@ -10,8 +10,9 @@ The card stays a draft until these are resolved (none is hidden elsewhere):
 
 1. The serving code (PR #88) has not had its `/code-review` (#89), so section 6 describes
    host-verified behavior, not reviewed behavior.
-2. A fresh-checkout reproduction of data preparation, training and the report has not been
-   run ([`reproduction.md`](reproduction.md); open in the TODO plan).
+2. Only data preparation and the LR baseline have been reproduced from a fresh checkout
+   (16 December 2026, [`reproduction.md`](reproduction.md)). This model's training, the
+   locked evaluation and the report have not (#107; waiver W2 in the TODO plan).
 3. The demo set is now recorded (`docs/data.md`, "Demonstration clips"): the owner's
    own consented recording, text-to-speech clips from Ondoku3, and the locally generated
    invalid inputs, with Ondoku3's terms checked and cited there; the free-tier credit
@@ -21,8 +22,7 @@ The card stays a draft until these are resolved (none is hidden elsewhere):
    not a measurement.
 4. Real-device audio (phone and laptop microphones) was never evaluated; the only
    observation is the anecdote in section 5 (#103).
-5. Evaluation-only duration results do not exist (#85), and redistribution of the model
-   bundle is undecided.
+5. Evaluation-only duration results do not exist (#85).
 
 ## 1. What it is
 
@@ -163,9 +163,16 @@ speech synthesis.** It is one impression from one unrecorded demonstration, it d
 change any number above, and it does not soften the statement in section 3 that no
 other dataset or recent cloning system was evaluated. The opposite anecdote (#103,
 above) came from the same kind of informal check. Provenance: `docs/data.md`,
-"Demonstration clips". The container that produced those scores was an ARM64 build on
-the presenting laptop that was never parity-checked against the `linux/amd64`
-evaluation path ([#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108)).
+"Demonstration clips". The container that produced those scores was built on the
+presenting laptop, whose architecture is not recorded, and was never parity-checked
+against the `linux/amd64` evaluation path ([#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108)).
+
+**Demo folder on Linux VM, 16 December 2026 (anecdotal, one run).** The deployed
+service was given the three valid clips in the demo folder. The project's own generated
+speech-like clip (`synthetic_tts.wav`, from `scripts/generate_demo_clips.py`, not Ondoku3)
+scored -16.44 and was **not flagged: a synthetic clip scored as human**. An ASVspoof A01
+clip scored 7.36 and was flagged. The owner's own recording scored -1.41 and was not
+flagged, 0.15 below the threshold. Three clips are not a measured rate.
 
 **Other limits.**
 - Only ASVspoof 2019 LA was evaluated; no other domain, dataset or recent cloning system.
@@ -174,8 +181,8 @@ evaluation path ([#108](https://github.com/mohamadar77/ai-voice-deepfake-detecto
   validated separately (issue #14).
 - Evaluation-only duration results are not available: the locked report's `duration_*`
   slices pool development and evaluation clips (issue #85).
-- 67 evaluation speakers are the resampling unit because source recordings cannot be
-  mapped; candidates and conditions share the same clips.
+- 67 evaluation speakers are the resampling unit because source recordings were not
+  mapped (deviation D2); candidates and conditions share the same clips.
 - The threshold rests on 5 development speakers and one clean-audio condition.
 
 ## 6. Serving and resources
@@ -184,7 +191,7 @@ Measured on Linux VM (Xeon E5-2650L v3 @ 1.80 GHz), CPU only, torch
 2.14.1+cpu with one thread:
 
 - **Latency benchmark** (`configs/latency_benchmark.yaml`, `scripts/latency_benchmark.py`):
-  250 rounds over five clip types (1 s, 4 s, 12 s, 30 s mono 16 kHz + 4 s stereo 44.1 kHz),
+  250 timed requests, 50 for each of five clip types (1 s, 4 s, 12 s, 30 s mono 16 kHz + 4 s stereo 44.1 kHz),
   seed 20261020, 3 warmup rounds excluded.
   - Overall: p50 19.4 ms, p95 107.8 ms, p99 113.2 ms, 0 failures.
   - Per-bin p50/p95: 1 s = 10.4/10.7 ms, 4 s = 11.5/11.8 ms, 12 s = 31.3/31.6 ms,
@@ -213,7 +220,8 @@ Measured on Linux VM (Xeon E5-2650L v3 @ 1.80 GHz), CPU only, torch
 - Selection-order deviation: the development-only rule that chose this model was written
   after the locked report had been read (`docs/deployed-model-decision.md`; deviation
   register in `docs/architecture-and-delivery-plan.md`). It is not a blind selection.
-- Model weights are not committed. Redistribution of the bundle has not been decided.
+- Model weights are not committed, and the bundle is not published (owner, 2026-12-16).
+  The hashes in this card identify it.
 
 ## 8. Ethical and misuse considerations
 

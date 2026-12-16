@@ -192,8 +192,13 @@ evaluation-only duration table is pre-declared and produced by `eval-supplement`
   run on evaluation data (run only under an explicit authorization).
 - About 675 unadjusted intervals exist in the report; no result is described as
   significant. 67 evaluation speakers are the resampling unit because source
-  recordings cannot be mapped; the bona fide pool is shared across attack slices;
+  recordings were not mapped (corrected 2026-12-16 from "cannot be mapped";
+  deviation D2); the bona fide pool is shared across attack slices;
   candidates and conditions are scored on the same clips.
+- Not run in this release (recorded 2026-12-16): PCA and clustering views (#36), error
+  review by duration on evaluation clips only (#85), and example failures. They are
+  deviations D1 and D4 in the
+  [deviation register](architecture-and-delivery-plan.md).
 - The role-free train-manifest hash `b172e50c…` versus the role-bearing
   `b932b859…` gap (issues #52/#53) is unchanged.
 

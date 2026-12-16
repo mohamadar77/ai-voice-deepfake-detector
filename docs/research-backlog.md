@@ -3,12 +3,10 @@
 Owner: Mohamad Abo-Ras. Created 13 October 2026.
 
 Phase 1 is the graduation release. It was **presented on 5 November 2026** and
-delivers a complete, scientifically credible, reproducible AI application with a
-demonstration. The release itself is not closed: see
-[`roadmap.md`](roadmap.md) for what is still owed and
-[`../TODO-Plan.md`](../TODO-Plan.md) for the sign-off record. Phase 2 does not wait
-on that closure, but it must not consume it either: the Phase 1 evidence stays
-frozen whatever the owner decides about the tag.
+delivers a complete, scientifically credible AI application with a demonstration. It
+was signed off on 16 December 2026 for release as `v0.1.0`, with three waivers: see
+[`../TODO-Plan.md`](../TODO-Plan.md) for the sign-off record and
+[`roadmap.md`](roadmap.md) for what stays open. The Phase 1 evidence stays frozen.
 
 Phase 2 extends that validated foundation into a stronger, more generalizable
 detection system, with experiments suitable for potential publication. This file is

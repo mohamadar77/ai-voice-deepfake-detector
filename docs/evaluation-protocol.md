@@ -121,7 +121,8 @@ What the locked report emits, stated so it is not over-read:
 - Paired differences between candidates (same resamples) are not produced by the
   report.
 - The bootstrap captures test-sampling variance only: 67 speaker clusters (a
-  fallback, because source recordings cannot be mapped), no training variance
+  fallback, because source recordings were not mapped; see the deviation register,
+  D2, added 2026-12-16), no training variance
   beyond two seeds per CNN family, and no uncertainty in the frozen thresholds.
 - The bona fide pool is shared across attack slices, conditions are derived from
   the same clips, and all candidates are scored on the same clips, so the results

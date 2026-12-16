@@ -121,9 +121,15 @@ Contents: `ASVspoof2019_LA_train`, `ASVspoof2019_LA_dev`, `ASVspoof2019_LA_eval`
 - **Very short clips**: 1,277 manifest clips are shorter than 1.0 s (issue #14). They
   are scored in the benchmark but rejected by the serving API (minimum 1 s); the
   locked report pools them into the `lt_1s` duration bin without separate validation.
-- **No source-recording grouping**: ASVspoof 2019 LA publishes no mapping to original
-  source recordings, so `source_id` is null and the bootstrap resamples by
-  `speaker_id` (67 evaluation speakers). Cross-collection overlap work is Phase 2.
+- **No source-recording grouping**: this project uses no mapping to the original source
+  recordings, so `source_id` is null and the bootstrap resamples by `speaker_id` (67
+  evaluation speakers). *Corrected 2026-12-16:* earlier versions said no mapping is
+  published. The organizers list file maps to VCTK, VCC2018 and VCC2020 on the
+  [ASVspoof 2021 page](https://www.asvspoof.org/index2021.html); their contents have not
+  been checked (deviation D2). Cross-collection overlap work is Phase 2.
+- **Exact duplicates: none.** On 16 December 2026 all 121,461 SHA-256 checksums in the
+  manifest were found to be different, so no two files are byte-identical, within or
+  across partitions. The same audio encoded differently would not be found this way.
 - **No audio transformation at acquisition**: files are the original 16 kHz / 16-bit
   FLAC as distributed. Any windowing, augmentation, or feature extraction is applied
   downstream, after split assignment, and recorded per experiment.
@@ -191,7 +197,7 @@ reservation seed, method and commit. It holds no clip IDs, paths or audio. The
 manifest's own `development_role` column is the working copy and is git-ignored.
 
 **The record outranks the manifest, and is enforced that way.** The manifest is
-git-ignored and costs hours to rebuild, so after a rebuild its role column is
+git-ignored and can be rebuilt at any time, and after a rebuild its role column is
 empty and has no membership left to disagree with. `reserve-development`
 therefore reconciles against the committed record *first* and only then against
 the manifest: a re-run that derives a different membership — because the
