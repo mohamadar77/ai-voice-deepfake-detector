@@ -1,8 +1,8 @@
 # Architecture and delivery decisions
 
 Owner: Mohamad Abo-Ras. Planned 6 October 2026; restructured 27 October 2026;
-reconciled 6 November 2026. Presented 5 November 2026; the release is not closed
-(see [`roadmap.md`](roadmap.md)).
+reconciled 16 December 2026. Presented 5 November 2026; signed off for release as
+`v0.1.0` (see [`roadmap.md`](roadmap.md)).
 
 This is the architecture and scope addendum to the frozen final proposal
 (`AI_Voice_Deepfake_Detector_Final_Project_Proposal.docx`; see "Proposal and document
@@ -158,7 +158,14 @@ The 11 October sign-off deferred these items "with rationale" but did not record
 | Cloud deployment ("attempt one small cloud deployment after the local demo is reliable") | Deferred | Conditional in the proposal; local container only | Architecture agreement, 2026-10-06 | No hosted claim |
 | RAG evidence assistant and MCP interface ("optional extension") | RAG: **no-go**, owner decision 2026-10-13 (#37). MCP: deferred. | Optional in the proposal | Architecture agreement, 2026-10-06 | None. Course coverage stays conceptual. |
 | Deployed-model selection order (evaluation protocol section 7: choose the deployed bundle from development results before and independently of the locked report) | Deviation, disclosed | The development-only selection rule was written and accepted on 2026-10-19 after the locked report (R7) had been read; it was applied mechanically to development numbers (`docs/deployed-model-decision.md`, #86). Swapping the model afterwards would be selection on test data. | Owner, 2026-10-20: keep `cnn_augmented_seed1` | Described everywhere as a "development-only rule", never "pre-declared" or "blind". The chosen model has the highest clean unseen-attack EER of the four CNNs (11.77%), reported as a finding. |
-| Supplementary eval-report analysis tool (PR #82, `eval-supplement`) not run on evaluation data | Dropped from Phase 1 | Code merged but never reviewed (#87) or authorized for execution on locked evaluation predictions. Architect recommendation (2026-10-20): drop if not reviewed and authorized by 2026-10-24. Deadline passed without review. | Agent, 2026-10-25: drop per architect deadline; owner approved "go with your recommendations" on 2026-10-20 | No supplementary per-attack or failure-mode tables beyond what the locked report already contains. The tool remains in the codebase for Phase 2 use after review. |
+| Supplementary eval-report analysis tool (PR #82, `eval-supplement`) not run on evaluation data | Dropped from Phase 1 | Code merged but never reviewed (#87) or authorized for execution on locked evaluation predictions. Architect recommendation (2026-10-20): drop if not reviewed and authorized by 2026-10-24. Deadline passed without review. | Agent, 2026-10-25: drop per architect deadline; owner approved "go with your recommendations" on 2026-10-20 | No supplementary per-attack or failure-mode tables beyond what the locked report already contains. The tool remains in the codebase for Phase 2 use after review. Only slice EER has confidence intervals, and no paired differences between models exist. |
+| EDA report ("Data preparation", "Final deliverables") | Not delivered (#6). The exact-duplicate check was done on 2026-12-16 and found none | See waiver W1 in `TODO-Plan.md` | Owner, 2026-12-16: accepted (W1) | The share of the clean result that comes from silence cues is unknown (#84) |
+| Fresh-checkout reproduction ("What completion means") | Partly run (#107): data preparation and the LR baseline on 2026-12-16 ([`reproduction.md`](reproduction.md)) | See waiver W2 in `TODO-Plan.md` | Owner, 2026-12-16: accepted (W2) | No reproduction claim for the CNNs or the locked results |
+| Rehearsal within 12 minutes and a backup recording ("Rehearsal and backup") | Not recorded (#111) | See waiver W3 in `TODO-Plan.md` | Owner, 2026-12-16: accepted (W3) | No evidence for the time limit or a working fallback |
+| Training-fitted PCA and clustering views ("Error diagnosis") | Not run (#36) | Off the critical path; no PCA or K-means code exists | Owner, 2026-12-16: accepted (D1) | Final materials say so. Failure analysis rests on the per-attack and per-condition slices and the silence-trim diagnostic |
+| Source-map audit, and bootstrap intervals grouped by source recording ("Corrected benchmark protocol", "Metrics and uncertainty") | Not done; intervals are grouped by the 67 evaluation speakers | None recorded. Project documents said no map exists, but the organizers list one on the [ASVspoof 2021 page](https://www.asvspoof.org/index2021.html) ("File maps between ASVspoof 2019/2021 and VCTK/VCC2018/VCC2020"). Its contents have not been checked | Owner, 2026-12-16: accepted (D2) | Source overlap across partitions is unaudited. Locked numbers stand as speaker-grouped intervals |
+| Experiment metadata in SQLite ("API and records") | Half done: JSON records in each bundle, no `runs` table (#54) | Moved to Phase 2 in the demo-first scope cut | Owner, 2026-12-16: accepted (D3) | Runs cannot be queried in SQL. Training records also lack dependency versions and hardware, and the CNN records lack the manifest hash |
+| Error review by duration, and representative errors ("Error diagnosis") | Not delivered (#85, `TODO-Plan.md` section 8) | The duration slices pool development and evaluation clips, and the tool that separates them was dropped on 25 October. None recorded for example failures | Owner, 2026-12-16: accepted (D4) | No duration claim, and no example failures are shown |
 
 ### Plan amendments adopted (owner-requested review)
 
@@ -289,7 +296,7 @@ The DL120 CPU host stays the default. The #10 pilot decides whether a GPU is nee
   deviations with dated rows.
 - **Both freeze guards are independent, and the committed record outranks the
   manifest** (added 14 Oct after the slice review). The manifest is git-ignored
-  and hours to rebuild, so a rebuilt manifest carries no roles to disagree with:
+  and can be rebuilt at any time, and a rebuilt manifest carries no roles to disagree with:
   `reserve-development` reconciles against `reports/dev_reservation_frozen.json`
   first and the manifest's role column second, and either disagreement refuses
   without `--force`. Loading a record re-derives its membership from the seed and

@@ -33,12 +33,12 @@ and the invalid-input rejections were both demonstrated, the MP3 rejection throu
 `curl` as the 3 November correction intended (PR #122/#123).
 
 **Caveat that follows from that choice.** An earlier `demo_setup.sh` described the
-presenting laptop as the owner's M4 Pro, which is ARM64, and its step 1 warns about exactly this:
+presenting laptop as the owner's M4 Pro, which is ARM64, and its step 1 warned about exactly this:
 a native ARM64 image carries a different torch wheel from the `linux/amd64` wheel
 behind the locked evaluation and behind the recorded container parity (198 development
 clips, max |diff| 0.0, measured on `Linux VM`). **No parity run against the
 laptop's container is recorded**, and the laptop's architecture was not separately
-confirmed. So the demo showed the service behaving correctly, but the scores it
+confirmed (still not recorded on 16 December 2026). So the demo showed the service behaving correctly, but the scores it
 displayed were produced by a build whose numerical agreement with the evaluation path
 was never checked. That sub-item of
 [#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108) stays

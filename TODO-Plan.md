@@ -2,8 +2,8 @@
 
 Owner: Mohamad Abo-Ras  
 Created: 4 October 2026  
-Presented: 5 November 2026 (owner, recorded 2026-11-06). Release not tagged  
-Last reconciled with the repository: 6 November 2026 (post-presentation status reconciliation; see `reports/documentation-reconciliation-step2a.md`). Previous reconciliation: 27 October 2026 (documentation cleanup; see [docs/README.md](docs/README.md))
+Presented: 5 November 2026 (owner, recorded 2026-11-06). Release: `v0.1.0`, see the sign-off record at the end  
+Last reconciled with the repository: 16 December 2026 (release sign-off). Previous reconciliations: 6 November 2026 (after the presentation; see `reports/documentation-reconciliation-step2a.md`) and 27 October 2026 (documentation cleanup; see [docs/README.md](docs/README.md))
 
 Build and evaluate a reproducible detector for human versus synthesized or voice converted speech. Compare an MFCC feature baseline with a Convolutional Neural Network (CNN), study unfamiliar attacks and audio distortions, and demonstrate a working application.
 
@@ -35,7 +35,7 @@ rationale: [roadmap](docs/roadmap.md) and the
 (columns Todo · In Progress · Done) tracks these issues; one item is In Progress at a time.
 The owner picks the review gate for each slice before implementation starts.
 
-Status of the issues behind this plan, as of **6 November 2026** (checked against
+Status of the issues behind this plan, as of **16 December 2026** (checked against
 `gh issue list` and the GitHub milestones). Priorities from 14 October are no longer
 shown; what is still owed is in the [roadmap](docs/roadmap.md). The G4/G5 issues
 (#107-#112) were minted on 26 October and were missing from this table until the
@@ -72,37 +72,35 @@ changes a locked result.
 
 ## Milestones
 
-| Target dates (baseline) | Status (6 Nov) | Milestone | Completion evidence |
+| Target dates (baseline) | Status (16 Dec) | Milestone | Completion evidence |
 | --- | --- | --- | --- |
 | 6-7 October | Closed 11 Oct | G0: feasibility and data contract | Revalidated environment, terms/access, capacity/hours and manifest/split contracts |
 | 8-12 October | Done (G1 repairs #52-#55, #57-#59 moved to Phase 2; #56 fixed separately) | G1: data and baseline | Features, development reservation, metrics, LR development report and bundle, CNN timing pilot |
 | 13-18 October | Done 18 Oct, except #6 and #36 | G2: CNN and protocol freeze | Clean/augmented CNN, development selection, reserved thresholds and all-candidate freeze |
 | 19-25 October | Locked report REPORTED 18 Oct; serving, UI, Docker, benchmark and parity merged; model card still draft | G3: evaluation and complete demo | Locked paired results, uncertainty/failures, model card draft and real-model UI |
 | 26 October | Passed | Feature freeze | No new models, datasets or extensions |
-| 27 October-1 November | **Not delivered.** All five issues (#107-#110, #112) open and untouched since 26 Oct; GitHub milestone *G4* shows 5 open / 0 closed | G4: release and slides | Deck and speaker notes exist and were corrected on 27 Oct and 3 Nov. Container/reproduction/performance checks not run |
-| 2-4 November | **Not recorded.** #111 open; GitHub milestone *G5* shows 1 open / 0 closed | G5: rehearsal and backup | No rehearsal, backup recording or offline-fallback verification is recorded anywhere in the repository |
+| 27 October-1 November | **Partly delivered, after the date.** Presenting machine and demo set recorded 6 Nov; fresh-checkout run of data preparation and the baseline 16 Dec. #107-#110 and #112 stay open for the rest | G4: release and slides | Deck and speaker notes exist and were corrected on 27 Oct and 3 Nov. CNN retraining and the locked re-score are waived (W2); container parity on the presenting laptop was never run |
+| 2-4 November | **Waived 16 Dec (W3)** | G5: rehearsal and backup | No rehearsal, backup recording or offline-fallback verification is recorded anywhere in the repository |
 | 5 November | **Delivered** (owner, recorded 2026-11-06) | Presentation | Owner statement only; no repository artifact records the event (no tag, no commit after 3 Nov). Delivered with G4/G5 open |
-| after 5 November | **Release undecided** | Release and sign-off | No tag (`git tag -l` empty); the sign-off record below is unfilled and three acceptance lines are unmet without a waiver (#111). Was four until the 5 November demo closed the valid/invalid-input line |
+| after 5 November | **Signed off for release as `v0.1.0`** (owner, 16 Dec) | Release and sign-off | Sign-off record below. Three acceptance lines are waived with dated reasons (W1-W3) and four deviations recorded (D1-D4). The release is out once the tag exists (#111) |
 
 Budget: estimated 110–150 focused hours, approximately 140–190 with 25% contingency, plus unattended compute. Record actual owner availability at G0; the date is not a feasibility guarantee. **13 October:** G1 slipped about 4 days and the 25% contingency is spent. Owner focused hours per week are still unrecorded and must be recorded now. The cut list is in the roadmap/review.
 
-## Next actions (6 November 2026)
+## Next actions (16 December 2026)
 
-The presentation has been delivered, so these are no longer schedule items; they are
-what is still owed to close Phase 1. Order and rationale are in the
-[roadmap](docs/roadmap.md); each action maps to the open items in the sections below.
+The owner settled the release decision on 16 December: three waivers, four deviations
+and the release choices are in the decisions table at the end. What is left for
+Phase 1, in order:
 
-1. **Owner decision: the release.** Tag it and fill in the sign-off record at the end
-   of this file, or record a dated waiver per unmet acceptance line. Nothing else
-   closes the project while this is undecided (#111, §13).
-2. Record what the presentation actually used - which machine presented, whether the
-   container or the offline fallback ran, and the demo set with tool, version and
-   terms. This is now a record of a past event, and the easiest thing to lose by
-   waiting (#108, #109; §9, §10, §13).
-3. Fresh-checkout reproduction following [`docs/reproduction.md`](docs/reproduction.md)
-   (#107, §10). Still the largest unmet acceptance claim.
-4. Resolve the model card's open items or keep it a draft (#110, §10).
-5. Record the `dataset.zip` mirror URL (#112, §2).
+1. Verify the release commit (CI, full suite on Linux VM, hygiene sweep), then tag
+   `v0.1.0` and publish the release notes on the owner's go-ahead (#111, §13).
+2. Add what only the owner knows, if it can still be recovered: the demo clip counts,
+   the own-voice clip's score on the day, the prompt author and the presenting laptop's
+   architecture (#108, #109), and the `dataset.zip` mirror URL (#112, §2).
+
+Open, but not blocking the release: the EDA work (#6), the rest of the fresh-checkout
+reproduction (#107), the model card's open items (#110) and the serving code review
+(#89).
 
 ## 1. Repository and environment
 
@@ -134,7 +132,7 @@ Depends on: repository and environment.
 - [x] Reserve a speaker grouped part of development data for thresholds and optional calibration before tuning starts ([#31](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/31)). **Rule, tooling and tests done 2026-10-14** (`configs/dev_reservation.yaml`, `src/voice_detector/reservation.py`, `voice-detector reserve-development`); the membership freeze was run on the host and `reports/dev_reservation_frozen.json` is committed (`81c3cf7`). Calibration is deferred (deviation register).
 - [x] Document which development portion supports model selection and which supports operating thresholds ([#31](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/31)). **Done 2026-10-14:** `docs/data.md`, "Development reservation" (`select` for model choices, `threshold` for the operating point only) and [`docs/pre-tuning-protocol.md`](docs/pre-tuning-protocol.md).
 - [ ] Record the exact download URL of the `dataset.zip` mirror in `docs/data.md` (owner). Checked 2026-10-27: it is not recorded anywhere in the repository, so it stays open.
-- [x] Record primary-dataset source-group provenance where available and disclose missing mappings. **Done:** the LA release has no source-recording mapping, so `source_id` is null and the bootstrap falls back to `speaker_id` (67 evaluation speakers); disclosed in `docs/data.md`, `docs/evaluation-protocol.md` section 6 and `docs/evaluation-results-g2.md`. Cross-collection work is in Phase 2.
+- [x] Record primary-dataset source-group provenance where available and disclose missing mappings. **Done:** no source-recording mapping is used, so `source_id` is null and the bootstrap falls back to `speaker_id` (67 evaluation speakers); disclosed in `docs/data.md`, `docs/evaluation-protocol.md` section 6 and `docs/evaluation-results-g2.md`. Cross-collection work is in Phase 2. **2026-12-16:** the organizers do list file maps to the original corpora on the ASVspoof 2021 page. This project did not use or check them (deviation register, D2).
 
 **Done when:** data sources and permitted uses are documented; partitions and label meanings are unambiguous; the primary dataset can be read locally.
 
@@ -148,7 +146,7 @@ Depends on: data access.
 - [x] Implement a manifest builder with clip ID, path, source ID, speaker ID, attack ID, label, split, duration, sample rate, checksum and provenance where available (decodes audio; extends the protocol entries above). **Done:** #5 / PR #13; host run 2026-10-13 matched the published counts (121,461 clips; manifest hash `b172e50c…`).
 - [x] Export a versioned CSV manifest and SQLite catalog with a documented schema. **Done:** #5 (CSV + SQLite + `catalog_meta`).
 - [x] Verify that manifest IDs and paths are unique and referenced files exist. (`manifest.py` rejects duplicate `clip_id`; `build-manifest` refuses missing audio without `--allow-missing` and matches the published 121,461 clips; a full SHA-256 pass on 2026-10-18 confirmed all manifest files exist, #77.)
-- [ ] Audit exact duplicates, speaker overlap across official partitions and mapped original source overlap. Partly covered: speaker disjointness across splits is asserted at manifest build (`assert_speakers_disjoint_across_splits`) and no source mapping exists (`docs/data.md`). An exact-duplicate-audio (checksum) audit has not been done.
+- [ ] Audit exact duplicates, speaker overlap across official partitions and mapped original source overlap. Partly covered: speaker disjointness across splits is asserted at manifest build (`assert_speakers_disjoint_across_splits`) and original source overlap is unaudited (`docs/data.md`; deviation register, D2). **2026-12-16:** the exact-duplicate check is done: all 121,461 manifest checksums are different, so no two files are byte-identical within or across partitions. The same audio encoded differently would not be found this way.
 - [ ] Define the response to each overlap: preserve official protocol reporting, add a clearly labeled clean subset where appropriate, and disclose unresolved limitations.
 - [x] Keep all windows, transformed copies and derived features assigned to their original recording and partition. Enforced by preprocessing (`window_spans`, `clip_id` tracking) and the evaluation pipeline (split-before-transform, per-clip aggregation).
 - [ ] Inspect class counts, attack counts, duration distributions, sample rates, channels, silence and clipping ([#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6)).
@@ -191,8 +189,8 @@ closed. The LR bundle was used unchanged in the locked evaluation. Details:
 - [x] Save the fitted scaler, classifier, configuration and development predictions. (Bundle in `artifacts/lr_baseline/`; run record + predictions.)
 - [x] Compute development macro F1, balanced accuracy, ROC AUC, EER, per-class precision/recall and a confusion matrix with the shared metrics module ([#32](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/32)). Report precision with the prevalence it was measured at. (In `docs/evaluation-results-g2.md`.)
 - [x] Select the operating threshold on `dev_threshold` only, after the configuration is fixed. Report both human false alarms and synthetic speech detection. (Threshold at 5% bona fide FPR on reserved speakers; eval-results-g2.)
-- [x] Record seed, dependency versions, Git commit, manifest hash and runtime as a JSON run record. (LR run record in the bundle.)
-- [ ] Insert each run record into a SQLite `runs` table. Not implemented: no `runs` table exists in `src/` (checked 2026-10-27); tracked as #54 (Phase 2). The earlier version of this item was ticked in error.
+- [ ] Record seed, dependency versions, Git commit, manifest hash and runtime as a JSON run record. Partly done: the LR record holds the seed, commit, manifest hash and runtime, but no dependency versions or hardware. The CNN records lack those two and the manifest hash. Ticked in error until 2026-12-16; see waiver W2 in the decisions table and #54.
+- [ ] Insert each run record into a SQLite `runs` table. Not implemented: no `runs` table exists in `src/` (checked 2026-10-27); tracked as #54 (Phase 2). The earlier version of this item was ticked in error. Recorded as deviation D3 (owner, 2026-12-16).
 - [x] Add a command that reproduces baseline training and development evaluation. (`voice-detector train-lr` trains, selects, sets the threshold and writes the development report; `lr-train` and `lr-dev-report` never existed.)
 
 **Done when:** a reproducible reference model and development report exist. Final evaluation remains unused for tuning.
@@ -248,9 +246,9 @@ Depends on: an evaluation pipeline; specify experiments before final scores.
 - [x] Apply each test transformation consistently to both classes and the same original clips. (Same clips, both classes, frozen seeds; verified in eval-results-g2.)
 - [x] Keep transformation parameters and random seeds in configuration. (`robustness_spec.yaml` with per-condition seeds.)
 - [x] Report paired changes in detection errors and false alarms under each condition. (Eval-results-g2: per-condition EER, FPR, detection rates with CIs.)
-- [x] Review false positives and false negatives by attack (known/unseen), codec, duration, silence and source. (Per-attack EER tables in eval-results-g2; A09 nearly solved; A17 is hardest for LR and three of four CNNs, A10 for `cnn_augmented_seed1`.)
-- [ ] Fit PCA and K-means on training features; cap the training-only K search and silhouette sample; project/assign evaluation examples without refitting ([#36](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/36)). No PCA or K-means code exists (checked 2026-10-27). The frozen proposal commits to these views; if they are not run, record the deviation (owner) and say so in the final materials.
-- [ ] Save diagnostic plots and a small set of licensed or consented failure examples.
+- [ ] Review false positives and false negatives by attack (known/unseen), codec, duration, silence and source. (Per-attack EER tables in eval-results-g2; A09 nearly solved; A17 is hardest for LR and three of four CNNs, A10 for `cnn_augmented_seed1`.) **Partly done (corrected 2026-12-16):** attack, codec and silence are reviewed. Duration and source are not: the duration slices pool development and evaluation clips (#85), and no source map was used. Recorded as deviations D2 and D4.
+- [ ] Fit PCA and K-means on training features; cap the training-only K search and silhouette sample; project/assign evaluation examples without refitting ([#36](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/36)). No PCA or K-means code exists (checked 2026-10-27). Not run in this release: recorded as deviation D1 (owner, 2026-12-16) and stated in the README and the results document.
+- [ ] Save diagnostic plots and a small set of licensed or consented failure examples. Not delivered: deviation D4 (owner, 2026-12-16).
 - [x] Describe dataset shortcuts, failure patterns, what improved and what remained unresolved. (Eval-results-g2: silence shortcut finding, augmentation benefit, seed variance, threshold non-transfer, per-attack difficulty spread.)
 - [x] The proposal's "failure-analysis dashboard" is satisfied by this failure report plus the Streamlit evaluation-summary/evidence view (§9); no separate dashboard application is required. (Streamlit UI shows model info, limitations; eval-results-g2 is the failure report.)
 
@@ -280,18 +278,18 @@ Depends on: a working application.
 
 - [x] Log request ID, model version, audio duration, status and latency without raw recordings or secrets. (FastAPI structured logging with request_id; no raw audio retained.)
 - [x] Long host jobs (extraction, CNN training, locked scoring) run detached (`tmux`/`systemd-run --user`) with file logs and are resumable (per-epoch checkpoints with optimizer/RNG state; atomic cache writes). API/UI bind to localhost and are reached via an SSH tunnel. (All host jobs ran in tmux; CNN checkpoints per epoch; localhost binding in compose.yaml.)
-- [x] Measure p50/p95 latency, failure rate and memory on named hardware using a declared input mix and request count. **2026-10-20:** benchmark on Linux VM (Xeon E5-2650L v3 @ 1.80 GHz), 250 rounds × 5 clip types [unreconciled: the committed `configs/latency_benchmark.yaml` declares `rounds_per_clip: 50`, i.e. 250 timed requests in total, which is also what the model card says; check the benchmark output on the host and correct one of them], 0 failures, p50 19.4 ms, p95 107.8 ms overall, peak RSS 1016 MiB. Config: `configs/latency_benchmark.yaml`; script: `scripts/latency_benchmark.py`.
+- [x] Measure p50/p95 latency, failure rate and memory on named hardware using a declared input mix and request count. **2026-10-20:** benchmark on Linux VM (Xeon E5-2650L v3 @ 1.80 GHz), 50 rounds × 5 clip types = 250 timed requests (corrected 2026-12-16 from "250 rounds": `configs/latency_benchmark.yaml` has declared `rounds_per_clip: 50` since it was added; the benchmark output itself is not committed), 0 failures, p50 19.4 ms, p95 107.8 ms overall, peak RSS 1016 MiB. Config: `configs/latency_benchmark.yaml`; script: `scripts/latency_benchmark.py`.
 - [x] Add focused tests for feature shapes, split leakage, inference preprocessing and API error handling. (Test suite: preprocessing tests, serving parity, API error cases in docker_smoke; 111+ tests on host.)
 - [x] Tests for two invariants named in `AGENTS.md`. The bootstrap resamples whole speakers, never single clips, and scores both candidates of a paired comparison on identical resamples (`tests/test_bootstrap.py::TestResamplingUnitIsTheSpeaker`). The LR scaler is fitted on training rows only, and scoring other data does not refit it (`tests/test_baseline.py::TestScalerIsFittedOnTrainingRowsOnly`). Added 2026-10-27; both files pass locally, and each new test fails against a deliberately broken copy of the code (clip-level resampling, unpaired resamples, fitting on development features, refitting while scoring). No behavior change.
 - [ ] The same train-only check for the CNN: `cnn_norm_stats.pt` is computed from training rows only. `tests/test_cnn_dataset.py` covers `compute_norm_stats` shapes only, and a stronger test needs `torch`, which this Mac cannot install, so none was added. Add it where `torch` installs (host or CI); no behavior change.
 - [x] Configure lightweight GitHub Actions checks that do not require downloading the full dataset or training models. (`.github/workflows/ci.yml`: on push and pull request it runs `uv sync --frozen --all-groups`, `ruff check` and `pytest`, all dataset-free. Hardening #15–#29 stays parked.)
 - [x] Package API and UI in containers and document one startup command. One image, two services: `VOICE_DETECTOR_BUNDLE_DIR=<bundle> docker compose up --wait` (see `compose.yaml`; smoke: `scripts/docker_smoke.sh`).
 - [ ] Verify a clean local container startup and health check, in the presentation configuration on the DL120 host, which is the presentation machine (owner, 13 Oct), with image size and cold start recorded. Rehearse the venue access path (on-site, or an SSH tunnel to localhost-bound services) ([#11](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/11)). **Partial, 2026-10-20 (Linux VM, not yet the DL120 presentation configuration):** build ~25 min, image 4.82 GB (CPU-only torch wheels via `[tool.uv.sources]`; was 19.97 GB with CUDA wheels), cold start 39 s, warmup 28.6 s + 71.8 ms, API 612 MiB / UI 49 MiB, `/ready` healthy, read-only root, `serve --check` bundle hash verified. Venue access path not yet rehearsed. Which machine presents is unresolved (see `docs/environment.md`).
-- [x] Write the model card: intended use, data, language scope, metrics, known failures and limitations. See `docs/model-card.md`, which is **still marked draft**; its status line lists the five open items (serving code review #89, fresh-checkout reproduction, demo provenance, real-device audio, bundle redistribution and eval-only durations).
-- [x] Document training, evaluation, artifacts, result reproduction and temporary audio handling. See `docs/reproduction.md` (commands verified against the CLI help on 2026-10-27; the procedure itself has not been re-run).
-- [ ] Provide artifact retrieval instructions and checksums where redistribution is permitted.
+- [x] Write the model card: intended use, data, language scope, metrics, known failures and limitations. See `docs/model-card.md`, which is **still marked draft**; its status section lists the open items.
+- [x] Document training, evaluation, artifacts, result reproduction and temporary audio handling. See `docs/reproduction.md` (commands verified against the CLI help on 2026-10-27; sections 1-5 run from a fresh checkout on 2026-12-16, the rest not re-run).
+- [ ] Provide artifact retrieval instructions and checksums where redistribution is permitted. The owner decided on 2026-12-16 that the model bundle stays private (#110), so the release gives checksums only.
 - [x] Archive frozen bundles, freeze records, per-clip predictions, run records and the manifest, with SHA-256 checksums, in a retained location outside Git. Phase 2 comparisons depend on them. **2026-10-20:** `scripts/archive_artifacts.sh` wrote `/root/archive_g2_20261020` on Linux VM (80 files, 572 MB, `SHA256SUMS`, copy verified against source, FROZEN/REPORTED/report hashes equal the published values). Off-host copy verified on the owner's Mac; external device backup confirmed by owner 2026-10-20.
-- [ ] Verify fresh-checkout reproduction of data preparation, baseline training, CNN training and the report (not baseline only), following `docs/reproduction.md`, and correct that guide where it diverges. Not done; no record of any such run exists.
+- [ ] Verify fresh-checkout reproduction of data preparation, baseline training, CNN training and the report (not baseline only), following `docs/reproduction.md`, and correct that guide where it diverges. **Partly done, 2026-12-16 (#107):** sections 1-5 (environment, manifest, reservation, features, LR baseline) were run in a new clone on Linux VM. Manifest hashes, development EER, error counts and all 24,844 development decisions match; the LR threshold differs by 2.6e-5. CNN training, evaluation and the report were not re-run (waiver W2). Details: `docs/reproduction.md`, "Verification status".
 
 **Done when:** another developer can follow the setup and reproduction instructions, and the application has measured reliability and a model card.
 
@@ -320,56 +318,51 @@ ASVspoof 2021 DF/WaveFake, frozen audio transformers, LSTM/extra classifiers, cl
 - [x] Describe lessons learned and future work based on measured results. (Slide 12 in outline: 6 findings + Phase 2 list.)
 - [x] Prepare a presentation of at most 12 minutes; show ideas, plots and behavior rather than code. **2026-10-20:** 12-slide outline in `docs/presentation-outline.md` with speaker notes and time allocations; the 12-slide HTML deck `docs/presentation.html` exists (slides v0, PR #105) and was synchronized with the outline on 2026-10-27, then corrected again on 2026-11-03 (PR #122/#123: slide 10's invalid-input beat called for an MP3 upload the Streamlit uploader cannot accept; the beat now uses `too_short.wav` and `digital_silence.wav` through the UI with MP3 rejection shown via `curl`). The deck was delivered on 2026-11-05. **Changed after delivery, 2026-11-06:** slide 10 gained the `Voice by Ondoku3.com` credit that Ondoku3's free tier requires and that the delivered deck did not carry, so the file now differs from what the audience saw in that one respect ([`docs/data.md`](docs/data.md), "Ondoku3 terms"). Timing was never rehearsed on the record (#111).
 - [x] Allocate approximately 1 minute motivation, 2 data, 2 methods, 3 results, 2 demo, 1 conclusions and 1 buffer. See outline.
-- [ ] Freeze features and organize release artifacts. Features were frozen on 26 October; the release artifacts were never organized or tagged (#111).
+- [ ] Freeze features and organize release artifacts. Features were frozen on 26 October. The release is `v0.1.0` (see the sign-off record); the bundle archive stays private (#110).
 - [x] Test demonstration startup and prepared samples on the presentation machine. **Done 2026-11-05** (owner record, 2026-11-06): the presenting laptop ran the image and the prepared clips locally and served live requests, so startup and samples were exercised on the machine that presented. Not a substitute for the clean-startup measurement G4 asked for - image size, cold start and container parity were never recorded there ([#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108)), and the earlier figures are from `Linux VM`.
-- [ ] Prepare a short backup recording, saved plots and a local fallback. The demo runs remotely over an SSH tunnel to the host, so the local fallback is the presentation image, frozen bundle and demo clips loaded on the laptop's Docker (`docker save`/`load`, `linux/amd64`), verified offline with score parity in G4. **Partial:** `scripts/demo_backup.py` generates pre-scored fallback JSON; needs host run.
+- [ ] Prepare a short backup recording, saved plots and a local fallback. The demo runs remotely over an SSH tunnel to the host, so the local fallback is the presentation image, frozen bundle and demo clips loaded on the laptop's Docker (`docker save`/`load`, `linux/amd64`), verified offline with score parity in G4. **Partial:** `scripts/demo_backup.py` generates pre-scored fallback JSON; needs host run. Waived: W3 (owner, 2026-12-16).
 - [x] Check every number in the deck, outline, model card and root README against `docs/evaluation-results-g2.md` and the committed freeze record. Done 2026-10-27: the pooled table re-derives exactly from its own confusion counts; the five thresholds, the deployed bundle hash (also the `configs/serving.yaml` pin), the freeze-record file hash `cfd1406c…`, manifest-hash and commit prefixes all match; the selection-rule means recompute. The sweep found and fixed three deck errors (CNN block 3 has no max-pool, so its output is 64×16×100; the augmentation probabilities are nested, about 25% of clips per transform per epoch, not 50%; A17 is not the hardest attack for `cnn_augmented_seed1`, A10 is) and replaced "roughly in half" with the measured 41–66% reduction.
-- [ ] Numbers that cannot be checked from the repository. These were to be confirmed against the host outputs **before** the presentation; the talk was given on 5 November without a recorded confirmation, so they remain unverified from the repository and should be confirmed before any release or publication reuses them: the per-input-type latency figures, p99, peak RSS, cold start, container memory, image size and package count (`reports/latency_benchmark.json` and the Docker logs are not committed); the threshold set's 574 bona fide clips and 4.88% achieved FPR and the development EER table (run records on the host); the latency request count (see §10); the locked report JSON itself (hash `c0116ce2…`, on the host and in the archive).
-- [ ] Rehearse and time the presentation, at least twice. No rehearsal is recorded; the presentation was delivered on 5 November without one on the record (#111).
+- [ ] Numbers that cannot be checked from the repository. These were to be confirmed against the host outputs **before** the presentation; the talk was given on 5 November without a recorded confirmation, so they were open again for the release. **Confirmed 2026-12-16 from the retained archive:** the locked report hash, the 574 bona fide threshold clips and 4.88% achieved FPR, and the development EER table. **Still unconfirmed**, and marked so in the release notes: the latency, memory, cold-start, image-size and package-count figures. The original list: the per-input-type latency figures, p99, peak RSS, cold start, container memory, image size and package count (`reports/latency_benchmark.json` and the Docker logs are not committed); the threshold set's 574 bona fide clips and 4.88% achieved FPR and the development EER table (run records on the host); the latency request count (see §10); the locked report JSON itself (hash `c0116ce2…`, on the host and in the archive).
+- [ ] Rehearse and time the presentation, at least twice. No rehearsal is recorded; the presentation was delivered on 5 November without one on the record (#111). Waived: W3 (owner, 2026-12-16).
 - [ ] Release hygiene sweep at the tag: no secrets, `.env`, local absolute paths, raw or private audio, checkpoints or databases in Git. Partial check 2026-10-27 on tracked files: no audio, checkpoint, database, `.env` or `.DS_Store` files; the one local absolute path in this file was removed; `scripts/demo_setup.sh` and `scripts/setup_linux-vm.sh` still contain host-side `/root/...` paths, which are host paths, not personal data. Repeat at the tag.
 - [ ] Tag the final release and fill in the sign-off record at the end of the Final acceptance checklist (commit, model version, manifest hash and the other listed fields).
 
 ## Final acceptance checklist
 
-- [ ] Real data and cleaning are documented and auditable.
-- [ ] Baseline and CNN comparisons are reproducible.
+- [ ] Real data and cleaning are documented and auditable. **Waived: W1 (owner, 2026-12-16).** Provenance, checksums, counts and the exact-duplicate check are done; the EDA and exclusion report, silence audit, shortcut-only baseline and SQL queries are not.
+- [ ] Baseline and CNN comparisons are reproducible. **Waived: W2 (owner, 2026-12-16).** Data preparation and the LR baseline were reproduced from a fresh checkout, except for an exact match on the threshold; the CNNs and the locked re-score were not.
 - [x] Locked unfamiliar attack evaluation and a controlled robustness study are complete. (R7 REPORTED; 5 conditions × 5 bundles; per-attack tables.)
 - [x] Missing transfer or optional experiments are explicitly disclosed. (Deviation register: 2021 DF, wav2vec2, calibration, cloud all disclosed.)
 - [x] Failure analysis supports the conclusions; measured results replace assumptions. (Silence shortcut, seed variance, threshold non-transfer, per-attack difficulty.)
 - [x] The application runs and handles valid and invalid inputs. (Demonstrated live on 5 November 2026 on the presenting laptop's Docker: real responses to valid audio, and the duration, silence and format rejections; owner record 2026-11-06, [`docs/environment.md`](docs/environment.md). Behaviour only - the scores that container returned were never parity-checked against the evaluation build, [#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108).)
-- [x] Reliability and latency measurements identify hardware and test conditions. (Benchmark: Linux VM, 250 rounds, named hardware/config; model card §6.)
+- [x] Reliability and latency measurements identify hardware and test conditions. (Benchmark: Linux VM, 250 timed requests, named hardware/config; model card §6.)
 - [x] Model card, setup guide, configs and result reports are available. (`docs/model-card.md` is still a draft with listed open items; `docs/reproduction.md`, `configs/`, `docs/evaluation-results-g2.md`.)
 - [x] Only completed and evaluated features are described as implemented. (Deviations disclosed; no claim of calibration, cloud, or 2021 DF.)
-- [ ] The presentation and backup demonstration are ready. **2026-11-06:** the presentation was delivered on 5 November; the backup demonstration, offline fallback and rehearsal are not recorded (#111), so this line is unmet and needs either evidence or a waiver.
+- [ ] The presentation and backup demonstration are ready. **Waived: W3 (owner, 2026-12-16).** The presentation was delivered on 5 November; the backup demonstration, offline fallback and rehearsal are not recorded (#111).
 
 Any acceptance line that is waived rather than met needs a reason, its impact and an owner/date recorded in the decisions table below; an unmet line with no waiver blocks sign-off.
 
 ### Release sign-off record
 
-Filled in when the release is tagged. Values already established are shown with their source; the rest stay pending until verified.
-
-**Status 2026-11-06: not filled in, and the release is not tagged.** The presentation
-was delivered on 5 November 2026 (owner) without a release. The waiver rule below is
-therefore live: three acceptance lines are unmet with no waiver recorded, which by that
-rule blocks sign-off (it was four until the owner's 5 November demo record closed the
-valid/invalid-input line on 2026-11-06). Closing this requires an owner decision, not more work by an
-agent - either tag the release and complete the fields, or record a dated waiver per
-unmet line with its reason, impact and owner/date.
+**Status 2026-12-16: complete for release `v0.1.0`.** The owner approved the three
+waivers, the four deviations and the release choices on 16 December. The record cannot
+contain the hash of its own commit or the test results for it, so the `v0.1.0` release
+notes carry both. Until that tag exists, Phase 1 is signed off but not released.
 
 | Field | Value |
 | --- | --- |
-| Release commit / tag | pending |
-| Manifest hash | role-free `b172e50c…`; role-bearing `b932b859…` (the one used by the locked evaluation); confirm the release-time value |
+| Release commit / tag | Tag `v0.1.0`, matching `pyproject.toml`; the release notes name the commit |
+| Manifest hash | role-bearing `b932b8599f7202456b9e9a40b219870540e1bb1d9be5d0393011a764e1a133d1` (used by the locked evaluation); role-free `b172e50c3139c3e5e9be9464a67a563a88a90df38c5abdb446d49edf824f1faf`. Both reproduced from a fresh checkout on 2026-12-16 |
 | Selected model and checkpoint hash | `cnn_augmented_seed1`, bundle hash `999bd10a831fcdff43829fbc197c3d4991491153fcead7cf594c1a971e3fe8a0` (`docs/model-card.md`) |
 | Preprocessing version | `mel-v1` (CNN), `mfcc-v2` (LR) |
 | Operating threshold and selection rule | -1.251954287290573; 5% bona fide FPR on 5 reserved development speakers (`docs/model-card.md`, `docs/pre-tuning-protocol.md`) |
-| Primary evaluation report | `docs/evaluation-results-g2.md`; report file sha256 `c0116ce2…` |
+| Primary evaluation report | `docs/evaluation-results-g2.md`; report file sha256 `c0116ce295b3c7f50a667bff79b77e3c476494b9e4cd895f36aae4421427ed2b`, checked against the archived file on 2026-12-16 (not in Git) |
 | Robustness report | same document, section 4 |
-| Test / CI command and result | pending (`uv run ruff check .` and `uv run pytest` on the release commit, host and CI) |
-| Demo startup command and result | pending (`docs/reproduction.md` sections 8-9 on the presentation setup) |
-| Unresolved acceptance items | pending (must be empty or waived) |
-| Approved scope limitations | the deviation register in `docs/architecture-and-delivery-plan.md` |
-| Sign-off date | pending |
+| Test / CI command and result | `uv run ruff check .` and `uv run pytest`; the results for the release commit, in CI and on Linux VM, are in the release notes |
+| Demo startup command and result | `VOICE_DETECTOR_BUNDLE_DIR=<bundle> docker compose up --wait`. Linux VM, 2026-10-20: healthy, cold start 39 s. Presenting laptop, 2026-11-05: served live requests (owner record); no startup figures were recorded |
+| Unresolved acceptance items | None without a waiver (W1-W3). Disclosed and still open: model card DRAFT (#110); serving code review and provisional UI hint thresholds (#89); container parity on the presenting laptop (#108); demo clip counts and own-voice score (#109); mirror URL (#112); the CNN train-only test and the clean-startup check in §10 |
+| Approved scope limitations | the deviation register in `docs/architecture-and-delivery-plan.md`, including D1-D4 |
+| Sign-off date | The date of the `v0.1.0` tag. Waivers, deviations and release choices approved by the owner on 2026-12-16 |
 
 ## Decisions and blockers
 
@@ -418,3 +411,8 @@ unmet line with its reason, impact and owner/date.
 - [Post-graduation research backlog (Phase 2)](docs/research-backlog.md)
 - [Course coverage](docs/course-coverage.md)
 - [Archived historical records](docs/archive/)
+| 16 December 2026 | **Waiver W1** (owner): "Real data and cleaning are documented and auditable". Waived: the EDA and exclusion report, the per-class duration and silence audit, the shortcut-only baseline and the SQL queries. Reason: the data exploration work (#6) was taken off the critical path on 13 October, when the schedule had slipped about four days and the time contingency was spent | The share of the clean result that comes from silence cues is unknown (#84). No locked number changes | #6 stays open |
+| 16 December 2026 | **Waiver W2** (owner): "Baseline and CNN comparisons are reproducible". Waived: CNN retraining and the locked re-score from a fresh checkout, and an exact match on the LR threshold (difference 2.6e-5). Reason: retraining the four CNN runs takes about 8 hours and is not expected to give identical weights, and the locked re-score needs separate authorization; the baseline threshold differs by a rounding-sized 2.6e-5 and no decision changes | The release claims a reproduced data preparation and LR baseline only, not the CNNs or the locked results. Exact re-scoring needs the archived bundles and commit `c4445f50` | #107 stays open |
+| 16 December 2026 | **Waiver W3** (owner): "The presentation and backup demonstration are ready". Waived: rehearsal, timing, backup recording and fallback check, including the roadmap's rehearsal condition. Reason: the presentation was delivered on 5 November, so a rehearsal or fallback check can no longer be done for it | No evidence for the 12-minute limit or a working fallback. No locked number changes | Close #111 after the tag |
+| 16 December 2026 | **Deviations D1-D4 recorded** (owner): no PCA or clustering views (#36); the organizers' source maps not used; experiment records not in SQLite (#54); no error review by duration and no example failures (#85) | Each proposal commitment is disclosed as not delivered, with its effect on the claims | See the deviation register |
+| 16 December 2026 | **Release choices** (owner): tag `v0.1.0`; code licence Apache-2.0; the model bundle stays private and only checksums are published (#110); release with the serving code review still open (#89) | The licence covers the code and documentation here, not the ASVspoof data or the model bundle. The missing review is listed as a known limitation | Verify the release commit, then tag on the owner's go-ahead |

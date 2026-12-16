@@ -13,20 +13,21 @@ detector, and scientifically demonstrate where it succeeds, where it fails, and 
 ## Two phases
 
 - **Phase 1, graduation release (presented 5 November 2026).** A working
-  end-to-end system, correct methodology, reproducible experiments, measured
-  results and failure analysis, a demo and a presentation. Correctness is never
-  traded for the deadline. The presentation was delivered; the release is not
-  closed (see below).
+  end-to-end system, correct methodology, experiments with recorded seeds and
+  configurations, measured results and failure analysis, a demo and a presentation.
+  Correctness is never traded for the deadline. Signed off on 16 December 2026 for
+  release as `v0.1.0` (see below).
 - **Phase 2, post-graduation research.** Everything in
   [`research-backlog.md`](research-backlog.md). Not started in Phase 1.
 
-## Where the project stands (6 November 2026)
+## Where the project stands (16 December 2026)
 
-**Presented, not released.** The presentation was delivered on **5 November 2026**
-(owner, recorded 2026-11-06; no repository artifact records the event — there is no
-release tag and no commit after 3 November). The feature freeze (26 October) has
-passed: no new models, datasets or extensions. Milestones G0 to G3 are complete in
-substance; G4 and G5 are not, and the talk was given with their issues still open:
+**Presented, and signed off for release as `v0.1.0`.** The presentation was delivered
+on **5 November 2026** (owner, recorded 2026-11-06; no repository artifact records the
+event). On 16 December the owner approved three dated waivers (W1-W3), four deviations
+(D1-D4) and the release choices. The release is out once the tag exists. The feature
+freeze (26 October) has passed: no new models, datasets or extensions. Milestones G0 to
+G3 are complete in substance. G4 is partly delivered and G5 is waived:
 
 | Milestone | Outcome | Evidence |
 | --- | --- | --- |
@@ -34,55 +35,35 @@ substance; G4 and G5 are not, and the talk was given with their issues still ope
 | G1 data and baseline | Manifest, development reservation, metrics, MFCC cache, LR baseline, CNN timing pilot | [`data.md`](data.md), [`pre-tuning-protocol.md`](pre-tuning-protocol.md) |
 | G2 CNN and protocol freeze | Four CNN runs (clean and augmented, two seeds), robustness spec with silence-trim diagnostic, all-candidate FROZEN record | `reports/evaluation_freeze_g2.json` |
 | G3 locked evaluation and demo | Locked scoring and report REPORTED 18 Oct; deployed model recorded 20 Oct; serving API, Streamlit UI, Docker image, latency benchmark and container parity; model card draft | [`evaluation-results-g2.md`](evaluation-results-g2.md), [`deployed-model-decision.md`](deployed-model-decision.md), [`model-card.md`](model-card.md) |
-| G4 release and verification | **Not delivered.** All five issues ([#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107)-[#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110), [#112](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/112)) open and untouched since 26 Oct | GitHub milestone *G4: release and slides*: 5 open, 0 closed |
-| G5 rehearsal and backup | **Not recorded.** [#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111) (rehearsal, fallback, backup recording, release tag) still open | GitHub milestone *G5: rehearsal and backup*: 1 open, 0 closed |
+| G4 release and verification | **Partly delivered, after the date.** Demo record 6 Nov; fresh-checkout run of data preparation and the baseline 16 Dec. CNN retraining and the locked re-score are waived (W2) | [`reproduction.md`](reproduction.md), [`data.md`](data.md); [#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107), [#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108), [#109](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/109), [#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110), [#112](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/112) stay open |
+| G5 rehearsal and backup | **Waived 16 Dec (W3).** No rehearsal, backup recording or fallback check is recorded | Decisions table in [`../TODO-Plan.md`](../TODO-Plan.md); [#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111) closes with the tag |
 | Presentation | **Delivered 5 Nov 2026** | Owner statement, recorded 2026-11-06; not corroborated by a repository artifact |
 
-Two items planned for G2 were not delivered and are still open in the TODO plan:
-the EDA / exclusion report with the shortcut-only baseline (#6) and the
-training-fitted PCA / K-means diagnostics (#36). Locked results are final; nothing
-in the remaining work may change a threshold, checkpoint or locked number
+Two items planned for G2 were not delivered: the EDA / exclusion report with the
+shortcut-only baseline (#6, waiver W1) and the training-fitted PCA / K-means diagnostics
+(#36, deviation D1). Locked results are final; nothing in the remaining work may change a
+threshold, checkpoint or locked number
 ([`evaluation-protocol.md`](evaluation-protocol.md) section 8).
-
-The open release decision is the owner's and is recorded nowhere yet: either tag the
-release and fill in the sign-off record at the end of
-[`../TODO-Plan.md`](../TODO-Plan.md), or disclose each unmet acceptance line as a
-dated waiver. That file's own rule — an unmet line with no waiver blocks sign-off —
-still applies after the presentation.
 
 ## Remaining work to close Phase 1
 
-The original dated sequence (G4 to 1 November, G5 to 4 November, release by
-4 November, presentation 5 November) is spent: the presentation happened and the
-rest did not. What follows is no longer a schedule but a list of what is still
-owed, in the order that makes each item cheapest. The first item is a decision, not
-a task, and it gates the others.
+1. **Verify the release commit, then tag it** ([#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111)):
+   CI green, the full test suite on Linux VM, and the hygiene sweep. The owner gives
+   the go-ahead for the tag and the release notes.
+2. **Complete the record where it is still possible (owner).** The demo clip counts, the
+   own-voice clip's score on the day and the prompt author
+   ([#109](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/109)); the presenting laptop's architecture, whose container was never
+   parity-checked against the `linux/amd64` evaluation build
+   ([#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108)); and the dataset mirror URL
+   ([#112](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/112)) in [`data.md`](data.md).
 
-1. **Decide the release (owner).** Tag the release and fill in the sign-off record
-   at the end of [`../TODO-Plan.md`](../TODO-Plan.md), or record a dated waiver for
-   each unmet acceptance line with its reason and impact. Nothing below can close
-   the project while this is undecided ([#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111)).
-2. **Record what the presentation actually used** ([#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108),
-   [#109](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/109)) - **mostly done 2026-11-06.** The owner's record: the demo ran in
-   Docker on the presenting laptop and served uploads live; the clips were the owner's
-   own recording, Ondoku3 text-to-speech clips and the three invalid-input rejections.
-   Host in [`environment.md`](environment.md), provenance in [`data.md`](data.md).
-   Ondoku3's terms were checked on 2026-11-06: a research presentation is expressly
-   permitted, but the free account the clips came from obliges a visible credit notice
-   wherever the audio plays. The delivered deck had none; `Voice by Ondoku3.com` was
-   added to slide 10 afterwards, and the gap is disclosed rather than papered over.
-   **Gaps remain, both owner-only:** the clip counts and what the own-voice clip scored,
-   and who wrote the prompt text. A further technical one: the laptop's container was
-   never parity-checked against the `linux/amd64` evaluation build (#108).
-3. **Fresh-checkout reproduction** ([#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107))
-   of data preparation, baseline, CNN training and the report on a clean host,
-   following [`reproduction.md`](reproduction.md); correct the guide where it
-   diverges and record the outcome. It remains the largest unmet acceptance claim.
-4. **Model card disposition** ([#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110)):
-   close the open items listed in its status line, or keep it marked DRAFT with
-   that status disclosed in the release record.
-5. **Dataset mirror URL** ([#112](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/112))
-   in [`data.md`](data.md).
+These stay open after the release and do not block it:
+
+- The rest of the fresh-checkout reproduction: CNN training, the locked evaluation and
+  the report ([#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107), waiver W2).
+- The model card's open items; it is released marked DRAFT
+  ([#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110)).
+- The serving code review ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)).
 
 ## Optional, and never required for sign-off
 
@@ -92,11 +73,7 @@ these is a release blocker; each is either disclosed as undelivered or left open
 - EDA figures, exclusion report and the shortcut-only baseline (#6), which would
   strengthen the silence-shortcut finding (#84) with a development-only control.
 - PCA / K-means diagnostics (#36). The frozen proposal commits to training-fitted
-  PCA and clustering views, and the deviation register does not yet list them as
-  undelivered. If they are not run, the owner must record that as a deviation and the
-  final materials must say they were not run.
-- Release-artifact retrieval instructions, which depend on a redistribution
-  decision for the model bundle.
+  PCA and clustering views. They were not run in this release (deviation D1).
 - CI hardening (#15 to #29), parked until the core work finishes.
 
 ## Deferred beyond Phase 1
@@ -128,7 +105,6 @@ Phase 1 is done when the acceptance checklist at the end of
 [`../TODO-Plan.md`](../TODO-Plan.md) is satisfied or each unmet line is disclosed as
 a deviation, and the presentation has been rehearsed.
 
-**Not met as of 6 November 2026.** The presentation was delivered, but three
-acceptance lines are unmet with no waiver, the sign-off record is unfilled, and no
-rehearsal is recorded (#111). Phase 1 is therefore presented but not done, and the
-gap is the release decision above, not further experiments.
+**Amended 16 December 2026 (owner, waiver W3).** The rehearsal condition is waived: the
+presentation has been delivered and no rehearsal is recorded. The three unmet acceptance
+lines have dated waivers (W1-W3), so Phase 1 is done when `v0.1.0` is tagged.

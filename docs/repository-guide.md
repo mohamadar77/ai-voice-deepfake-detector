@@ -21,12 +21,12 @@ Verified against the connected repository on 9 November 2026:
 
 Suggested GitHub **About** description:
 
-> Reproducible research and an end-to-end demo for detecting synthesized and voice-converted speech, with locked evaluation, robustness analysis, FastAPI, Streamlit and Docker.
+> Research project and end-to-end demo for detecting synthesized and voice-converted speech, with locked evaluation, robustness analysis, FastAPI, Streamlit and Docker.
 
 Suggested topics (review and add only those that accurately describe the maintained code):
 
 `deepfake-detection` `audio-deepfake-detection` `speech-processing` `asvspoof`
-`pytorch` `scikit-learn` `fastapi` `streamlit` `reproducible-research` `python`
+`pytorch` `scikit-learn` `fastapi` `streamlit` `python`
 
 Keep the current public visibility unless the owner explicitly chooses otherwise. Before
 changing the About text or topics, verify they still match the project's current status
@@ -47,7 +47,7 @@ competing project plans or duplicate evaluation reports.
 | Post-graduation research ideas | `docs/research-backlog.md` |
 | Agent and code conventions, data safety and evaluation safeguards | `AGENTS.md` |
 | Current implemented commands | `docs/pipeline.md` |
-| Verified reproduction steps | `docs/reproduction.md` |
+| Reproduction steps, and which of them have been run | `docs/reproduction.md` |
 | Locked evaluation methodology and results | `docs/evaluation-protocol.md`, `docs/evaluation-results-g2.md`, and the machine-readable records named by `docs/README.md` |
 | Deployed model limitations and intended use | `docs/model-card.md` (currently DRAFT) |
 | Repository contribution and review process | `CONTRIBUTING.md` and this guide |
@@ -132,10 +132,10 @@ reproducible environment.
 
 ## Release process
 
-The repository records Phase 1 as **presented but not released**. The presentation date
-is 5 November 2026; the project status and remaining acceptance items live in
-`README.md`, `docs/roadmap.md` and `TODO-Plan.md`. This governance guide does not close
-any task, authorize a waiver or create a release.
+Phase 1 was presented on 5 November 2026 and signed off by the owner on 16 December for
+release as `v0.1.0`. The sign-off record, waivers and remaining items live in
+`TODO-Plan.md` and `docs/roadmap.md`. This governance guide does not close any task,
+authorize a waiver or create a release.
 
 Before tagging a release:
 
@@ -152,12 +152,12 @@ Do not create or imply a release tag as part of repository setup.
 
 ## Licensing and third-party material
 
-No root-level software `LICENSE` file was present in the inspected repository. Do not
-add one or assume a license without the owner's explicit choice. The ODC Attribution
-license described in `docs/data.md` applies to the ASVspoof database material; it does
-not automatically license this repository's source code, trained weights, generated
-audio, presentation material or other third-party dependencies. Review and document
-those rights separately before redistribution.
+The owner chose the Apache License 2.0 for this repository's source code and
+documentation on 16 December 2026; the text is in [`LICENSE`](../LICENSE). It does not
+cover the ASVspoof database material, which keeps the ODC Attribution license described
+in `docs/data.md`, the trained weights, which the owner keeps private, generated audio
+or third-party dependencies. Review and document those rights separately before
+redistribution.
 
 ## Security, privacy and observability
 
@@ -180,4 +180,4 @@ This list is repository configuration guidance, not a second project task tracke
 - [ ] Decide whether GitHub private vulnerability reporting is enabled.
 - [ ] Review existing labels and align them with the vocabulary above without duplicates.
 - [ ] Keep the repository's public visibility only while that remains the owner's intent.
-- [ ] Decide the source-code license separately; do not infer it from the dataset license.
+- [x] Decide the source-code license separately; do not infer it from the dataset license. Apache-2.0 (owner, 2026-12-16).
