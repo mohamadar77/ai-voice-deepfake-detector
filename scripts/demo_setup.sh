@@ -6,10 +6,9 @@
 #   - Docker Engine running, and permission to use it
 #   - The model bundle in artifacts/cnn_augmented_seed1 and the clips in demo_clips/
 #
-# WARNING: do not git pull or checkout in /root/ai-voice-deepfake-detector on Linux VM
-# to update this script. That checkout holds the live REPORTED evaluation record. Use a
-# detached worktree (docs/environment.md, "Second host") and point it at the files in
-# the main checkout:
+# On Linux VM, run it from a detached worktree (docs/environment.md, "Second host") and
+# point it at the files in the main checkout. VOICE_DETECTOR_ARTIFACTS_DIR is the folder
+# that contains cnn_augmented_seed1, not that folder itself:
 #   VOICE_DETECTOR_ARTIFACTS_DIR=/root/ai-voice-deepfake-detector/artifacts \
 #   DEMO_CLIPS_DIR=/root/ai-voice-deepfake-detector/demo_clips \
 #     bash scripts/demo_setup.sh

@@ -191,15 +191,19 @@ not much faster". ffmpeg 8.1.3 with libopus was present for the codec condition.
 The latency and container figures in the model card are from this host
 (CPU-only, torch 2.14.1+cpu, one thread).
 
-> **⚠ Do not `git pull`, `checkout`, `stash` or `reset` in
+> **⚠ Do not run `eval-score` or `eval-report` in
 > `/root/ai-voice-deepfake-detector` on this host.**
 >
-> That checkout holds the live **REPORTED** copy of
-> `reports/evaluation_freeze_g2.json` (sha256 `88f27bda…`), which differs from
-> the **FROZEN** copy committed at 55503c4 (#80). A `pull`, `checkout`, `stash`
-> or `reset --hard` can overwrite or discard the only REPORTED copy. AGENTS.md
-> locks the evaluation lifecycle (FROZEN → SCORED → REPORTED); nothing may
-> disturb a REPORTED record.
+> The locked evaluation is finished, but `reports/evaluation_freeze_g2.json` in that
+> checkout is the committed **FROZEN** copy (sha256 `cfd1406c…`). The **REPORTED** copy
+> (sha256 `88f27bda…`) has not been there since the checkout was updated with `git pull`
+> on 25 October 2026. Both commands use the record's state to refuse a second locked run,
+> and a FROZEN record passes that check.
+>
+> REPORTED copies on this host, hashes checked on 16 December 2026. Leave both unchanged:
+>
+> - `/root/archive_g2_20261020/freeze/evaluation_freeze_g2.REPORTED.json`
+> - `/root/backup_post_r7/freeze_g2_REPORTED.json`
 >
 > **Safe pattern** — to check a branch or run tests against new code on this
 > host, use a detached worktree that shares the repo's object store but never
@@ -216,7 +220,6 @@ The latency and container figures in the model card are from this host
 > ```
 >
 > When finished: `git -C /root/ai-voice-deepfake-detector worktree remove /root/check-main`.
-> Backups from the locked-report run are in `/root/backup_post_r7`.
 
 ## History — planning machine (recorded 4 October 2026, superseded)
 
