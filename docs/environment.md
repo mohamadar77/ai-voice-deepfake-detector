@@ -24,15 +24,16 @@ training/evaluation host" (DL120) and "Second host" below.
 
 **Which machine presented: the presenting laptop, locally (owner, recorded
 2026-11-06).** Neither host served the demo. The presentation ran the local path that
-[`../scripts/demo_setup.sh`](../scripts/demo_setup.sh) sets up: the
+[`../scripts/demo_setup.sh`](../scripts/demo_setup.sh) set up at the time (since
+16 December 2026 it runs directly on the Linux host and copies nothing): the
 `cnn_augmented_seed1` bundle and the demo clips copied from `Linux VM`, the
 image run in Docker Desktop on the laptop. The service answered uploads **live** and
 returned real responses; it was not a pre-scored fallback or screenshots. Valid audio
 and the invalid-input rejections were both demonstrated, the MP3 rejection through
 `curl` as the 3 November correction intended (PR #122/#123).
 
-**Caveat that follows from that choice.** `demo_setup.sh` describes the presenting
-laptop as the owner's M4 Pro, which is ARM64, and its step 1 warns about exactly this:
+**Caveat that follows from that choice.** An earlier `demo_setup.sh` described the
+presenting laptop as the owner's M4 Pro, which is ARM64, and its step 1 warns about exactly this:
 a native ARM64 image carries a different torch wheel from the `linux/amd64` wheel
 behind the locked evaluation and behind the recorded container parity (198 development
 clips, max |diff| 0.0, measured on `Linux VM`). **No parity run against the
@@ -47,7 +48,7 @@ The 13 October owner decision names the DL120 as the target and demo host and
 expects the laptop to run the offline fallback as an Intel Mac. Later artifacts
 disagree: the container configuration was verified on `Linux VM` and not on
 the DL120 ("not yet the DL120 presentation configuration", TODO-Plan §10), and
-`scripts/demo_setup.sh` describes the presentation Mac as an M4 Pro (ARM64) reaching
+an earlier `scripts/demo_setup.sh` described the presentation Mac as an M4 Pro (ARM64) reaching
 `Linux VM`. An ARM64 Mac runs the `linux/amd64` image under emulation, unlike
 the Intel assumption in the offline fallback bullet below, and on a different torch
 wheel from the one the recorded container parity was measured with (#108 comment,
@@ -190,15 +191,19 @@ not much faster". ffmpeg 8.1.3 with libopus was present for the codec condition.
 The latency and container figures in the model card are from this host
 (CPU-only, torch 2.14.1+cpu, one thread).
 
-> **⚠ Do not `git pull`, `checkout`, `stash` or `reset` in
+> **⚠ Do not run `eval-score` or `eval-report` in
 > `/root/ai-voice-deepfake-detector` on this host.**
 >
-> That checkout holds the live **REPORTED** copy of
-> `reports/evaluation_freeze_g2.json` (sha256 `88f27bda…`), which differs from
-> the **FROZEN** copy committed at 55503c4 (#80). A `pull`, `checkout`, `stash`
-> or `reset --hard` can overwrite or discard the only REPORTED copy. AGENTS.md
-> locks the evaluation lifecycle (FROZEN → SCORED → REPORTED); nothing may
-> disturb a REPORTED record.
+> The locked evaluation is finished, but `reports/evaluation_freeze_g2.json` in that
+> checkout is the committed **FROZEN** copy (sha256 `cfd1406c…`). The **REPORTED** copy
+> (sha256 `88f27bda…`) has not been there since the checkout was updated with `git pull`
+> on 25 October 2026. Both commands use the record's state to refuse a second locked run,
+> and a FROZEN record passes that check.
+>
+> REPORTED copies on this host, hashes checked on 16 December 2026. Leave both unchanged:
+>
+> - `/root/archive_g2_20261020/freeze/evaluation_freeze_g2.REPORTED.json`
+> - `/root/backup_post_r7/freeze_g2_REPORTED.json`
 >
 > **Safe pattern** — to check a branch or run tests against new code on this
 > host, use a detached worktree that shares the repo's object store but never
@@ -215,7 +220,6 @@ The latency and container figures in the model card are from this host
 > ```
 >
 > When finished: `git -C /root/ai-voice-deepfake-detector worktree remove /root/check-main`.
-> Backups from the locked-report run are in `/root/backup_post_r7`.
 
 ## History — planning machine (recorded 4 October 2026, superseded)
 

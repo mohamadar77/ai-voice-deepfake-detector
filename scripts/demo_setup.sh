@@ -1,25 +1,27 @@
 #!/usr/bin/env bash
-# Demo setup for the 5 Nov presentation.
-# Run on the presenting laptop with Docker Desktop. Its CPU architecture is not
-# recorded yet (issue #108): step 1 prints the Docker engine's architecture and
-# warns when it is ARM64.
+# Demo setup. Run it directly on the Linux host that holds the model bundle and the
+# demo clips: nothing is downloaded or copied from another machine.
 #
 # Prerequisites:
-#   - Docker Desktop running
-#   - SSH access to the dev host (Linux VM), given as DEV_HOST: user@host or an SSH
-#     config alias. The real hostname is deliberately not committed. For example:
-#       DEV_HOST=user@host bash scripts/demo_setup.sh
-#     Only needed when the bundle or the demo clips still have to be downloaded.
-#   - This repo checked out and up to date (git pull origin main)
+#   - Docker Engine running, and permission to use it
+#   - The model bundle in artifacts/cnn_augmented_seed1 and the clips in demo_clips/
+#
+# On Linux VM, run it from a detached worktree (docs/environment.md, "Second host") and
+# point it at the files in the main checkout. VOICE_DETECTOR_ARTIFACTS_DIR is the folder
+# that contains cnn_augmented_seed1, not that folder itself:
+#   VOICE_DETECTOR_ARTIFACTS_DIR=/root/ai-voice-deepfake-detector/artifacts \
+#   DEMO_CLIPS_DIR=/root/ai-voice-deepfake-detector/demo_clips \
+#     bash scripts/demo_setup.sh
 #
 # The script is meant to be run step-by-step, not all at once.
 # Read each section, then copy-paste the commands.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DEV_HOST="${DEV_HOST:-}"
-DEV_REPO="/root/ai-voice-deepfake-detector"
 BUNDLE_NAME="cnn_augmented_seed1"
+DEMO_CLIPS_DIR="${DEMO_CLIPS_DIR:-demo_clips}"
+# compose.yaml needs this variable for every command, including logs and down.
+export VOICE_DETECTOR_BUNDLE_DIR="${VOICE_DETECTOR_BUNDLE_DIR:-${VOICE_DETECTOR_ARTIFACTS_DIR:-artifacts}/$BUNDLE_NAME}"
 # Files that make up a CNN bundle (src/voice_detector/cnn_scoring.py). The service
 # additionally verifies the whole-directory hash against the pin in configs/serving.yaml.
 BUNDLE_FILES=(cnn_run_record.json cnn_checkpoint.pt cnn_norm_stats.pt)
@@ -29,15 +31,8 @@ cd "$REPO_ROOT"
 bundle_complete() {
   local name
   for name in "${BUNDLE_FILES[@]}"; do
-    [ -f "artifacts/$BUNDLE_NAME/$name" ] || return 1
+    [ -f "$VOICE_DETECTOR_BUNDLE_DIR/$name" ] || return 1
   done
-}
-
-require_dev_host() {
-  [ -n "$DEV_HOST" ] && return
-  echo "ERROR: DEV_HOST is not set, so there is no host to download from."
-  echo "  → Re-run with DEV_HOST=user@host (or an SSH config alias)."
-  exit 1
 }
 
 cat <<'BANNER'
@@ -48,12 +43,12 @@ cat <<'BANNER'
 BANNER
 
 # ─────────────────────────────────────────────────────────────
-# STEP 1: Verify Docker Desktop is running
+# STEP 1: Verify Docker is running
 # ─────────────────────────────────────────────────────────────
-echo "=== Step 1: Checking Docker Desktop ==="
+echo "=== Step 1: Checking Docker ==="
 if ! docker info >/dev/null 2>&1; then
-  echo "ERROR: Docker daemon is not running."
-  echo "  → Open Docker Desktop and wait until it says 'Engine running'."
+  echo "ERROR: cannot reach the Docker daemon."
+  echo "  → Start it (sudo systemctl start docker) and check that your user may use it."
   exit 1
 fi
 echo "Docker is running."
@@ -69,47 +64,36 @@ esac
 echo
 
 # ─────────────────────────────────────────────────────────────
-# STEP 2: Copy model bundle from the dev host
+# STEP 2: Check the model bundle
 # ─────────────────────────────────────────────────────────────
-echo "=== Step 2: Copying model bundle from dev host ==="
-if bundle_complete; then
-  echo "Bundle already present at artifacts/$BUNDLE_NAME — skipping."
-elif [ -e "artifacts/$BUNDLE_NAME" ]; then
-  echo "ERROR: artifacts/$BUNDLE_NAME exists but is missing one of: ${BUNDLE_FILES[*]}"
-  echo "  Inspect it, remove it yourself if it is stale, and re-run. Nothing was deleted."
-  exit 1
-else
-  require_dev_host
-  echo "Downloading bundle from $DEV_HOST..."
-  mkdir -p artifacts
-  scp -r "$DEV_HOST:$DEV_REPO/artifacts/$BUNDLE_NAME" artifacts/
-  echo "Bundle copied."
-fi
+echo "=== Step 2: Checking the model bundle ==="
 if ! bundle_complete; then
-  echo "ERROR: artifacts/$BUNDLE_NAME is missing one of: ${BUNDLE_FILES[*]}"
+  echo "ERROR: $VOICE_DETECTOR_BUNDLE_DIR is missing one of: ${BUNDLE_FILES[*]}"
+  echo "  → Set VOICE_DETECTOR_ARTIFACTS_DIR to the artifacts directory that holds"
+  echo "    $BUNDLE_NAME. The bundle is not in Git."
   exit 1
 fi
+VOICE_DETECTOR_BUNDLE_DIR="$(cd "$VOICE_DETECTOR_BUNDLE_DIR" && pwd)"
 echo "Bundle contents:"
-ls -lh "artifacts/$BUNDLE_NAME/"
+ls -lh "$VOICE_DETECTOR_BUNDLE_DIR/"
 echo
 
 # ─────────────────────────────────────────────────────────────
-# STEP 3: Copy demo clips from the dev host
+# STEP 3: Check the demo clips
 # ─────────────────────────────────────────────────────────────
-# demo_clips/ is produced by scripts/generate_demo_clips.py (synthetic, too-short,
+# The clips directory is produced by scripts/generate_demo_clips.py (synthetic, too-short,
 # MP3 and digital-silence inputs) plus the presenter's own recording
 # (human_speech.wav) and any other clips from the predeclared demo set.
-echo "=== Step 3: Copying demo clips from dev host ==="
-if [ -d "demo_clips" ] && [ -f "demo_clips/human_speech.wav" ]; then
-  echo "Demo clips already present — skipping."
-else
-  require_dev_host
-  echo "Downloading demo clips from $DEV_HOST..."
-  scp -r "$DEV_HOST:$DEV_REPO/demo_clips" .
-  echo "Demo clips copied."
+echo "=== Step 3: Checking the demo clips ==="
+if [ ! -f "$DEMO_CLIPS_DIR/human_speech.wav" ]; then
+  echo "ERROR: $DEMO_CLIPS_DIR/human_speech.wav not found."
+  echo "  → If the clips are elsewhere on this host, set DEMO_CLIPS_DIR."
+  echo "  → Otherwise create the test inputs, then add your own recording as human_speech.wav:"
+  echo "    uv run python scripts/generate_demo_clips.py --output-dir $DEMO_CLIPS_DIR"
+  exit 1
 fi
 echo "Demo clips:"
-ls -lh demo_clips/
+ls -lh "$DEMO_CLIPS_DIR/"
 echo
 
 # ─────────────────────────────────────────────────────────────
@@ -124,7 +108,7 @@ else
   echo "Image voice-detector:local not found — building."
   echo "The first build downloads the CPU torch wheel for this architecture and is slow"
   echo "(about 25 minutes was measured on Linux VM)."
-  VOICE_DETECTOR_BUNDLE_DIR="artifacts/$BUNDLE_NAME" docker compose build
+  docker compose build
   echo "Build complete."
   docker images --format '  {{.Repository}}:{{.Tag}}  {{.Size}}  ({{.ID}})' voice-detector:local
 fi
@@ -136,9 +120,9 @@ echo
 # --wait blocks until the compose health checks pass. The API check is /ready: the
 # pinned bundle hash and threshold were verified and the warm-up scoring succeeded.
 echo "=== Step 5: Starting containers ==="
-if ! VOICE_DETECTOR_BUNDLE_DIR="artifacts/$BUNDLE_NAME" docker compose up -d --wait --wait-timeout 300; then
+if ! docker compose up -d --wait --wait-timeout 300; then
   echo "ERROR: the containers did not become healthy. Check logs:"
-  echo "  docker compose logs api"
+  echo "  VOICE_DETECTOR_BUNDLE_DIR=$VOICE_DETECTOR_BUNDLE_DIR docker compose logs api"
   exit 1
 fi
 echo
@@ -155,7 +139,7 @@ if curl -sf http://127.0.0.1:8000/ready >/dev/null; then
   curl -s http://127.0.0.1:8000/model | python3 -c "import sys,json; r=json.load(sys.stdin); print(f'  model_id={r[\"model_id\"]}  threshold={r[\"threshold\"]}  bundle_hash={r[\"bundle_hash\"]}')" || true
 else
   echo "ERROR: the API is not ready. Check logs:"
-  echo "  docker compose logs api"
+  echo "  VOICE_DETECTOR_BUNDLE_DIR=$VOICE_DETECTOR_BUNDLE_DIR docker compose logs api"
   exit 1
 fi
 echo
@@ -163,16 +147,16 @@ echo
 # ─────────────────────────────────────────────────────────────
 # STEP 7: Smoke test every demo clip
 # ─────────────────────────────────────────────────────────────
-# Every WAV/FLAC/MP3 in demo_clips/ is sent, so no clip is skipped silently. The
+# Every WAV/FLAC/MP3 in the clips directory is sent, so no clip is skipped silently. The
 # output is whatever the service returns; nothing here assumes a decision.
 echo "=== Step 7: Smoke testing demo clips ==="
 echo
 
 shopt -s nullglob
-clips=(demo_clips/*.wav demo_clips/*.flac demo_clips/*.mp3)
+clips=("$DEMO_CLIPS_DIR"/*.wav "$DEMO_CLIPS_DIR"/*.flac "$DEMO_CLIPS_DIR"/*.mp3)
 shopt -u nullglob
 if [ "${#clips[@]}" -eq 0 ]; then
-  echo "ERROR: no .wav, .flac or .mp3 files in demo_clips/"
+  echo "ERROR: no .wav, .flac or .mp3 files in $DEMO_CLIPS_DIR/"
   exit 1
 fi
 
@@ -198,14 +182,14 @@ for f in "${clips[@]}"; do
 done
 
 # ─────────────────────────────────────────────────────────────
-# STEP 8: Verify Streamlit UI
+# STEP 8: Open the Streamlit UI
 # ─────────────────────────────────────────────────────────────
-echo "=== Step 8: Open Streamlit UI ==="
-echo "  → http://localhost:8501"
+# Both ports bind to localhost on this host, so another machine needs an SSH tunnel.
+echo "=== Step 8: Open the Streamlit UI ==="
+echo "  On this host:         http://localhost:8501"
+echo "  From another machine: ssh -L 8501:localhost:8501 -L 8000:localhost:8000 <this host>"
+echo "                        then open http://localhost:8501 there"
 echo
-if command -v open >/dev/null 2>&1; then
-  open http://localhost:8501
-fi
 
 cat <<'SUMMARY'
 Demo setup complete.
@@ -227,8 +211,11 @@ Inputs that must be rejected (tested behaviour of the service):
   Via curl only (the UI does not accept MP3):
   - invalid.mp3 / real.mp3           → rejected, format
 Then show /model: bundle hash, threshold, limitations.
-
-To stop:  docker compose down
-To restart:
-  VOICE_DETECTOR_BUNDLE_DIR=artifacts/cnn_augmented_seed1 docker compose up -d --wait
 SUMMARY
+cat <<COMMANDS
+
+From $REPO_ROOT, to stop:
+  VOICE_DETECTOR_BUNDLE_DIR=$VOICE_DETECTOR_BUNDLE_DIR docker compose down
+To restart:
+  VOICE_DETECTOR_BUNDLE_DIR=$VOICE_DETECTOR_BUNDLE_DIR docker compose up -d --wait
+COMMANDS
