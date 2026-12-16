@@ -5,8 +5,9 @@ build-backend = "hatchling.build"
 [project]
 name = "ai-voice-deepfake-detector"
 version = "0.1.0"
-description = "Reproducible detection and evaluation of synthesized or voice-converted speech"
+description = "Detection and evaluation of synthesized or voice-converted speech"
 readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.12,<3.13"
 authors = [{ name = "Mohamad Abo-Ras" }]
 dependencies = [
