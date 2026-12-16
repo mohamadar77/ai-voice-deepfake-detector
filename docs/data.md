@@ -111,11 +111,13 @@ Contents: `ASVspoof2019_LA_train`, `ASVspoof2019_LA_dev`, `ASVspoof2019_LA_eval`
 - **Files in the LA directory but not in the manifest**: the directory holds 122,299
   FLAC files; the manifest lists exactly the 121,461 protocol rows. The 838 extra files
   (696 in `ASVspoof2019_LA_eval/flac`, 142 in `ASVspoof2019_LA_dev/flac`, names like
-  `LA_D_A5452066` with an `A` before the digits) also exist in the source copy. Their
-  origin, and whether any protocol file mentions them, is unresolved (issue #77, open).
-  They are excluded because training, scoring and the manifest read protocol rows only;
-  a full SHA-256 pass on 18 October confirmed all 121,461 manifest files exist and
-  match.
+  `LA_D_A5452066` with an `A` before the digits) are the enrollment clips for the
+  speaker-verification (ASV) task. On 16 December 2026 their names were compared with
+  the clips listed in the four `ASVspoof2019.LA.asv.{dev,eval}.{female,male}.trn.txt`
+  files in `ASVspoof2019_LA_asv_protocols`, and the two sets were identical (issue #77).
+  They are excluded because training, scoring and the manifest read countermeasure
+  protocol rows only; a full SHA-256 pass on 18 October confirmed all 121,461 manifest
+  files exist and match.
 - **Very short clips**: 1,277 manifest clips are shorter than 1.0 s (issue #14). They
   are scored in the benchmark but rejected by the serving API (minimum 1 s); the
   locked report pools them into the `lt_1s` duration bin without separate validation.
