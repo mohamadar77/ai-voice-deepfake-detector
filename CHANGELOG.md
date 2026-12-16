@@ -8,10 +8,10 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 Nothing yet.
 
-## 0.1.0
+## 0.1.0 - 2026-12-16
 
-Phase 1, the graduation release. Its date and commit are those of the `v0.1.0` tag on the
-[releases page](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases).
+Phase 1, the graduation release:
+[release notes](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases/tag/v0.1.0).
 
 ### What it contains
 

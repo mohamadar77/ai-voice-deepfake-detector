@@ -16,10 +16,10 @@ evaluation constraints.
 4. Check [`docs/roadmap.md`](docs/roadmap.md) and
    [`docs/research-backlog.md`](docs/research-backlog.md) before proposing scope.
 
-The presentation was delivered on 5 November 2026, and the owner signed Phase 1 off on
-16 December for release as `v0.1.0`, with three waivers. It is released once that tag is
-on the [releases page](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases). Do not describe the
-waived items as done: the sign-off record in `TODO-Plan.md` lists them.
+The presentation was delivered on 5 November 2026, and Phase 1 was released as
+[`v0.1.0`](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases/tag/v0.1.0) on
+16 December, with three waivers. Do not describe the waived items as done: the sign-off
+record in `TODO-Plan.md` lists them.
 
 ## Scope and research integrity
 
