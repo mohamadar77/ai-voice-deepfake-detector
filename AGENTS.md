@@ -15,6 +15,7 @@ These instructions apply to the entire repository.
 - Run commands through `uv run`.
 - Before completing a code change, run `uv run ruff check .` and the smallest relevant `uv run pytest` selection. Run the full test suite when practical.
 - Keep tests fast and independent of full datasets, network access, GPUs, and trained checkpoints unless explicitly marked otherwise.
+- Optional code graph: with the `graphify` CLI installed (`uv tool install graphifyy`), build it with `GRAPHIFY_BACKEND=none graphify extract . --code-only`. That parses code locally and sends nothing to an LLM. `graphify-out/` is ignored and never committed. The Claude Code hooks in `.claude/settings.json` only advise; without `graphify` on `PATH` they fail without blocking.
 
 ## Code organization
 
@@ -50,3 +51,17 @@ These instructions apply to the entire repository.
 ## Reproducibility records
 
 For every experiment, record the configuration, seed, dependency versions, Git commit, manifest hash, preprocessing settings, model version, runtime, hardware, predictions, and metric outputs. Record negative results and protocol deviations rather than silently replacing them.
+
+## graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+
+Rules:
+- When graphify-out/graph.json exists, use the graph before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. For a precise structural lookup, run a terse `file:line` command — `graphify def NAME`, `graphify callers NAME` / `graphify callees NAME` (add `--depth 3` for callers of callers), `graphify chain FROM TO`, `graphify importers FILE`, `graphify tests NAME`, or `graphify outline FILE`; `callers` already cross-checks with rg, so do not grep again to confirm. Use `graphify query "<question>"` for a broad question about how a feature spans files. Read raw files only for the lines these commands point to. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. When the answer is under a Markdown heading, `graphify section "<heading>"` prints that section's text, so the .md need not be opened. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- Dirty graphify-out/ files are expected after hooks or incremental updates; dirty graph files are not a reason to skip graphify. Only skip graphify if the task is about stale or incorrect graph output, or the user explicitly says not to use it.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.
