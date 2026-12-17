@@ -265,3 +265,6 @@ ASVspoof2019_LA_eval
 
 # macOS Finder metadata
 .DS_Store
+
+# graphify knowledge graph (generated, local only)
+graphify-out/
