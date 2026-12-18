@@ -1,27 +1,19 @@
 # Multi-model voice deepfake detection PDR
 
-Status: draft for review. Proposed design for future work; nothing described below
-is implemented.
+Status: draft for review. Proposed design for future work; no code in this
+repository implements it.
 
 ## Summary
 
-This PDR proposes extending the detector from two branches to a modular multi-model
-architecture, and recommends starting with one pretrained encoder rather than seven.
+This PDR proposes extending the detector from two branches to a modular multi-model architecture, and recommends starting with one pretrained encoder rather than seven.
 
-The research question is narrow: does combining pretrained speech representations with
-classical and deep classifiers detect unseen synthetic speech better than a 23.7K-parameter
-CNN trained directly on log-Mel spectrograms?
+The research question is narrow: does combining pretrained speech representations with classical and deep classifiers detect unseen synthetic speech better than a 23.7K-parameter CNN trained directly on log-Mel spectrograms?
 
-**Proposed decision.** Approve phases 1 and 2 only: WavLM Base embedding extraction, and
-five classifiers — logistic regression, linear SVM, RBF SVM, XGBoost and MLP — over those
-identical embeddings. AASIST, multi-encoder fusion, temporal models and serving changes are
-later phases, each behind its own gate.
+**Proposed decision.** Approve stage A only: the extractor, head, aggregator, calibrator and fusion contracts, the content-addressed embedding cache, its configuration schema and dataset-free tests. That is Gate 0 foundation work — no weights, no dataset, no evaluation access, nothing that can touch a frozen artifact. WavLM extraction and the five-head comparison follow once the two blocking decisions below are settled: which test set the comparison scores against, and whether Gate 2 keeps its Gate 1 prerequisite.
 
-**Why staged, not broad.** The deployed model scores 11.77% EER on unseen attacks; another
-augmented seed of the same configuration scored 7.35% on the same endpoint — 4.42 percentage
-points apart. Two runs do not estimate variance, they only prove it is not negligible. The
-first milestone's job is therefore to measure seed variability properly and to compare
-branches on the same clips, before anyone claims an improvement.
+**Why staged, not broad.** The deployed model scores 11.77% EER on unseen attacks; another augmented seed of the same configuration scored 7.35% on the same endpoint — 4.42 percentage points apart. Two runs do not estimate variance, they only prove it is not negligible. Any comparison worth running therefore needs several seeds, a paired test on the same clips, and correction across the classifier grid, before anyone claims an improvement.
+
+**And it runs on new evidence, not old.** The 2019 LA evaluation is REPORTED and immutable. Every experiment here is scored under a new Phase 2 freeze record with its own declared protocol. The Phase 1 numbers are a historical reference point, never extended and never recomputed.
 
 ## What exists today
 
@@ -32,85 +24,83 @@ Two branches are implemented in `src/voice_detector/`; one of them is served.
 | Baseline | 20 MFCC + first-order deltas, mean and std pooling → 80-dim | `StandardScaler` + `LogisticRegression`, `class_weight: balanced` | No |
 | CNN | 64-bin log-Mel, 398 frames per 4 s window | `CompactMelCNN`: conv 16/32/64 with BN + ReLU + max-pool, adaptive average pool, `Linear(64, 2)` — 23,650 parameters | Yes |
 
-Both branches share one preprocessing specification (`preprocessing.version: mfcc-v2`):
-decode to 16 kHz mono, 4-second windows, `n_fft` 400, `hop_length` 160, 20–8000 Hz.
-Training, locked evaluation and serving all call it, so a window scored in the demo is the
-same window scored offline.
+**The two branches share an audio input contract, not a preprocessing specification.** Decode, resample to 16 kHz, mono conversion and clip and window identity are common. Below that they diverge, and the difference matters for anything that proposes a third front-end.
 
-The served candidate is `cnn_augmented_seed1` at threshold −1.2519543. It scores 11.77% EER
-on unseen attacks (95% CI 10.28–13.04) and 3.70% on known algorithms (2.76–4.82). Score
-direction is frozen project-wide as `higher_more_spoof`, and each family declares its own
-window-to-clip rule — `mean_window_decision_function` for the baseline, `mean_window_logit`
-for the CNN.
+|  | MFCC front-end | Log-Mel front-end |
+| --- | --- | --- |
+| Version | `mfcc-v2` | `mel-v1` |
+| Declared in | `preprocessing.py`, `features.py` | `configs/cnn_study.yaml`, `cnn_dataset.py` |
+| Short clips | n/a at the pooled-statistic level | repeat-pad, never zero-pad |
+| Normalisation | `StandardScaler` over pooled training windows | per-mel-bin mean and std, fitted on training data |
+| Head | Logistic regression | `CompactMelCNN` |
+
+The repeat-padding is a recorded decision, not an implementation detail: `cnn_study.yaml` says zero-padding would reintroduce the silence and duration shortcut that option-D windowing removed. It and the train-fitted Mel normalisation are both part of the CNN’s inference contract.
+
+A third front-end therefore gets its own version string and its own declared padding and normalisation policy. It does not inherit either of these, and nothing in this design assumes three representation families can share one preprocessing spec.
+
+The served candidate is `cnn_augmented_seed1` at threshold −1.2519543. It scores 11.77% EER on unseen attacks (95% CI 10.28–13.04) and 3.70% on known algorithms (2.76–4.82). Score direction is frozen project-wide as `higher_more_spoof`, and each family declares its own window-to-clip rule — `mean_window_decision_function` for the baseline, `mean_window_logit` for the CNN.
+
+**One correction to the source proposal.** It states 399 frames for a 4-second segment. The code gives 398: `(64000 − 400) // 160 + 1`. Everything else it says about the current branches matches the repository.
 
 ## Goals and non-goals
 
-The extension succeeds if it answers whether complementary representations generalise
-better, without disturbing anything already reported.
+The extension succeeds if it answers whether complementary representations generalise better, without disturbing anything already reported.
 
 **Goals**
 
-- Add a reusable embedding-extraction layer between shared preprocessing and classifiers,
-  so one representation can feed several models.
-- Measure whether pretrained speech representations beat the current features on unseen
-  attacks, with seed variability quantified.
-- Keep the existing baseline and the deployed CNN reproducible, byte-for-byte, from the
-  same commands.
-- Preserve the locked evaluation protocol and the partition discipline in `AGENTS.md`
-  without exception.
+- Add a reusable embedding-extraction layer between shared preprocessing and classifiers, so one representation can feed several models.
+- Measure whether pretrained speech representations beat the current features on unseen attacks, with seed variance quantified.
+- Keep the existing baseline and the deployed CNN reproducible, byte-for-byte, from the same commands.
+- Preserve the locked evaluation protocol and the partition discipline in `AGENTS.md` without exception.
 - Make every new branch independently trainable, evaluable and disableable.
 
 **Non-goals**
 
-- Beating a published ASVspoof leaderboard. Results stay labelled as project evaluation on
-  a subset.
-- Replacing the deployed model. A swap is a separate, reviewed decision with its own
-  evidence.
-- Running every candidate encoder in the source proposal, which lists over 20. This
-  milestone implements one.
-- GPU training. The reference host is Linux x86_64 CPU, so encoder choice is bounded by CPU
-  inference cost.
+- Beating a published ASVspoof leaderboard. Results stay labelled as project evaluation on a subset.
+- Replacing the deployed model. A swap is a separate, reviewed decision with its own evidence.
+- Running every candidate encoder in the proposal. Section 4 of the source document lists 20-plus models; this milestone implements one.
+- GPU training. The reference host is Linux x86\_64 CPU, so encoder choice is bounded by CPU inference cost.
 - Changing the public API response shape before a second branch is actually served.
+- Reusing or extending the Phase 1 freeze record. It is REPORTED and immutable; new work gets a new declared protocol and a freeze record of its own.
 
 ## High-level design
 
-The one structural change is the embedding layer: a representation produced once and
-consumed by several heads, instead of each branch owning its own features end to end.
-Everything below the branch row is shared, so adding a branch adds a score to fuse, not a
-second pipeline.
-
 ```text
-                     Shared preprocessing
-                  16 kHz mono, 4 s windows
-                              |
-        +---------------------+---------------------+
-        |                     |                     |
-  Existing path         Embedding path      Anti-spoofing path
-  MFCC + deltas,        WavLM Base,         AASIST, RawNet2/3
-  log-Mel               frozen              end-to-end detectors
-  LR and                LR, SVM,            [proposed, phase 5]
-  CompactMelCNN         XGBoost, MLP
-  [implemented,         [proposed,
-   CNN served]           phases 1-2]
-        |                     |                     |
-        +---------------------+---------------------+
-                              |
-                         Clip scores
-                 higher means more synthetic
-                              |
-                        Calibration
-                 fitted on development data only
-                              |
+                       Audio input contract
+            decode | resample 16 kHz | mono | clip and
+                        window identity
+                                |
+      +-------------------------+-------------------------+
+      |                         |                         |
+  MFCC front-end         Log-Mel front-end          WavLM front-end
+  mfcc-v2                mel-v1                     own version string
+  StandardScaler over    repeat-pad, never zero;    own padding and
+  pooled training        per-mel-bin norm           normalisation policy
+  windows                fitted on train            [proposed]
+      |                         |                         |
+  Logistic regression    CompactMelCNN              LR, SVM, XGBoost,
+  [implemented]          [implemented, served]      MLP heads [proposed]
+      |                         |                         |
+      +-------------------------+-------------------------+
+                                |
+                           Clip scores
+                   higher means more synthetic
+                                |
+                          Calibration
+                       fitted on dev_select
+                                |
                  Weighted soft voting, then stacking
-                              |
-               Flagged spoof-like, or not flagged
+                                |
+                 Flagged spoof-like, or not flagged
 ```
+
+What is shared is the audio input contract at the top and the scoring spine at the bottom. The middle is not shared and must not be drawn as if it were: each front-end owns its own version string, padding policy and normalisation, and WavLM gets its own rather than inheriting either existing one.
+
+The structural change is the embedding layer itself — a representation produced once and consumed by several heads, instead of each branch owning its features end to end. Below the head row everything is common, so adding a branch adds a score to fuse, not a second pipeline.
 
 ## Low-level design
 
-The new surface goes in subpackages; nothing existing moves. `src/voice_detector/` is flat
-today (`baseline.py`, `cnn_train.py`, `features.py`), and relocating those modules would
-break every recorded artifact path for no measurable gain.
+The new surface goes in subpackages; nothing existing moves. `src/voice_detector/` is flat today (`baseline.py`, `cnn_train.py`, `features.py`), and relocating those modules would break every recorded artifact path for no measurable gain.
 
 ```text
 src/voice_detector/
@@ -132,254 +122,178 @@ src/voice_detector/
 
 ### Interfaces
 
-Five contracts, each a `Protocol` in the style of `scoring.py`, which already keeps the
-FastAPI app free of torch.
+Five contracts, each a `Protocol` in the style of `scoring.py`, which already keeps the FastAPI app free of torch.
 
 | Contract | Takes | Returns |
 | --- | --- | --- |
 | `EmbeddingExtractor` | decoded 4 s window batch, 16 kHz mono | pooled `(B, D)` or frame-level `(B, T, D)`, plus a metadata dict |
 | `ClassifierHead` | an embedding array and its metadata | per-window score, oriented `higher_more_spoof` |
 | `ClipAggregator` | per-window scores and their clip index | one float64 score per original clip |
-| `Calibrator` | raw clip scores, fitted on reserved development data only | calibrated probability, plus the fit's parameters |
+| `Calibrator` | raw clip scores, fitted on reserved development data only | calibrated probability, plus the fit’s parameters |
 | `FusionModel` | named clip-level outputs from each branch | ensemble score and per-branch contribution metadata |
 
-`ClipAggregator` is the one that must not be re-invented. `scoring.py` already declares
-`LR_AGGREGATION_RULE` and `CNN_AGGREGATION_RULE`; each new head declares its own constant
-there and the scorer asserts it, exactly as `cnn_scoring.py` asserts
-`input_policy.eval_aggregation`.
+`ClipAggregator` is the one that must not be re-invented. `scoring.py` already declares `LR_AGGREGATION_RULE` and `CNN_AGGREGATION_RULE`; each new head declares its own constant there and the scorer asserts it, exactly as `cnn_scoring.py` asserts `input_policy.eval_aggregation`.
 
 ### Configuration
 
 Two new versioned files under `configs/`, never CLI defaults:
 
-- `configs/embeddings.yaml` — `version`, then per extractor: checkpoint id and revision,
-  sample rate, layer index or layer-weighting scheme, pooling (`mean`, `mean+std`,
-  `attention`), normalisation, and whether frame-level output is retained.
-- `configs/ensemble.yaml` — `version`, the branch list with each branch's calibration
-  method, the fusion method, fold count and the grouping key for out-of-fold stacking.
+- `configs/embeddings.yaml` — `version`, then per extractor: checkpoint id and revision, sample rate, layer index or layer-weighting scheme, pooling (`mean`, `mean+std`, `attention`), normalisation, and whether frame-level output is retained.
+- `configs/ensemble.yaml` — `version`, the branch list with each branch’s calibration method, the fusion method, fold count and the grouping key for out-of-fold stacking.
 
-Both follow the `preprocessing.version` precedent: bumping any value bumps the version
-string, and loading rejects a bundle whose recorded version differs.
+Both follow the `preprocessing.version` precedent: bumping any value bumps the version string, and loading rejects a bundle whose recorded version differs.
 
 ### Embedding cache
 
-Extraction is the expensive step on CPU, so it is cached and the cache is content-addressed,
-reusing the `preprocessing_fingerprint` and `feature_cache_key` pattern in `features.py`.
+Extraction is the expensive step on CPU, so it is cached and the cache is content-addressed, reusing the `preprocessing_fingerprint` and `feature_cache_key` pattern in `features.py`.
 
-- **Fingerprint inputs.** `embedding_fingerprint` hashes, in a fixed order: the preprocessing
-  fingerprint; the manifest content digest; the encoder id, checkpoint revision and weights
-  checksum; the layer selection; the pooling mode; the output dtype; the normalisation mode
-  and the identity of the split its statistics were fitted on; the window and padding policy;
-  and the package version. Anything that can change a float in the shard is in the hash, or
-  the cache is unsound.
-- **Path.** `artifacts/embeddings/<encoder>/<key>/<split>.npz` — the array, the per-window
-  clip index, the per-window speaker and partition labels, and a sidecar `meta.json` holding
-  every fingerprint input in full, plus the git commit, dependency versions, torch version,
-  device and the wall-clock cost of extraction.
-- **Loading refuses on mismatch.** A reader recomputes the fingerprint from the config it was
-  handed and raises if it differs from `meta.json`, in the style of the
-  `expected_bundle_hash` tripwire in `configs/serving.yaml`. A silently stale shard is the
-  one failure mode that would corrupt every downstream number without any test going red.
-- **Determinism.** Extraction runs under the project's existing seed and thread discipline,
-  and the same inputs produce a byte-identical shard. A cross-host check belongs in phase 1's
-  exit gate, since CPU kernel differences, not the code, are the likely source of drift.
-- **Frame-level shards** are written only when `retain_frames: true`, and are off by default:
-  at 398 frames per window they are roughly 400 times larger than the pooled form.
+- **Fingerprint inputs.** `embedding_fingerprint` hashes, in a fixed order: the preprocessing fingerprint of the front-end in use; the split’s content digest; the encoder id, checkpoint revision and weights checksum; the layer selection; the pooling mode; the output dtype; the normalisation mode and the identity of the split its statistics were fitted on; the padding and window policy; and the package version. Anything that can change a float in the shard is in the hash, or the cache is unsound.
+- **The content digest is role-independent**, as `features._CONTENT_FIELDS` already is: clip id, label, official split and audio checksum, and deliberately not `development_role`. Reservation roles do not change a single float, so freezing or revising them must not invalidate every cached shard. The full manifest hash is recorded in the sidecar for provenance, not mixed into the key.
+- **Path.** `artifacts/embeddings/<encoder>/<key>/<split>.npz` — the array, the per-window clip index and a sidecar `meta.json` holding every fingerprint input in full, plus the manifest hash, git commit, dependency versions, torch version, device and the wall-clock cost of extraction.
+- **Loading refuses on mismatch.** A reader recomputes the fingerprint from the config it was handed and raises if it differs from `meta.json`, in the style of the `expected_bundle_hash` tripwire in `configs/serving.yaml`. A silently stale shard is the one failure mode that would corrupt every downstream number without any test going red.
+- **Reproducibility is defined at three levels**, because byte-identity of an `.npz` is not a sound requirement — it is a ZIP container whose bytes depend on container metadata and runtime details. Same runtime: exact array equality. Across runs: a canonical content hash over the normalised array buffer and the metadata, which is what the sidecar records and what tests assert. Across hosts: an explicit numerical tolerance, declared in the config, since CPU kernel differences and not the code are the likely source of drift.
+- **Frame-level shards** are written only when `retain_frames: true`, and are off by default. The size ratio is the frame count divided by the pooling expansion — about 398x for mean pooling at the 4-second window, about 199x for `mean+std`, which doubles the pooled dimension. It is not a fixed 400x.
 - **Ignored by git**, as `AGENTS.md` requires for feature caches.
 
 ### CLI
 
-Three subcommands, named like the existing ones (`extract`, `train-lr`, `train-cnn`,
-`eval-freeze`, `eval-score`):
+Three subcommands, named like the existing ones (`extract`, `train-lr`, `train-cnn`, `eval-freeze`, `eval-score`):
 
-1. `embed-extract --config configs/embeddings.yaml --encoder wavlm_base --split train` —
-   writes a cache shard and prints its key.
-2. `train-head --config configs/embeddings.yaml --head linear_lr --seed N` — fits one head
-   on a cached shard, selects on development data, writes a bundle with the same
-   reproducibility record every existing bundle carries.
-3. `fuse-fit --config configs/ensemble.yaml` — fits calibration and fusion weights on
-   reserved development data, emits a frozen ensemble artifact.
+1. `embed-extract --config configs/embeddings.yaml --encoder wavlm_base --split train` — writes a cache shard and prints its key.
+2. `train-head --config configs/embeddings.yaml --head linear_lr --seed N` — fits one head on a cached shard, selects on development data, writes a bundle with the same reproducibility record every existing bundle carries.
+3. `fuse-fit --config configs/ensemble.yaml` — fits calibration and fusion weights on reserved development data, emits a frozen ensemble artifact.
 
-Evaluation reuses `eval-freeze`, `eval-score`, `eval-report` unchanged. A new branch is a new
-candidate id in the freeze record, not a new evaluation path.
+Evaluation reuses `eval-freeze`, `eval-score`, `eval-report` unchanged. A new branch is a new candidate id in the freeze record, not a new evaluation path.
 
 ## Evaluation and leakage controls
 
-The existing protocol carries over unchanged, with one addition the source proposal omits:
-every experiment cell runs multiple seeds, and branches are compared pairwise.
+The Phase 1 evaluation is closed, and nothing here reopens it.
 
-**Partition discipline.** Official ASVspoof 2019 LA boundaries stay intact. Training fits
-heads, scalers and normalisation statistics. Development does model selection, checkpoint
-selection, calibration and threshold selection, through the predeclared speaker-grouped
-reservation. Evaluation is touched once, after the freeze. An encoder is a pretrained
-artifact, not a fitted one, so loading it is not a partition violation — but any layer
-weighting or pooling learned from data is, and must be fitted on training data only.
+**The Phase 1 boundary.** `docs/research-backlog.md` states it without qualification: the locked 2019 LA evaluation stays REPORTED and immutable, no Phase 2 experiment may tune, select, threshold or re-inspect against it, and a new test set is a new declared protocol with its own freeze record, never an extension of the Phase 1 one. `docs/evaluation-protocol.md` §8 adds that inspecting evaluation predictions beyond the report needs separate explicit owner authorisation with a declared specification.
 
-**Seeds, and how branches are compared.** This is the change from the source proposal, and
-it has two halves.
+An earlier draft of this PDR proposed adding WavLM candidates as new ids in the existing freeze record. That was wrong and is withdrawn. Every experiment below runs under a **new Phase 2 freeze record**, in the same `DRAFT → FROZEN → SCORED → REPORTED` workflow the harness already implements, against a test set declared in that record. The Phase 1 numbers are read as a historical reference point, never recomputed and never extended.
 
-First, seeds. The two recorded CNN runs differ by 4.42 percentage points of EER on the same
-unseen-attack endpoint. Two runs bound nothing — they show the spread is not negligible and
-no more. Every cell in the experiment grid therefore runs at least three seeds, five where
-compute allows, and reports every per-seed value alongside the median and the full spread. A
-table that prints one number per cell is not accepted.
+**Partition discipline, by reservation role.** The project splits development data deliberately and this PDR must name which role it uses where. `select` holds 15 development speakers and drives features, model settings and checkpoint selection. `threshold` holds 5 and is opened only after candidate bundles are fixed, to set the operating point. Every clip of a speaker carries one role, so no voice informs both a model choice and its operating point.
 
-Second, comparison. Overlapping or clearing seed ranges is not a decision rule; two branches
-can have overlapping ranges and still differ reliably, and non-overlapping ranges from three
-runs each prove little. Branches are compared **paired on the same evaluation clips**: for
-each bootstrap resample, drawn by speaker group over the 67 evaluation speakers, compute both
-branches' metric on that resample and take the difference. Report the median paired
-difference with its 95% interval. A branch counts as better when that interval excludes zero,
-with the seed spread reported beside it so a reader can see how much of the difference is
-configuration and how much is initialisation.
+The data flow for a new branch is therefore:
 
-This means seeds and the paired test answer different questions, and both are reported. The
-paired interval says whether branch A beats branch B on these clips. The seed spread says
-whether the same branch, retrained, would land in the same place.
+1. Fit heads, scalers and any normalisation statistics on the **training** partition only.
+2. Use **`dev_select`** for model selection, checkpoint selection and any predeclared calibration fitting.
+3. Freeze the candidate bundles and the calibration artifacts.
+4. Open **`dev_threshold`** only then, and only to choose the operating threshold.
+5. Score once against the new Phase 2 test set named in its freeze record.
 
-**Stacking.** The meta-classifier never sees predictions from a base model trained on the
-same samples. Split training speakers into folds, train each base model without its held-out
-fold, predict that fold, fit the meta-classifier on the pooled out-of-fold predictions, refit
-the base models on the full permitted training data, then freeze and evaluate once. Grouping
-is by speaker, not by clip, because windows and augmented copies of one clip are not
-independent.
+If calibration turns out to need its own split or cross-fitting rather than `dev_select`, that is declared in the protocol before any fitting — it does not quietly borrow the threshold reservation.
 
-**Metrics.** Unchanged from the current protocol: EER, ROC AUC, balanced accuracy, macro F1,
-human false-positive rate, synthetic detection rate, class counts and confusion matrices,
-with 95% speaker-grouped bootstrap intervals and unseen attacks reported separately from
-known algorithms.
+An encoder is a pretrained artifact, not a fitted one, so loading it is not a partition violation. Any layer weighting or pooling learned from data is, and is fitted on training data only.
 
-**Robustness.** Clean, Opus codec round-trip and additive noise at the existing SNR levels,
-applied to both classes and the same underlying clips with frozen parameters and per-clip
-seeds derived as `derive_clip_seed` already does. A new branch that is not evaluated under
-all three conditions is not comparable to the deployed one.
+**Seeds, and how branches are compared.** Two sources of uncertainty, reported separately, and neither one decides alone. This is `docs/research-backlog.md` backlog item 13 — paired statistical analysis with multiple-comparison control — pulled forward from Gate 3, because the comparison it governs starts here.
+
+**Seed variability.** The two recorded CNN runs differ by 4.42 percentage points of EER on the same unseen-attack endpoint. Two runs estimate nothing; they show only that the spread is not negligible. Every cell in the experiment grid runs at least three seeds, five where compute allows, and reports every per-seed value with the median, the range and the standard deviation across seeds. A table that prints one number per cell is not accepted.
+
+**Test-sampling uncertainty.** Branches are compared paired on the same clips: for each bootstrap resample, drawn by speaker group, compute both branches’ metric on that resample and take the difference, then report the median paired difference with its 95% interval. This captures which clips and speakers happened to be in the test set. It captures nothing about training-seed variability — a paired interval can exclude zero for two configurations whose seed spreads overlap completely.
+
+**One primary comparison, declared in advance.** Five heads across several conditions is a multiple-comparison problem, and an unadjusted interval that excludes zero will do so by chance somewhere in that grid. The protocol therefore declares, before scoring, a single primary comparison: the head selected on `dev_select` against the deployed CNN, on the clean unseen-attack endpoint. Every other cell is secondary and reported descriptively, or carries a Holm correction across the declared family. Which it is goes in the freeze record, not in the write-up afterwards.
+
+**What counts as better.** A branch is promoted when the primary paired interval excludes zero after correction *and* the paired difference is larger than the seed spread of the configurations being compared. Both conditions, because either alone is misleading: the interval can be driven by test-set composition, and the spread can swamp a real effect. Where the two disagree, the result is reported as inconclusive and the branch is not promoted.
+
+No branch is described as statistically superior on the strength of an unadjusted interval. Phase 1 treats between-candidate comparisons as descriptive, and nothing here upgrades those earlier numbers retroactively.
+
+**Stacking.** The meta-classifier never sees predictions from a base model trained on the same samples. Split training speakers into folds, train each base model without its held-out fold, predict that fold, fit the meta-classifier on the pooled out-of-fold predictions, refit the base models on the full permitted training data, then freeze and evaluate once. Grouping is by speaker, not by clip, because windows and augmented copies of one clip are not independent.
+
+**Metrics.** Unchanged from the current protocol: EER, ROC AUC, balanced accuracy, macro F1, human false-positive rate, synthetic detection rate, class counts and confusion matrices, with 95% speaker-grouped bootstrap intervals and unseen attacks reported separately from known algorithms.
+
+**Conditions.** The existing protocol declares five, and the new one keeps all five with the same meanings: `clean`, `codec_opus_24k`, `noise_20db`, `noise_10db` and `silence_trim`. The first four are robustness conditions. `silence_trim` is a shortcut diagnostic, not a robustness claim, and must stay labelled that way — it is the condition that exposed the deployed model’s sensitivity to silence removal, so it is exactly the one a new front-end has to be measured on.
+
+Transformations are applied to both classes and the same underlying clips, with frozen parameters and per-clip seeds derived as `derive_clip_seed` already does. A branch not evaluated under all five is not comparable to the deployed one.
 
 ## Serving design
 
-Serving changes last, and only once a second branch has earned a place. The current contract
-already has the right shape to extend.
+Serving changes last, and only once a second branch has earned a place. The current contract already has the right shape to extend.
 
-**What stays.** `configs/serving.yaml` keeps pinning one `candidate_id` with
-`expected_bundle_hash` and `expected_threshold` tripwires, and the service still refuses to
-start if a bundle differs from either. Multi-model serving turns that single pin into a list
-of pins; it does not relax the check.
+**What stays.** `configs/serving.yaml` keeps pinning one `candidate_id` with `expected_bundle_hash` and `expected_threshold` tripwires, and the service still refuses to start if a bundle differs from either. Multi-model serving turns that single pin into a list of pins; it does not relax the check.
 
-**Response schema.** `ScoreResponse` currently returns one `score`, `model_id`,
-`aggregation_rule` and `bundle_hash`. The extension adds a `branches` object keyed by branch
-id, each carrying that branch's own score, threshold, aggregation rule and bundle hash, plus
-a `fusion` object naming the method and its version. The top-level `score` becomes the fused
-score.
+**Response schema.** `ScoreResponse` currently returns one `score`, `model_id`, `aggregation_rule` and `bundle_hash`. The extension adds a `branches` object keyed by branch id, each carrying that branch’s own score, threshold, aggregation rule and bundle hash, plus a `fusion` object naming the method and its version. The top-level `score` becomes the fused score.
 
-**Score versus probability.** The existing fields stay honest about this and must keep doing
-so. A raw score and a calibrated probability are separate fields; `confidence` is not added
-until its meaning is defined and validated on reserved development data. The UI keeps
-rendering "flagged spoof-like" and "not flagged", never "real" or "fake".
+**Score versus probability.** The existing fields stay honest about this and must keep doing so. A raw score and a calibrated probability are separate fields; `confidence` is not added until its meaning is defined and validated on reserved development data. The UI keeps rendering “flagged spoof-like” and “not flagged”, never “real” or “fake”.
 
-**Loading.** Branches load lazily and independently. A branch whose checkpoint is absent
-reports unavailable in `/models` rather than failing the service, so a demo host without a
-WavLM checkpoint still serves the CNN.
+**Loading.** Branches load lazily and independently. A branch whose checkpoint is absent reports unavailable in `/models` rather than failing the service, so a demo host without a WavLM checkpoint still serves the CNN.
 
-**Budgets to measure before anything is served.** WavLM Base is roughly 94M parameters
-against the CNN's 23.7K, on a CPU-only reference host running `torch_threads: 1`. Per-clip
-latency, peak resident memory and throughput under `max_concurrent_scoring: 1` all need
-measuring at the end of phase 1, not at the end of phase 6 — if a single encoder forward pass
-blows the demo's latency budget, that changes which branches are worth serving at all.
+**Budgets to measure before anything is served.** WavLM Base is roughly 94M parameters against the CNN’s 23.7K, on a CPU-only reference host running `torch_threads: 1`. Per-clip latency, peak resident memory and throughput under `max_concurrent_scoring: 1` all need measuring at the end of Phase 1, not at the end of Phase 6 — if a single encoder forward pass blows the demo’s latency budget, that changes which branches are worth serving at all.
 
 ## Delivery plan
 
-Six phases, each with a gate that must pass before the next starts. Only P1 and P2 are being
-proposed for approval now.
+This work is backlog item 3, SSL front-ends, and it sits inside the Phase 2 gate structure that `docs/research-backlog.md` already defines. It does not introduce a parallel numbering of its own. An earlier draft of this PDR did, and that is withdrawn.
 
-| Phase | Deliverable | Exit gate |
-| --- | --- | --- |
-| P1 Embedding infrastructure | `EmbeddingExtractor` protocol, WavLM Base, content-addressed cache, CPU latency and memory numbers | A cached shard reproduces bit-identically from a clean checkout, and per-clip encoder cost is measured |
-| P2 Classifier comparison | Five heads — LR, linear SVM, RBF SVM, XGBoost, MLP — over identical WavLM embeddings, 3 to 5 seeds each | Per-seed values, median and spread recorded for every cell; best head compared to the CNN by paired speaker-grouped bootstrap, with the interval reported |
-| P3 Representation diversity | wav2vec 2.0 and HuBERT under the same protocol; frame-level shards retained | At least one encoder family shows a paired gain whose interval excludes zero, or the direction is abandoned on the record |
-| P4 Temporal models | BiLSTM, attention pooling, Transformer encoder over frame-level embeddings | Temporal modelling beats pooled embeddings on the same encoder, or is dropped |
-| P5 Dedicated anti-spoofing | AASIST integrated as a comparator; RawNet2/3 and LFCC-LCNN if compute allows | AASIST evaluated under all three robustness conditions against the deployed CNN |
-| P6 Fusion and serving | Calibrated soft voting, weighted voting, speaker-grouped out-of-fold stacking; multi-branch API | Ensemble beats every individual branch on the paired test, and latency fits the demo budget |
+**Sequencing consequence, stated plainly.** Item 3 belongs to Gate 2, whose prerequisite is Gate 1 reported — the ASVspoof 2021 DF transfer, so that a transfer baseline exists to compare against. If the gates are approved as drafted, only stage A below can start now, as Gate 0 foundation work. Everything from WavLM extraction onward waits on Gate 1. Approving this PDR does not change that order, and the review should say explicitly if it intends to.
 
-P3 and P4 both carry an explicit abandonment clause. The source proposal's own closing
-section says the objective is not to maximise the number of models, and that only holds if a
-phase can end in a recorded negative result rather than in more models.
+| Stage | Gate | Deliverable | Exit |
+| --- | --- | --- | --- |
+| A Interfaces and cache | 0 | Extractor, head, aggregator, calibrator and fusion contracts; content-addressed cache; config schema; dataset-free tests | Tests pass with no weights, no dataset and no network; cache key provably sensitive to each fingerprint input |
+| B WavLM extractor | 0 to 2 | WavLM Base behind the contract, checkpoint and checksum pinned, extraction validated, CPU latency and memory measured | Extraction reproduces to the declared tolerance; per-clip encoder cost is on the record before any head is trained |
+| C Head comparison | 2 | Five heads over identical embeddings, 3 to 5 seeds each, against **both** existing reference points | New Phase 2 freeze record scored once; primary paired comparison reported with correction and seed spread |
+| D Representation diversity | 2 | wav2vec 2.0 and HuBERT under the same protocol; frame-level shards retained | A paired gain survives correction, or the direction is abandoned on the record |
+| E Temporal models | 2 | BiLSTM, attention pooling, Transformer encoder over frame-level embeddings | Temporal modelling beats pooled embeddings on the same encoder, or is dropped |
+| F Dedicated anti-spoofing | 2 | AASIST as a comparator; RawNet2/3 and LFCC-LCNN if compute allows | AASIST scored under all five conditions against the deployed CNN |
+| G Fusion, calibration, serving | 3 | Calibrated soft voting, weighted voting, speaker-grouped out-of-fold stacking; multi-branch API | Ensemble beats every individual branch on the primary paired comparison, and latency fits the demo budget |
 
-P5 may run before P3 if the review prefers it. AASIST is the strongest published comparator
-in the set, so an early read on how far the compact CNN sits from a purpose-built detector is
-arguably worth more than a third self-supervised encoder.
+**Both reference points are kept, not one.** Stage C compares the heads against the MFCC + logistic regression baseline *and* the deployed `CompactMelCNN`. Comparing only against the CNN would leave it impossible to tell a better representation from a better classifier, which is the question the stage exists to answer.
+
+Stages D and E carry an explicit abandonment clause. The source proposal’s closing section says the objective is not to maximise the number of models, and that only holds if a stage can end in a recorded negative result rather than in more models.
+
+Stage F may run before D if the owner prefers it. AASIST is the strongest published comparator in the set, so an early read on how far the compact CNN sits from a purpose-built detector is arguably worth more than a third self-supervised encoder.
 
 ## Risks and open decisions
 
-Eight decisions block implementation. Each has a recommendation; the review's job is to
-confirm or overrule them.
+Eleven decisions block implementation. Each has a recommendation; the review’s job is to confirm or overrule them. The first two are the ones that block everything else.
 
 | Decision | Recommendation |
 | --- | --- |
-| Scope of milestone one | WavLM Base only, five heads, three to five seeds each. No AASIST, no second encoder, no fusion inside this approval. |
-| Pooled or frame-level storage | Both, but frame-level behind `retain_frames: true` and off by default. Pooled shards are small; frame-level ones are roughly 400x larger per window. |
-| Artifact versioning | Reuse the existing bundle record — config, seed, dependency versions, git commit, manifest hash, preprocessing version, runtime, hardware. Add encoder checkpoint id, revision, layer and pooling. |
-| Compute budget | CPU-only, so Base-size encoders only. Anything larger than roughly 100M parameters is out until a GPU host is available. |
+| **Which test set stage C scores against** | A new Phase 2 freeze record, never an extension of the Phase 1 one. Whether it names ASVspoof 2021 DF after Gate 1, or the 2019 LA evaluation partition under a newly declared protocol with the explicit owner authorisation `evaluation-protocol.md` §8 requires, is the owner’s call. Nothing downstream can be specified until it is made. |
+| **Gate sequencing** | If Gate 2 keeps its Gate 1 prerequisite, stages B onward wait for the 2021 DF transfer to be reported. Confirm that, or waive it explicitly and record the waiver. |
+| Scope of the first stage | Stage A only: interfaces, cache, configuration, tests. No WavLM, no heads, no dataset, no weights. |
+| Labels inside the embedding batch | **Open.** The review proposes keeping labels out of the model-facing batch. That is defensible, but existing `SplitFeatures` carries `labels` beside `features`, so it is a change to house style rather than alignment with it. Either keep the convention, or split model-facing arrays from evaluation metadata and migrate `SplitFeatures` to match — not one rule for new code and another for old. |
+| Primary comparison | One, declared before scoring: the `dev_select`-chosen head against the deployed CNN on the clean unseen-attack endpoint. Every other cell descriptive, or Holm-corrected across the declared family. |
+| Calibration data | `dev_select` for any predeclared calibration fitting; `dev_threshold` opened only for the operating point. If calibration needs its own split or cross-fitting, declare it in the protocol rather than borrowing the threshold reservation. |
+| Pooled or frame-level storage | Both, but frame-level behind `retain_frames: true` and off by default. |
+| Artifact versioning | Reuse the existing bundle record — config, seed, dependency versions, git commit, manifest hash, preprocessing version, runtime, hardware. Add encoder checkpoint id, revision, layer, pooling and padding policy. |
+| Compute budget | CPU-only, so Base-size encoders only. Anything beyond roughly 100M parameters is out until a GPU host exists. |
 | Fusion boundary | Calibrated probabilities. Raw scores from different families are not comparable, and learned-representation fusion defers the leakage question rather than answering it. |
-| Leakage prevention | Speaker-grouped folds enforced in code, not convention — a test that fails if any fold shares a speaker with another. |
-| Branches served | One, until P6. The demo serves the CNN and nothing else while the comparison runs. |
-| Baseline compatibility | A regression test that reproduces the deployed candidate's frozen score on a fixed input, run in CI. |
+| Branches served | One, until stage G. The demo serves the CNN and nothing else while the comparison runs. |
 
 **Risks**
 
-- **Seed noise masquerading as a result.** Highest risk, and the reason for both the seed
-  floor and the paired comparison. A single-seed table would likely show a "winner" whichever
-  branch ran.
-- **Encoder cost makes the branch unservable.** Measure CPU latency in P1, not P6, so the
-  finding arrives before five heads are trained on it.
-- **Speaker embeddings underperform.** ECAPA-TDNN and the rest are optimised for identity,
-  not artifacts. Treat any gain as a hypothesis to test, not an expectation.
-- **Scope creep back to 20 models.** The source document lists over 20 candidate encoders and
-  13 classifiers. The phase gates, and the abandonment clauses in P3 and P4, exist to hold
-  that back.
-- **Evaluation set erosion.** Every extra branch is another chance to peek. The locked
-  partition is touched once per freeze, and a freeze record names every candidate before
-  predictions are inspected.
+- **Seed noise masquerading as a result.** Highest risk, and the reason for both the seed floor and the paired comparison. A single-seed table would likely show a “winner” whichever branch ran.
+- **Encoder cost makes the branch unservable.** Measure CPU latency in P1, not P6, so the finding arrives before five heads are trained on it.
+- **Speaker embeddings underperform.** ECAPA-TDNN and the rest are optimised for identity, not artifacts. Treat any gain as a hypothesis to test, not an expectation.
+- **Scope creep back to 20 models.** The source document lists over 20 candidate encoders and 13 classifiers. The phase gates, and the abandonment clauses in P3 and P4, exist to hold that back.
+- **Evaluation set erosion.** Every extra branch is another chance to peek. The locked partition is touched once per freeze, and a freeze record names every candidate before predictions are inspected.
 
 ## Scope of the first implementation pull request
 
-This document is the design record only; no code in this repository implements it. When P1
-and P2 are approved, the first implementation PR should cover P1 interfaces and the cache
-only — no encoder weights, no training, no dataset — so it stays reviewable in one sitting
-and runs in CI without network access, a GPU or a checkpoint.
+This document is the design record only; no code implements it. When stage A is approved, the first implementation PR covers that stage and nothing else — contracts, cache, configuration and tests, with no encoder weights, no dataset and no evaluation access — so it stays reviewable in one sitting and runs in CI offline.
 
 **New files**
 
 - `src/voice_detector/embeddings/__init__.py`
-- `src/voice_detector/embeddings/base.py` — the `EmbeddingExtractor` protocol, an
-  `EmbeddingBatch` dataclass carrying array, clip index, labels and metadata, and a
-  name-keyed registry.
-- `src/voice_detector/embeddings/cache.py` — `embedding_fingerprint`,
-  `embedding_cache_key`, shard read and write, mirroring `features.py`.
+- `src/voice_detector/embeddings/base.py` — the `EmbeddingExtractor` protocol, an `EmbeddingSpec` carrying every value that can change a float (encoder id, checkpoint revision, weights checksum, layer, pooling, dtype, normalisation and the split its statistics were fitted on, padding and window policy), the batch type, and a name-keyed registry.
+- `src/voice_detector/embeddings/cache.py` — `embedding_fingerprint`, `embedding_cache_key` over a role-independent content digest, canonical content hashing, shard read and write, mirroring `features.py`.
 - `src/voice_detector/heads/__init__.py`
-- `src/voice_detector/heads/base.py` — the `ClassifierHead` protocol and its
-  aggregation-rule constant.
-- `configs/embeddings.yaml` — `version: embeddings-v1`, one `wavlm_base` entry,
-  `retain_frames: false`.
-- `tests/test_embedding_cache.py` — the key is stable across runs and processes; it changes
-  when any single fingerprint input changes, one parameterised case per input; a synthetic
-  shard round-trips byte-identically; a reader raises when `meta.json` disagrees with the
-  config it was handed.
-- `tests/test_embedding_protocols.py` — an in-memory fake extractor and fake head satisfy the
-  protocols; scores come back oriented `higher_more_spoof`; the clip aggregator reduces known
-  window scores to the expected float64 clip score.
+- `src/voice_detector/heads/base.py` — the `ClassifierHead` and `ClipAggregator` protocols and their aggregation-rule constant.
+- `configs/embeddings.yaml` — `version: embeddings-v1`, one `wavlm_base` entry, `retain_frames: false`, an explicit padding policy of its own, and the cross-host numerical tolerance.
+- `tests/test_embedding_cache.py` — the key is stable across runs and processes; it changes when any single fingerprint input changes, one parameterised case per input; it does **not** change when `development_role` does; a synthetic shard round-trips to the same canonical content hash; a reader raises when `meta.json` disagrees with the config it was handed.
+- `tests/test_embedding_protocols.py` — an in-memory fake extractor and fake head satisfy the protocols; scores come back oriented `higher_more_spoof`; the clip aggregator reduces known window scores to the expected float64 clip score.
 
 **Changed files**
 
-- `src/voice_detector/scoring.py` — add the new aggregation-rule constant beside
-  `LR_AGGREGATION_RULE` and `CNN_AGGREGATION_RULE`. No behaviour change.
+- `src/voice_detector/scoring.py` — add the new aggregation-rule constant beside `LR_AGGREGATION_RULE` and `CNN_AGGREGATION_RULE`. No behaviour change.
 - `.gitignore` — ignore `artifacts/embeddings/`.
-- `docs/roadmap.md` and `docs/research-backlog.md` — link the phases to the backlog entries
-  they close.
+- `docs/research-backlog.md` — link stage A to backlog item 3 and to the Gate 0 foundation work, so the gate structure stays the single source of sequencing.
 - `CHANGELOG.md`.
 
 **Deliberately out of that PR**
 
-- `wavlm.py` itself, and the `transformers` dependency. Adding a 94M-parameter encoder is its
-  own reviewed change with its own licence and checksum record.
+- `wavlm.py` itself, and the `transformers` dependency. Adding a 94M-parameter encoder is its own reviewed change with its own licence and checksum record.
 - Any training, calibration, fusion or stacking code.
 - Any change to `configs/serving.yaml`, the API schema or the UI.
 - Any new evaluation result or claim.
@@ -387,16 +301,18 @@ and runs in CI without network access, a GPU or a checkpoint.
 **Checks that PR must pass**
 
 1. `uv run ruff check .`
-2. `uv run pytest` in full. Every new test runs from a synthetic fixture in under a second,
-   with no dataset, no network, no GPU, no encoder weights and no trained checkpoint —
-   enforced by a fixture that fails the test if an outbound socket is opened.
+2. `uv run pytest` in full. Every new test runs from a synthetic fixture in under a second, with no dataset, no network, no GPU, no encoder weights and no trained checkpoint — enforced by a fixture that fails the test if an outbound socket is opened.
 3. `uv run voice-detector smoke --config configs/default.yaml`
-4. The deployed-candidate regression test still reproduces its frozen score on a fixed input.
+4. The deployed-candidate regression test still reproduces its frozen score on a fixed input
+
+This PDR is under review as [pull request #138](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/138), a draft that adds the document and nothing else. The implementation PR described above follows only if stage A is approved.
 
 ## Source
 
-Extends the current two-branch system described in [`docs/pipeline.md`](pipeline.md) and
-[`docs/model-card.md`](model-card.md), under the evaluation constraints in
-[`AGENTS.md`](../AGENTS.md). Measured numbers quoted above come from
-[`docs/evaluation-results-g2.md`](evaluation-results-g2.md) and
+Extends the current two-branch system described in [`pipeline.md`](pipeline.md) and
+[`model-card.md`](model-card.md), under the evaluation constraints in
+[`../AGENTS.md`](../AGENTS.md) and [`evaluation-protocol.md`](evaluation-protocol.md).
+Gate structure and Phase 2 sequencing follow [`research-backlog.md`](research-backlog.md);
+the development reservation follows [`data.md`](data.md). Measured numbers quoted above
+come from [`evaluation-results-g2.md`](evaluation-results-g2.md) and
 `configs/deployed_model_summary.yaml`; none are recomputed here.
