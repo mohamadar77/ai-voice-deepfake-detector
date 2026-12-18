@@ -9,7 +9,7 @@ This PDR proposes extending the detector from two branches to a modular multi-mo
 
 The research question is narrow: does combining pretrained speech representations with classical and deep classifiers detect unseen synthetic speech better than a 23.7K-parameter CNN trained directly on log-Mel spectrograms?
 
-**Proposed decision.** Approve stage A only: the extractor, head, aggregator, calibrator and fusion contracts, the content-addressed embedding cache, its configuration schema and dataset-free tests. That is Gate 0 foundation work — no weights, no dataset, no evaluation access, nothing that can touch a frozen artifact. WavLM extraction and the five-head comparison follow once the two blocking decisions below are settled: which test set the comparison scores against, and whether Gate 2 keeps its Gate 1 prerequisite.
+**Proposed decision.** Approve stage A only: the extractor, head and aggregator contracts, the content-addressed embedding cache, its configuration schema and dataset-free tests. That is Gate 0 foundation work — no weights, no dataset, no evaluation access, nothing that can touch a frozen artifact. WavLM extraction and the five-head comparison follow once the two blocking decisions below are settled: which test set the comparison scores against, and whether Gate 2 keeps its Gate 1 prerequisite.
 
 **Why staged, not broad.** The deployed model scores 11.77% EER on unseen attacks; another augmented seed of the same configuration scored 7.35% on the same endpoint — 4.42 percentage points apart. Two runs do not estimate variance, they only prove it is not negligible. Any comparison worth running therefore needs several seeds, a paired test on the same clips, and correction across the classifier grid, before anyone claims an improvement.
 
@@ -74,19 +74,18 @@ The extension succeeds if it answers whether complementary representations gener
       |                         |                         |
   MFCC front-end         Log-Mel front-end          WavLM front-end
   mfcc-v2                mel-v1                     own version string
-  StandardScaler over    repeat-pad, never zero;    own padding and
-  pooled training        per-mel-bin norm           normalisation policy
-  windows                fitted on train            proposed, stage B
+  pooled statistics      repeat-pad, no zeros       own padding policy
+  StandardScaler         train-fitted mel norm      proposed, stage B
       |                         |                         |
-  Logistic regression    CompactMelCNN              Five heads: LR, SVM,
-  [implemented]          [implemented, served]      XGBoost, MLP [proposed]
+  Logistic regression    CompactMelCNN              Five heads
+  baseline               deployed                   LR, SVM, XGBoost, MLP
       |                         |                         |
       +-------------------------+-------------------------+
                                 |
                            Clip scores
                    higher means more synthetic
                                 |
-            Calibrate on dev_select | threshold on dev_threshold
+           Threshold on dev_threshold; calibration in stage G
                                 |
                  Weighted soft voting, then stacking
                                 |
@@ -177,12 +176,12 @@ An earlier draft of this PDR proposed adding WavLM candidates as new ids in the 
 The data flow for a new branch is therefore:
 
 1. Fit heads, scalers and any normalisation statistics on the **training** partition only.
-2. Use **`dev_select`** for model selection, checkpoint selection and any predeclared calibration fitting.
+2. Use **`dev_select`** for model selection and checkpoint selection only.
 3. Freeze the candidate bundles and the calibration artifacts.
 4. Open **`dev_threshold`** only then, and only to choose the operating threshold.
 5. Score once against the new Phase 2 test set named in its freeze record.
 
-If calibration turns out to need its own split or cross-fitting rather than `dev_select`, that is declared in the protocol before any fitting — it does not quietly borrow the threshold reservation.
+Calibration is not fitted in stage C at all: that stage compares raw scores and EER, which needs none, and fitting a calibrator on the same speakers that selected the head would flatter it. Calibration arrives in stage G, on speaker-grouped out-of-fold predictions or another independent procedure declared before any fitting. No split does double duty: `dev_select` is never used for both selection and calibration, and \`dev\_threshold\` stays reserved for the operating point alone.
 
 An encoder is a pretrained artifact, not a fitted one, so loading it is not a partition violation. Any layer weighting or pooling learned from data is, and is fitted on training data only.
 
@@ -192,9 +191,9 @@ An encoder is a pretrained artifact, not a fitted one, so loading it is not a pa
 
 **Test-sampling uncertainty.** Branches are compared paired on the same clips: for each bootstrap resample, drawn by speaker group, compute both branches’ metric on that resample and take the difference, then report the median paired difference with its 95% interval. This captures which clips and speakers happened to be in the test set. It captures nothing about training-seed variability — a paired interval can exclude zero for two configurations whose seed spreads overlap completely.
 
-**One primary comparison, declared in advance.** Five heads across several conditions is a multiple-comparison problem, and an unadjusted interval that excludes zero will do so by chance somewhere in that grid. The protocol therefore declares, before scoring, a single primary comparison: the head selected on `dev_select` against the deployed CNN, on the clean unseen-attack endpoint. Every other cell is secondary and reported descriptively, or carries a Holm correction across the declared family. Which it is goes in the freeze record, not in the write-up afterwards.
+**One primary comparison, declared in advance.** Five heads across several conditions is a multiple-comparison problem, and an unadjusted interval that excludes zero will do so by chance somewhere in that grid. The protocol therefore declares, before scoring, a single primary comparison: the head selected on `dev_select` against the deployed CNN, on the endpoint the new dataset’s own protocol defines. “Clean unseen attacks” is 2019 LA’s grouping and does not carry over to a transfer set. Every other cell is secondary and reported descriptively, or carries a Holm correction across the declared family. Which it is goes in the freeze record, not in the write-up afterwards.
 
-**What counts as better.** A branch is promoted when the primary paired interval excludes zero after correction *and* the paired difference is larger than the seed spread of the configurations being compared. Both conditions, because either alone is misleading: the interval can be driven by test-set composition, and the spread can swamp a real effect. Where the two disagree, the result is reported as inconclusive and the branch is not promoted.
+**What counts as better.** A branch is promoted when the primary paired interval excludes zero after correction *and* no individual seed contradicts its direction. “Larger than the seed spread” was not a decision rule — standard deviation, range and the gap between medians are not interchangeable — so the rule is stated concretely: the paired difference is computed within each seed, every one of them is reported, and promotion needs the corrected primary interval to exclude zero with all per-seed differences sharing its sign. Where a hierarchical bootstrap over both seeds and speaker groups is affordable, the protocol declares that instead and promotes on its interval. Where the seeds disagree in sign, the result is inconclusive and nothing is promoted.
 
 No branch is described as statistically superior on the strength of an unadjusted interval. Phase 1 treats between-candidate comparisons as descriptive, and nothing here upgrades those earlier numbers retroactively.
 
@@ -218,7 +217,7 @@ Serving changes last, and only once a second branch has earned a place. The curr
 
 **Loading.** Branches load lazily and independently. A branch whose checkpoint is absent reports unavailable in `/models` rather than failing the service, so a demo host without a WavLM checkpoint still serves the CNN.
 
-**Budgets to measure before anything is served.** WavLM Base is roughly 94M parameters against the CNN’s 23.7K, on a CPU-only reference host running `torch_threads: 1`. Per-clip latency, peak resident memory and throughput under `max_concurrent_scoring: 1` all need measuring at the end of Phase 1, not at the end of Phase 6 — if a single encoder forward pass blows the demo’s latency budget, that changes which branches are worth serving at all.
+**Budgets to measure before anything is served.** WavLM Base is roughly 94M parameters against the CNN’s 23.7K, on a CPU-only reference host running `torch_threads: 1`. Per-clip latency, peak resident memory and throughput under `max_concurrent_scoring: 1` all need measuring at the end of stage B, before any head is trained, not at the end of stage G — if a single encoder forward pass blows the demo’s latency budget, that changes which branches are worth serving at all.
 
 ## Delivery plan
 
@@ -228,13 +227,13 @@ This work is backlog item 3, SSL front-ends, and it sits inside the Phase 2 gate
 
 | Stage | Gate | Deliverable | Exit |
 | --- | --- | --- | --- |
-| A Interfaces and cache | 0 | Extractor, head, aggregator, calibrator and fusion contracts; content-addressed cache; config schema; dataset-free tests | Tests pass with no weights, no dataset and no network; cache key provably sensitive to each fingerprint input |
-| B WavLM extractor | 0 to 2 | WavLM Base behind the contract, checkpoint and checksum pinned, extraction validated, CPU latency and memory measured | Extraction reproduces to the declared tolerance; per-clip encoder cost is on the record before any head is trained |
+| A Interfaces and cache | 0 | Extractor, head and aggregator contracts; content-addressed cache; config schema; dataset-free tests. The calibrator and fusion contracts are deferred to stage G, where they are first used | Tests pass with no weights, no dataset and no network; cache key provably sensitive to each fingerprint input |
+| B WavLM extractor | 2, after Gate 1 is reported | WavLM Base behind the contract, checkpoint and checksum pinned, extraction validated, CPU latency and memory measured | Extraction reproduces to the declared tolerance; per-clip encoder cost is on the record before any head is trained |
 | C Head comparison | 2 | Five heads over identical embeddings, 3 to 5 seeds each, against **both** existing reference points | New Phase 2 freeze record scored once; primary paired comparison reported with correction and seed spread |
 | D Representation diversity | 2 | wav2vec 2.0 and HuBERT under the same protocol; frame-level shards retained | A paired gain survives correction, or the direction is abandoned on the record |
 | E Temporal models | 2 | BiLSTM, attention pooling, Transformer encoder over frame-level embeddings | Temporal modelling beats pooled embeddings on the same encoder, or is dropped |
 | F Dedicated anti-spoofing | 2 | AASIST as a comparator; RawNet2/3 and LFCC-LCNN if compute allows | AASIST scored under all five conditions against the deployed CNN |
-| G Fusion, calibration, serving | 3 | Calibrated soft voting, weighted voting, speaker-grouped out-of-fold stacking; multi-branch API | Ensemble beats every individual branch on the primary paired comparison, and latency fits the demo budget |
+| G Fusion, calibration, serving | 3 | Calibrator and fusion contracts; calibrated soft voting, weighted voting, speaker-grouped out-of-fold stacking; multi-branch API | Ensemble beats every individual branch on the primary paired comparison, and latency fits the demo budget |
 
 **Both reference points are kept, not one.** Stage C compares the heads against the MFCC + logistic regression baseline *and* the deployed `CompactMelCNN`. Comparing only against the CNN would leave it impossible to tell a better representation from a better classifier, which is the question the stage exists to answer.
 
@@ -248,12 +247,12 @@ Eleven decisions block implementation. Each has a recommendation; the review’s
 
 | Decision | Recommendation |
 | --- | --- |
-| **Which test set stage C scores against** | A new Phase 2 freeze record, never an extension of the Phase 1 one. Whether it names ASVspoof 2021 DF after Gate 1, or the 2019 LA evaluation partition under a newly declared protocol with the explicit owner authorisation `evaluation-protocol.md` §8 requires, is the owner’s call. Nothing downstream can be specified until it is made. |
+| **Which test set stage C scores against** | A new Phase 2 freeze record, never an extension of the Phase 1 one. It names ASVspoof 2021 DF after Gate 1, or another independently selected external set that passes provenance and licensing checks. The 2019 LA evaluation partition is not among the options: it has already been scored and reported, and a new freeze record does not make it independent again. Whichever set it is, the protocol must name the evaluation manifest and its inclusion rules, the primary metric and its exact subset, how codec and vocoder slices are reported, how the 2019/2021 source-overlap audit bears on interpretation, and which frozen Phase 1 bundles supply the reference predictions. The authorisation clause in `evaluation-protocol.md` §8 covers inspecting predictions beyond the report; it is not permission to score new candidates for a promotion decision. Which external set it is remains the owner’s call, and nothing downstream can be specified until that is made. |
 | **Gate sequencing** | If Gate 2 keeps its Gate 1 prerequisite, stages B onward wait for the 2021 DF transfer to be reported. Confirm that, or waive it explicitly and record the waiver. |
 | Scope of the first stage | Stage A only: interfaces, cache, configuration, tests. No WavLM, no heads, no dataset, no weights. |
 | Labels inside the embedding batch | **Open.** The review proposes keeping labels out of the model-facing batch. That is defensible, but existing `SplitFeatures` carries `labels` beside `features`, so it is a change to house style rather than alignment with it. Either keep the convention, or split model-facing arrays from evaluation metadata and migrate `SplitFeatures` to match — not one rule for new code and another for old. |
-| Primary comparison | One, declared before scoring: the `dev_select`-chosen head against the deployed CNN on the clean unseen-attack endpoint. Every other cell descriptive, or Holm-corrected across the declared family. |
-| Calibration data | `dev_select` for any predeclared calibration fitting; `dev_threshold` opened only for the operating point. If calibration needs its own split or cross-fitting, declare it in the protocol rather than borrowing the threshold reservation. |
+| Primary comparison | One, declared before scoring: the `dev_select`-chosen head against the deployed CNN, on the endpoint the Phase 2 protocol defines for the new test set. Every other cell descriptive, or Holm-corrected across the declared family. |
+| Calibration data | `dev_select` for selection only; `dev_threshold` opened only for the operating point. Calibration is deferred to stage G and fitted on speaker-grouped out-of-fold predictions, never on the speakers that selected the head. |
 | Pooled or frame-level storage | Both, but frame-level behind `retain_frames: true` and off by default. |
 | Artifact versioning | Reuse the existing bundle record — config, seed, dependency versions, git commit, manifest hash, preprocessing version, runtime, hardware. Add encoder checkpoint id, revision, layer, pooling and padding policy. |
 | Compute budget | CPU-only, so Base-size encoders only. Anything beyond roughly 100M parameters is out until a GPU host exists. |
@@ -263,7 +262,7 @@ Eleven decisions block implementation. Each has a recommendation; the review’s
 **Risks**
 
 - **Seed noise masquerading as a result.** Highest risk, and the reason for both the seed floor and the paired comparison. A single-seed table would likely show a “winner” whichever branch ran.
-- **Encoder cost makes the branch unservable.** Measure CPU latency in P1, not P6, so the finding arrives before five heads are trained on it.
+- **Encoder cost makes the branch unservable.** Measure CPU latency in stage B, not stage G, so the finding arrives before five heads are trained on it.
 - **Speaker embeddings underperform.** ECAPA-TDNN and the rest are optimised for identity, not artifacts. Treat any gain as a hypothesis to test, not an expectation.
 - **Scope creep back to 20 models.** The source document lists over 20 candidate encoders and 13 classifiers. The phase gates, and the abandonment clauses in P3 and P4, exist to hold that back.
 - **Evaluation set erosion.** Every extra branch is another chance to peek. The locked partition is touched once per freeze, and a freeze record names every candidate before predictions are inspected.
