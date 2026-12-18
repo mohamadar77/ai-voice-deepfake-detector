@@ -76,18 +76,17 @@ The extension succeeds if it answers whether complementary representations gener
   mfcc-v2                mel-v1                     own version string
   StandardScaler over    repeat-pad, never zero;    own padding and
   pooled training        per-mel-bin norm           normalisation policy
-  windows                fitted on train            [proposed]
+  windows                fitted on train            proposed, stage B
       |                         |                         |
-  Logistic regression    CompactMelCNN              LR, SVM, XGBoost,
-  [implemented]          [implemented, served]      MLP heads [proposed]
+  Logistic regression    CompactMelCNN              Five heads: LR, SVM,
+  [implemented]          [implemented, served]      XGBoost, MLP [proposed]
       |                         |                         |
       +-------------------------+-------------------------+
                                 |
                            Clip scores
                    higher means more synthetic
                                 |
-                          Calibration
-                       fitted on dev_select
+            Calibrate on dev_select | threshold on dev_threshold
                                 |
                  Weighted soft voting, then stacking
                                 |
