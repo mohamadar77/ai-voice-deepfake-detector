@@ -6,7 +6,11 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 ## Unreleased
 
-Nothing yet.
+### Added
+
+- `docs/multi-model-design.md`: preliminary design review for a multi-model extension
+  (reusable embedding layer, pluggable heads, calibrated fusion). Design record only;
+  no code implements it.
 
 ## 0.1.0 - 2026-12-16
 
