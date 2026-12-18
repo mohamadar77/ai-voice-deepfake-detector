@@ -26,6 +26,7 @@ not listed in this file is not an authority; see "Not authoritative" at the end.
 | --- | --- |
 | [`architecture-and-delivery-plan.md`](architecture-and-delivery-plan.md) | Design contracts, architecture decisions, dated deviations from the proposal |
 | [`pipeline.md`](pipeline.md) | The implemented offline and serving pipeline and its command inventory |
+| [`multi-model-design.md`](multi-model-design.md) | Proposed multi-model extension (embedding layer, heads, fusion): design record for future work, nothing implemented |
 
 ## Setup and reproduction
 
