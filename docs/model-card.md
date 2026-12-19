@@ -51,8 +51,10 @@ uncalibrated, and no calibration was fitted or evaluated.
   consequential setting (legal, journalistic, security, hiring, fraud handling);
   identifying or verifying a speaker; checking what was said; screening phone calls or
   compressed or noisy audio; any use that treats `not_flagged` as proof of human speech.
-- Uploaded audio is processed in memory for the request and is not logged or retained.
-  The service accepts WAV or FLAC, 1 to 30 seconds, up to 20 MiB.
+- Uploaded audio is not logged or retained after the request. It is decoded in memory;
+  an upload over 1 MiB passes through a temporary file that is closed before scoring.
+  The service accepts uncompressed WAV (PCM or float) or FLAC, 1 to 30 seconds, up to
+  20 MiB.
 
 ## 3. Training and evaluation data
 

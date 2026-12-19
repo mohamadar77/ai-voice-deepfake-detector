@@ -247,11 +247,13 @@ differs from the pins.
 uv run voice-detector serve --check \
     --freeze-record reports/evaluation_freeze_g2.json
 uv run voice-detector serve                      # API on 127.0.0.1:8000
-uv run streamlit run src/voice_detector/ui.py    # UI, second terminal
+uv run streamlit run src/voice_detector/ui.py    # UI, second terminal, from the repo root
 ```
 
 The UI calls the API at `VOICE_DETECTOR_API_URL` (default `http://127.0.0.1:8000`).
-Both bind to localhost; reach a remote host through an SSH tunnel
+Both bind to localhost (the UI through the committed `.streamlit/config.toml`, which
+Streamlit reads from the directory it is started in, so start it from the repository
+root); reach a remote host through an SSH tunnel
 ([`environment.md`](environment.md)). `--check` with the committed FROZEN record
 only passes with the original pinned bundle; with a retrained bundle, update the
 two pins in `configs/serving.yaml` in a reviewed change (a recorded decision).
@@ -309,10 +311,21 @@ checksums are in the [model card](model-card.md).
 
 ## Temporary audio handling
 
-Uploaded audio is decoded in memory for the request. The API does not log, write or
-retain audio after the response, on success or error; logs carry allowlisted
-fields only. The Streamlit UI keeps the upload in memory for display and drops it
-on rerun. See [`pipeline.md`](pipeline.md) and `tests/test_serving_observability.py`.
+Uploaded audio is decoded in memory for the request. An upload larger than 1 MiB
+passes through an anonymous temporary file while the form is parsed (Starlette's spool;
+in the container `/tmp` is a RAM disk), and that file is closed before scoring. The API
+keeps no reference to the audio after the response, on success or error, and logs carry
+allowlisted fields only. Non-WAV/FLAC bytes are refused before the audio library opens
+them, because its MP3 decoder prints upload bytes to stderr.
+
+The Streamlit UI also spools uploads over 1 MiB to a temporary file, then holds the clip
+in memory. "Score clip" first removes the clip from Streamlit's upload store and widget
+state, then scores it; the page that follows shows the result once, with a new, empty
+uploader. The spectrogram picture leaves Streamlit's media store on the page's next run.
+Two things stay in the UI process until the UI restarts, because Streamlit never shuts
+down the session of a closed tab: a clip that was uploaded but never scored, and the last
+spectrogram picture of a tab that was closed. See [`pipeline.md`](pipeline.md), `tests/test_serving_asgi.py` and
+`tests/test_ui_streamlit.py`.
 
 ## Reproducibility records
 
