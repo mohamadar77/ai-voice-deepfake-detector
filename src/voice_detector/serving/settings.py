@@ -18,6 +18,10 @@ from voice_detector.config import expand_environment_values
 SERVING_CONFIG_VERSION = "serving-v1"
 
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+NonEmptyText = Annotated[str, StringConstraints(min_length=1)]
+# Uncompressed sample encodings, as libsndfile names them (``soundfile.info().subtype``).
+# Lossy or companded encodings (MP3, ADPCM, GSM, mu-law, A-law) are refused.
+Encoding = Literal["PCM_S8", "PCM_U8", "PCM_16", "PCM_24", "PCM_32", "FLOAT", "DOUBLE"]
 
 
 class _Strict(BaseModel):
@@ -49,9 +53,11 @@ class RuntimeSettings(_Strict):
 
 
 class ServerSettings(_Strict):
-    host: str
+    # Non-empty: an empty host would bind every interface, and an empty allowed host
+    # would accept a request with an empty Host header.
+    host: NonEmptyText
     port: int = Field(ge=1, le=65535)
-    allowed_hosts: list[str] = Field(min_length=1)
+    allowed_hosts: list[NonEmptyText] = Field(min_length=1)
     cors_allow_origins: list[str] = Field(default_factory=list)
     limit_concurrency: int = Field(ge=1)
     timeout_keep_alive_seconds: int = Field(ge=1)
@@ -63,6 +69,7 @@ class InputSettings(_Strict):
     max_upload_bytes: int = Field(gt=0)
     multipart_overhead_bytes: int = Field(ge=0)
     accepted_formats: list[Literal["WAV", "FLAC"]] = Field(min_length=1)
+    accepted_encodings: list[Encoding] = Field(min_length=1)
     max_channels: int = Field(ge=1)
     min_source_sample_rate_hz: int = Field(gt=0)
     max_source_sample_rate_hz: int = Field(gt=0)

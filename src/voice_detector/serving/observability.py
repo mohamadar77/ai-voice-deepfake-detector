@@ -19,9 +19,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from starlette.datastructures import MutableHeaders
+from starlette.responses import JSONResponse
 
 REQUEST_ID_KEY = "voice_detector.request_id"
 LOGGER_NAME = "voice_detector.serving"
+# Library loggers whose messages can quote request content (python-multipart logs
+# bytes of a malformed form). They are silenced rather than routed to the log.
+SILENCED_LOGGERS = ("python_multipart",)
 
 ALLOWED_FIELDS = frozenset(
     {
@@ -72,7 +76,12 @@ class _StripTraceback(logging.Filter):
 
 
 def configure_logging(level: str, *, debug_tracebacks: bool) -> None:
-    """Route service and uvicorn logs to stderr as plain lines; strip tracebacks."""
+    """Route service and uvicorn logs to stderr as plain lines; strip tracebacks.
+
+    Loggers in ``SILENCED_LOGGERS`` are given a ``NullHandler`` and stop propagating.
+    Output that native libraries write straight to stderr bypasses logging entirely;
+    the decoder therefore refuses non-WAV/FLAC bytes before libsndfile opens them.
+    """
 
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(logging.Formatter("%(message)s"))
@@ -83,10 +92,19 @@ def configure_logging(level: str, *, debug_tracebacks: bool) -> None:
         target.handlers = [handler]
         target.setLevel(level)
         target.propagate = False
+    for name in SILENCED_LOGGERS:
+        silenced = logging.getLogger(name)
+        silenced.handlers = [logging.NullHandler()]
+        silenced.propagate = False
 
 
 class RequestContextMiddleware:
-    """Pure ASGI: request id, response headers and one completion log per request."""
+    """Pure ASGI: request id, response headers and one completion log per request.
+
+    An exception no handler mapped becomes a typed JSON 500 with the usual headers, and
+    only its class name is logged. (Starlette's own fallback would answer plain text
+    without these headers and log the traceback.)
+    """
 
     def __init__(self, app: Any, *, known_paths: frozenset[str]) -> None:
         self.app = app
@@ -99,11 +117,13 @@ class RequestContextMiddleware:
         request_id = str(uuid.uuid4())
         scope[REQUEST_ID_KEY] = request_id
         status = 500
+        response_started = False
         started = time.perf_counter()
 
         async def send_with_headers(message: Any) -> None:
-            nonlocal status
+            nonlocal status, response_started
             if message["type"] == "http.response.start":
+                response_started = True
                 status = int(message["status"])
                 headers = MutableHeaders(scope=message)
                 headers["X-Request-ID"] = request_id
@@ -112,7 +132,28 @@ class RequestContextMiddleware:
             await send(message)
 
         try:
-            await self.app(scope, receive, send_with_headers)
+            try:
+                await self.app(scope, receive, send_with_headers)
+            except Exception as error:
+                if response_started:
+                    raise
+                error_type = type(error).__name__
+                del error  # its traceback frames may hold request data
+                log_event(
+                    "unhandled_error",
+                    level=logging.ERROR,
+                    request_id=request_id,
+                    error_type=error_type,
+                )
+                body = {
+                    "detail": "Internal server error.",
+                    "code": "internal_error",
+                    "request_id": request_id,
+                }
+                # Sent from outside the body limiter, possibly before the body has arrived:
+                # without the close, uvicorn would keep draining a slow client's upload.
+                response = JSONResponse(body, status_code=500, headers={"connection": "close"})
+                await response(scope, receive, send_with_headers)
         finally:
             path = scope.get("path", "")
             log_event(

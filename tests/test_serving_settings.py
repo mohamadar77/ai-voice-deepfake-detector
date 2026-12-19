@@ -84,3 +84,37 @@ def test_config_hash_changes_with_the_file(tmp_path: Path):
     first.write_text(text, encoding="utf-8")
     second.write_text(text + "\n# comment\n", encoding="utf-8")
     assert load_serving_settings(first).config_sha256 != load_serving_settings(second).config_sha256
+
+
+def test_empty_bind_variables_fall_back_to_the_localhost_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # Set but empty must not bind every interface or allow an empty Host header.
+    monkeypatch.setenv("VOICE_DETECTOR_API_HOST", "")
+    monkeypatch.setenv("VOICE_DETECTOR_API_ALLOWED_HOST", "")
+    path = tmp_path / "serving.yaml"
+    path.write_text(SERVING_YAML.read_text(encoding="utf-8"), encoding="utf-8")
+    settings = load_serving_settings(path)
+    assert settings.server.host == "127.0.0.1"
+    assert "" not in settings.server.allowed_hosts
+
+
+def test_an_empty_host_or_allowed_host_is_rejected():
+    with pytest.raises(ValidationError):
+        make_settings(server={"host": ""})
+    with pytest.raises(ValidationError):
+        make_settings(server={"allowed_hosts": ["localhost", ""]})
+
+
+def test_the_committed_notice_carries_the_noise_and_compression_caveat():
+    notice = load_serving_settings(SERVING_YAML).framing.notice.lower()
+    assert "not a probability" in notice
+    assert "clean audio" in notice
+    assert "noisy" in notice and "compressed" in notice and "false alarms" in notice
+
+
+def test_the_committed_config_accepts_only_uncompressed_encodings():
+    encodings = set(load_serving_settings(SERVING_YAML).input.accepted_encodings)
+    assert encodings == {"PCM_S8", "PCM_U8", "PCM_16", "PCM_24", "PCM_32", "FLOAT", "DOUBLE"}
+    with pytest.raises(ValidationError):
+        make_settings(input={"accepted_encodings": ["PCM_16", "MPEG_LAYER_III"]})

@@ -41,6 +41,11 @@ def test_the_serving_cli_module_imports_no_training_or_evaluation_code():
     assert _leaked("import voice_detector.serving.cli") == []
 
 
+def test_the_container_entry_imports_no_training_or_evaluation_code():
+    # The Dockerfile and compose run `python -m voice_detector.serving`.
+    assert _leaked("import voice_detector.serving.__main__") == []
+
+
 def test_the_shared_cnn_scorer_imports_no_training_or_evaluation_code():
     pytest.importorskip("torch")
     assert _leaked("import voice_detector.cnn_scoring") == []
