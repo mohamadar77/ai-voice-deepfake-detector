@@ -6,7 +6,7 @@ version: serving-v1
 
 model:
   candidate_id: cnn_augmented_seed1
-  # Tripwires copied from reports/evaluation_freeze_g2.json (host-only record).
+  # Tripwires copied from the committed freeze record reports/evaluation_freeze_g2.json.
   # The service refuses to start if the bundle differs from either value. The
   # threshold is the full-precision float64, not the rounded -1.2519543.
   expected_bundle_hash: "999bd10a831fcdff43829fbc197c3d4991491153fcead7cf594c1a971e3fe8a0"
@@ -39,7 +39,12 @@ server:
 input:
   max_upload_bytes: 20971520          # 20 MiB
   multipart_overhead_bytes: 65536
-  accepted_formats: [WAV, FLAC]       # sniffed by libsndfile; filename and Content-Type ignored
+  # The container is sniffed from the bytes (RIFF/RIFX WAVE or fLaC) before libsndfile
+  # opens them; the filename and Content-Type are ignored.
+  accepted_formats: [WAV, FLAC]
+  # Uncompressed encodings only; MP3, ADPCM, GSM, mu-law and A-law inside a WAV are
+  # refused (415).
+  accepted_encodings: [PCM_S8, PCM_U8, PCM_16, PCM_24, PCM_32, FLOAT, DOUBLE]
   max_channels: 2
   min_source_sample_rate_hz: 8000
   max_source_sample_rate_hz: 96000
@@ -73,7 +78,8 @@ framing:
     This is a model score, not a probability or a verdict. "flagged_spoof_like" means the
     score is at or above a threshold fixed on clean ASVspoof 2019 LA development audio.
     It does not prove a recording is authentic or synthetic, identify a speaker, or verify
-    what was said.
+    what was said. The threshold was set on clean audio; noisy, compressed or phone audio
+    raises false alarms.
   limitations:
     - >-
       The threshold was set on clean audio. Under noise or compression, about 21-27% of

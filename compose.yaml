@@ -14,7 +14,7 @@ services:
   api:
     <<: *hardened
     build: .
-    command: ["voice-detector", "serve"]
+    command: ["python", "-m", "voice_detector.serving"]
     environment:
       VOICE_DETECTOR_API_ALLOWED_HOST: api
     volumes:

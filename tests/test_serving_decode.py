@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import struct
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -31,9 +33,9 @@ def test_wav_and_flac_are_accepted():
         assert probe.channels == 1 and probe.sample_rate_hz == 16000
 
 
-def test_garbage_is_undecodable_and_the_message_is_fixed():
+def test_garbage_is_unsupported_and_the_message_is_fixed():
     rejected = _reject(b"SECRETMARK not audio at all")
-    assert (rejected.code, rejected.status) == ("undecodable_audio", 400)
+    assert (rejected.code, rejected.status) == ("unsupported_format", 415)
     assert "SECRETMARK" not in rejected.message
 
 
@@ -82,15 +84,50 @@ def test_zero_frame_audio_is_empty():
     assert _reject(buffer.getvalue()).code == "empty_audio"
 
 
-def test_truncated_audio_is_not_scored_silently():
+def test_an_empty_upload_is_empty_audio(monkeypatch: pytest.MonkeyPatch):
+    _never_opened(monkeypatch)
+    rejected = _reject(b"")
+    assert (rejected.code, rejected.status) == ("empty_audio", 422)
+
+
+def test_a_truncated_wav_is_scored_on_what_is_there_and_described_as_such():
+    # libsndfile reports the real length of a cut PCM WAV, so the reported duration
+    # and the decoded samples describe the same audio.
+    data = audio_bytes(4.0)
+    cut = data[: len(data) // 2]
+    probe = probe_upload(cut, LIMITS)
+    waveform = decode_upload(cut, probe, 16000, LIMITS)
+    assert probe.duration_seconds == pytest.approx(2.0, abs=0.01)
+    assert waveform.size == probe.frames
+
+
+def test_a_truncated_flac_is_unreadable_not_a_crash():
+    data = audio_bytes(4.0, fmt="FLAC", subtype="PCM_16")
+    cut = data[: len(data) // 2]
+    with pytest.raises(InputRejected) as caught:
+        decode_upload(cut, probe_upload(cut, LIMITS), 16000, LIMITS)
+    assert (caught.value.code, caught.value.status) == ("undecodable_audio", 400)
+
+
+def test_decoded_length_must_match_the_header(monkeypatch: pytest.MonkeyPatch):
     data = audio_bytes(2.0)
-    try:
-        probe = probe_upload(data[: len(data) // 2], LIMITS)
-    except InputRejected as rejected:
-        assert rejected.code in {"undecodable_audio", "duration_out_of_range"}
-    else:
-        # Decoding a truncated file must not crash with a raw traceback.
-        decode_upload(data[: len(data) // 2], probe, 16000, LIMITS)
+    probe = probe_upload(data, LIMITS)
+    real = load_waveform(io.BytesIO(data), AudioConfig(sample_rate_hz=16000))
+
+    monkeypatch.setattr(decode, "load_waveform", lambda *a, **k: real[: real.size // 2])
+    with pytest.raises(InputRejected) as caught:
+        decode_upload(data, probe, 16000, LIMITS)
+    assert (caught.value.code, caught.value.status) == ("undecodable_audio", 400)
+
+    within = np.concatenate([real, np.zeros(decode.DECODED_LENGTH_TOLERANCE_SAMPLES, np.float32)])
+    monkeypatch.setattr(decode, "load_waveform", lambda *a, **k: within)
+    assert decode_upload(data, probe, 16000, LIMITS).size == within.size
+
+
+def test_expected_decoded_length_rounds_up_like_the_resampler():
+    assert decode.expected_decoded_length(32000, 16000, 16000) == 32000
+    assert decode.expected_decoded_length(88200, 44100, 16000) == 32000
+    assert decode.expected_decoded_length(44101, 44100, 16000) == 16001
 
 
 def test_decode_matches_the_shared_evaluation_decoder_at_16k():
@@ -122,3 +159,218 @@ def test_non_finite_samples_are_unscorable():
     with pytest.raises(InputRejected) as caught:
         decode_upload(data, probe, 16000, LIMITS)
     assert caught.value.code == "unscorable_audio"
+
+
+# --- container sniffing and encodings (issue #89) ---------------------------------
+
+ALL_ENCODINGS = make_settings().input.accepted_encodings
+
+
+def _fmt_body(tag: int, *, channels: int = 1, rate: int = 16000, bits: int = 16) -> bytes:
+    block = channels * bits // 8
+    return struct.pack("<HHIIHH", tag, channels, rate, rate * block, block, bits)
+
+
+def _extensible_body(sub_format: int) -> bytes:
+    guid_tail = bytes.fromhex("000010008000 00aa00389b71".replace(" ", ""))
+    return (
+        _fmt_body(_EXTENSIBLE)
+        + struct.pack("<HHI", 22, 16, 0x4)
+        + struct.pack("<I", sub_format)
+        + guid_tail
+    )
+
+
+_EXTENSIBLE = 0xFFFE
+
+
+def _riff(*chunks: tuple[bytes, bytes], magic: bytes = b"RIFF") -> bytes:
+    body = b"".join(
+        name + struct.pack("<I", len(payload)) + payload + (b"\x00" if len(payload) % 2 else b"")
+        for name, payload in chunks
+    )
+    return magic + struct.pack("<I", 4 + len(body)) + b"WAVE" + body
+
+
+def _id3(size: int = 20) -> bytes:
+    synchsafe = bytes((size >> shift) & 0x7F for shift in (21, 14, 7, 0))
+    return b"ID3\x04\x00\x00" + synchsafe + b"\x00" * size
+
+
+def _never_opened(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*args, **kwargs):
+        raise AssertionError("libsndfile opened bytes the sniffer should have refused")
+
+    monkeypatch.setattr(decode.sf, "info", boom)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"RIF",
+        b"\xff\xfb\x90\x64" + b"\x00" * 400,  # raw MP3 frame header
+        _id3() + b"\xff\xfb\x90\x64" + b"\x00" * 400,  # MP3 with an ID3 tag
+        b"OggS" + b"\x00" * 400,
+        b"FORM\x00\x00\x01\x00AIFF" + b"\x00" * 400,
+        b"RF64\xff\xff\xff\xffWAVE" + b"\x00" * 400,
+        b"RIFF\x00\x01\x00\x00AVI " + b"\x00" * 400,
+        _id3() + b"OggS" + b"\x00" * 100,
+    ],
+    ids=["3-bytes", "mp3", "id3-mp3", "ogg", "aiff", "rf64", "avi", "id3-ogg"],
+)
+def test_other_containers_are_refused_before_libsndfile_opens_them(
+    monkeypatch: pytest.MonkeyPatch, data: bytes
+):
+    _never_opened(monkeypatch)
+    rejected = _reject(data)
+    assert (rejected.code, rejected.status) == ("unsupported_format", 415)
+    assert rejected.message == "Unsupported audio format. Accepted: WAV, FLAC."
+
+
+@pytest.mark.parametrize(
+    "fmt_body",
+    [
+        _fmt_body(0x0055),  # MPEG layer III
+        _fmt_body(0x0011),  # IMA ADPCM
+        _fmt_body(0x0002),  # MS ADPCM
+        _fmt_body(0x0031),  # GSM 6.10
+        _fmt_body(0x0006),  # A-law
+        _fmt_body(0x0007),  # mu-law
+        _extensible_body(0x0055),
+    ],
+    ids=["mp3", "ima-adpcm", "ms-adpcm", "gsm", "alaw", "ulaw", "extensible-mp3"],
+)
+def test_compressed_wav_encodings_are_refused_before_libsndfile_opens_them(
+    monkeypatch: pytest.MonkeyPatch, fmt_body: bytes
+):
+    _never_opened(monkeypatch)
+    rejected = _reject(_riff((b"fmt ", fmt_body), (b"data", b"\x00" * 4000)))
+    assert (rejected.code, rejected.status) == ("unsupported_format", 415)
+    assert rejected.message == (
+        "Unsupported audio encoding. Accepted: WAV, FLAC with "
+        "PCM_S8, PCM_U8, PCM_16, PCM_24, PCM_32, FLOAT, DOUBLE samples."
+    )
+
+
+@pytest.mark.parametrize("subtype", ["ULAW", "ALAW", "IMA_ADPCM", "MS_ADPCM", "GSM610"])
+def test_compressed_wavs_written_by_libsndfile_are_refused(subtype: str):
+    rejected = _reject(audio_bytes(2.0, subtype=subtype))
+    assert (rejected.code, rejected.status) == ("unsupported_format", 415)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "subtype"),
+    [
+        ("WAV", "PCM_U8"),
+        ("WAV", "PCM_16"),
+        ("WAV", "PCM_24"),
+        ("WAV", "PCM_32"),
+        ("WAV", "FLOAT"),
+        ("WAV", "DOUBLE"),
+        ("FLAC", "PCM_S8"),
+        ("FLAC", "PCM_16"),
+        ("FLAC", "PCM_24"),
+    ],
+)
+def test_every_uncompressed_encoding_is_accepted(fmt: str, subtype: str):
+    data = audio_bytes(2.0, fmt=fmt, subtype=subtype)
+    probe = probe_upload(data, LIMITS)
+    assert (probe.format, probe.subtype) == (fmt, subtype)
+    assert decode_upload(data, probe, 16000, LIMITS).size == 32000
+
+
+def test_the_encoding_allowlist_is_also_checked_after_libsndfile():
+    limits = make_settings(input={"accepted_encodings": ["PCM_16"]}).input
+    with pytest.raises(InputRejected) as caught:
+        probe_upload(audio_bytes(2.0, subtype="FLOAT"), limits)
+    assert (caught.value.code, caught.value.status) == ("unsupported_format", 415)
+    assert caught.value.message.endswith("with PCM_16 samples.")  # built from the config
+
+
+def _same_audio(data: bytes) -> np.ndarray:
+    probe = probe_upload(data, LIMITS)
+    return decode_upload(data, probe, 16000, LIMITS)
+
+
+def test_extensible_header_wav_is_wav():
+    # ffmpeg writes this header for 24-bit or >2-channel or high-rate audio.
+    plain = audio_bytes(2.0, subtype="PCM_24")
+    extensible = audio_bytes(2.0, fmt="WAVEX", subtype="PCM_24")
+    assert probe_upload(extensible, LIMITS).format == "WAV"
+    assert np.array_equal(_same_audio(extensible), _same_audio(plain))
+
+
+def test_big_endian_rifx_wav_is_accepted():
+    plain = audio_bytes(2.0)
+    rifx = audio_bytes(2.0, endian="BIG")
+    assert rifx[:4] == b"RIFX"
+    assert np.array_equal(_same_audio(rifx), _same_audio(plain))
+
+
+def test_flac_with_a_leading_id3_tag_is_accepted():
+    plain = audio_bytes(2.0, fmt="FLAC", subtype="PCM_16")
+    assert np.array_equal(_same_audio(_id3() + plain), _same_audio(plain))
+
+
+@pytest.mark.parametrize("endian", ["FILE", "BIG"])
+def test_a_wav_with_a_leading_id3_tag_is_refused_with_the_reason(
+    monkeypatch: pytest.MonkeyPatch, endian: str
+):
+    _never_opened(monkeypatch)
+    rejected = _reject(_id3() + audio_bytes(2.0, endian=endian))
+    assert (rejected.code, rejected.status) == ("unsupported_format", 415)
+    assert "ID3 tag" in rejected.message and "plain WAV" in rejected.message
+
+
+def test_walking_the_chunks_does_not_copy_the_upload():
+    data = _riff((b"JUNK", b"\x00" * 8_000_000), (b"fmt ", _fmt_body(1)))
+    tracemalloc.start()
+    try:
+        assert decode.sniff_container(data, LIMITS) == "WAV"
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1_000_000
+
+
+def test_chunks_before_fmt_and_odd_padding_are_walked():
+    plain = audio_bytes(2.0)
+    assert plain[12:16] == b"fmt "
+    junk = b"JUNK" + struct.pack("<I", 3) + b"abc\x00"  # odd size, padded
+    data = b"RIFF" + struct.pack("<I", len(plain) - 8 + len(junk)) + b"WAVE" + junk + plain[12:]
+    assert np.array_equal(_same_audio(data), _same_audio(plain))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        _riff((b"data", b"\x00" * 400), (b"fmt ", _fmt_body(1))),  # samples before format
+        b"RIFF\x10\x00\x00\x00WAVEfmt",  # truncated chunk header
+        _riff((b"fmt ", b"\x01")),  # fmt too short for a format code
+        _riff((b"fmt ", _fmt_body(_EXTENSIBLE)), (b"data", b"\x00" * 40)),  # no SubFormat
+        _riff(*[(b"JUNK", b"")] * 70),  # no fmt within the chunk cap
+    ],
+    ids=["data-first", "truncated", "short-fmt", "short-extensible", "too-many-chunks"],
+)
+def test_malformed_wav_headers_are_unreadable(monkeypatch: pytest.MonkeyPatch, data: bytes):
+    _never_opened(monkeypatch)
+    rejected = _reject(data)
+    assert (rejected.code, rejected.status) == ("undecodable_audio", 400)
+
+
+def test_flac_that_does_not_declare_its_length_is_refused_with_a_reason():
+    data = bytearray(audio_bytes(2.0, fmt="FLAC", subtype="PCM_16"))
+    assert data[:4] == b"fLaC"
+    # STREAMINFO total_samples: low nibble of byte 21 and bytes 22-25 (36 bits).
+    data[21] &= 0xF0
+    data[22:26] = b"\x00\x00\x00\x00"
+    rejected = _reject(bytes(data))
+    assert (rejected.code, rejected.status) == ("unsupported_audio_parameters", 422)
+    assert "does not declare its length" in rejected.message
+
+
+def test_a_container_the_config_does_not_accept_is_refused():
+    limits = make_settings(input={"accepted_formats": ["FLAC"]}).input
+    with pytest.raises(InputRejected) as caught:
+        probe_upload(audio_bytes(2.0), limits)
+    assert (caught.value.code, caught.value.status) == ("unsupported_format", 415)

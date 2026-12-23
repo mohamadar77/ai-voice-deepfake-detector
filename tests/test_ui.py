@@ -64,10 +64,44 @@ def test_score_clip_returns_parsed_contract() -> None:
     assert result["notice"]
 
 
-def test_score_clip_raises_apierror_on_undecodable_audio() -> None:
+def test_score_clip_raises_apierror_on_a_non_audio_upload() -> None:
     with pytest.raises(ApiError) as excinfo:
         score_clip(_client(FakeScorer()), "notes.txt", b"not audio")
-    assert excinfo.value.status_code == 400
+    assert excinfo.value.status_code == 415
+
+
+class _Response:
+    def __init__(self, status_code: int, text: str) -> None:
+        self.status_code = status_code
+        self._text = text
+
+    def json(self):
+        import json
+
+        return json.loads(self._text)
+
+
+class _StubClient:
+    def __init__(self, status_code: int, text: str) -> None:
+        self._response = _Response(status_code, text)
+
+    def get(self, url, **kwargs):
+        return self._response
+
+    def post(self, url, **kwargs):
+        return self._response
+
+
+@pytest.mark.parametrize("text", ["<html>proxy error</html>", "[1, 2]", "{}"])
+def test_a_malformed_api_response_is_reported_not_raised(text: str) -> None:
+    client = _StubClient(200, text)
+    with pytest.raises(ApiError, match="invalid response"):
+        score_clip(client, "clip.wav", audio_bytes())
+    if text == "{}":  # an object without the score fields; the other calls accept it
+        return
+    readiness = check_ready(client)
+    assert readiness.ready is False and "invalid response" in readiness.detail
+    assert fetch_model_info(client) is None
 
 
 def test_score_clip_raises_apierror_without_scorer() -> None:

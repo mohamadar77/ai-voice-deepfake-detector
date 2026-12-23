@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import struct
 import tempfile
 import threading
 import time
@@ -175,12 +176,30 @@ def test_short_clip_is_rejected_with_a_fixed_message():
     assert response.json()["code"] == "duration_out_of_range"
 
 
+def _wav_with_format_tag(tag: int) -> bytes:
+    fmt = struct.pack("<HHIIHH", tag, 1, 16000, 32000, 2, 16)
+    data = b"\x00" * 4000
+    chunks = b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(data))
+    body = b"WAVE" + chunks + data
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
 def test_unsupported_and_undecodable_uploads():
+    flac = audio_bytes(4.0, fmt="FLAC", subtype="PCM_16")
     with _client(FakeScorer()) as client:
         aiff = _post(client, audio_bytes(2.0, fmt="AIFF"), "x.aiff")
         junk = _post(client, b"not audio", "x.wav")
-    assert aiff.status_code == 415 and aiff.json()["code"] == "unsupported_format"
-    assert junk.status_code == 400 and junk.json()["code"] == "undecodable_audio"
+        mp3_in_wav = _post(client, _wav_with_format_tag(0x0055), "x.wav")
+        cut_flac = _post(client, flac[: len(flac) // 2], "x.flac")
+        no_fmt = _post(client, b"RIFF\x04\x00\x00\x00WAVE", "x.wav")
+        empty = _post(client, b"", "x.wav")
+    # Anything that is not WAV or FLAC, or a compressed WAV encoding: 415.
+    for response in (aiff, junk, mp3_in_wav):
+        assert response.status_code == 415 and response.json()["code"] == "unsupported_format"
+    # A WAV or FLAC that cannot be read: 400.
+    for response in (cut_flac, no_fmt):
+        assert response.status_code == 400 and response.json()["code"] == "undecodable_audio"
+    assert empty.status_code == 422 and empty.json()["code"] == "empty_audio"
 
 
 def test_request_shape_is_enforced():
@@ -313,10 +332,29 @@ def test_every_upload_spool_is_closed_on_success_and_failure(monkeypatch: pytest
     monkeypatch.setattr(formparsers, "SpooledTemporaryFile", _RecordingSpool)
     with _client(FakeScorer()) as client:
         assert _post(client, audio_bytes(2.0)).status_code == 200
-        assert _post(client, b"garbage").status_code == 400
+        assert _post(client, b"garbage").status_code == 415
         assert _post(client, audio_bytes(0.5)).status_code == 422
+        # Over Starlette's 1 MiB spool limit, so these pass through a temporary file.
+        assert _post(client, audio_bytes(30.0, subtype="FLOAT")).status_code == 200
+        assert _post(client, audio_bytes(40.0)).status_code == 422
+    with _client(FakeScorer(raises=RuntimeError("boom"))) as client:
+        assert _post(client, audio_bytes(30.0, subtype="FLOAT")).status_code == 500
     assert _RecordingSpool.instances, "the multipart parser did not use the patched spool"
+    assert sum(spool._rolled for spool in _RecordingSpool.instances) == 3
     assert all(spool.closed for spool in _RecordingSpool.instances)
+
+
+@pytest.mark.parametrize("charset", ["undefined", "punycode"])
+def test_an_unusable_multipart_charset_is_a_typed_400(charset: str):
+    body = (
+        b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
+        b"Content-Type: audio/wav\r\n\r\n" + audio_bytes(2.0) + b"\r\n--b--\r\n"
+    )
+    content_type = f"multipart/form-data; boundary=b; charset={charset}"
+    with _client(FakeScorer()) as client:
+        response = client.post("/predict", content=body, headers={"content-type": content_type})
+    assert response.status_code == 400
+    assert response.json()["code"] == "invalid_request"
 
 
 def test_responses_are_valid_json_without_nan():

@@ -1,0 +1,12 @@
+# Local `streamlit run src/voice_detector/ui.py`, from any directory (issue #89).
+# Streamlit's default address is every interface; the UI is reached on this machine or
+# over an SSH tunnel.
+# The container image does not copy this file: there the Dockerfile sets the same
+# upload limit and listens on 0.0.0.0 behind localhost-only port mappings.
+[server]
+address = "127.0.0.1"
+# MiB, the same cap as input.max_upload_bytes in configs/serving.yaml (20 MiB).
+maxUploadSize = 20
+
+[browser]
+gatherUsageStats = false

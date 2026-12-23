@@ -6,13 +6,25 @@ any httpx-style client (a real ``httpx.Client`` at runtime, the FastAPI
 ``TestClient`` in tests), so it is testable in-process against the ASGI app
 without a running server. Streamlit itself is imported lazily inside
 :func:`render`, keeping these functions importable in a headless test.
+
+Uploaded audio: scoring runs in the button's callback (:func:`score_upload`), which
+first takes the clip out of Streamlit's upload store and widget state. The page that
+follows shows a new, empty uploader next to the result. The last clip's name, result
+and spectrogram values stay in the browser session until another clip is chosen.
+
+Streamlit 1.65 keeps the session of a closed tab for 120 s
+(``server.disconnectedSessionTTL``) and drops it only when it next tidies its stored
+sessions, for example when another tab closes. Until then, a clip that was uploaded but
+never scored stays in the UI process's memory.
 """
 
 from __future__ import annotations
 
 import io
 import os
-from dataclasses import dataclass
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -24,6 +36,23 @@ if TYPE_CHECKING:
 
 DEFAULT_API_URL = os.environ.get("VOICE_DETECTOR_API_URL", "http://127.0.0.1:8000")
 _CONTENT_TYPES = {".wav": "audio/wav", ".flac": "audio/flac"}
+CLIP_PAGE_KEY = "clip_page"
+_INVALID_RESPONSE = "The scoring API returned an invalid response."
+# The fields of a score response the page lists under the decision.
+_DETAIL_FIELDS = (
+    "score",
+    "score_direction",
+    "threshold",
+    "decision_rule",
+    "n_windows",
+    "duration_seconds",
+    "processing_ms",
+    "model_id",
+    "model_version",
+    "preprocessing_version",
+    "request_id",
+)
+_RESPONSE_FIELDS = frozenset({"decision", "notice", "warnings", *_DETAIL_FIELDS})
 
 
 class HttpClient(Protocol):
@@ -65,7 +94,12 @@ def check_ready(client: HttpClient) -> Readiness:
 
     response = client.get("/ready")
     if response.status_code == 200:
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError:
+            return Readiness(ready=False, detail=_INVALID_RESPONSE)
+        if not isinstance(body, dict):
+            return Readiness(ready=False, detail=_INVALID_RESPONSE)
         return Readiness(
             ready=True,
             detail="A model bundle is loaded.",
@@ -90,7 +124,13 @@ def score_clip(client: HttpClient, filename: str, data: bytes) -> dict[str, Any]
     )
     if response.status_code != 200:
         raise ApiError(response.status_code, _detail(response, default="request failed"))
-    return response.json()
+    try:
+        payload = response.json()
+    except ValueError:
+        raise ApiError(response.status_code, _INVALID_RESPONSE) from None
+    if not isinstance(payload, dict) or not payload.keys() >= _RESPONSE_FIELDS:
+        raise ApiError(response.status_code, _INVALID_RESPONSE)
+    return payload
 
 
 def fetch_model_info(client: HttpClient) -> dict[str, Any] | None:
@@ -99,8 +139,112 @@ def fetch_model_info(client: HttpClient) -> dict[str, Any] | None:
     response = client.get("/model")
     if response.status_code != 200:
         return None
-    payload = response.json()
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
     return payload if isinstance(payload, dict) else None
+
+
+@dataclass(frozen=True)
+class ClipOutcome:
+    """What the page shows about one clip: an API result or an error, never the audio."""
+
+    filename: str
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    spectrogram: np.ndarray | None = None
+
+
+@dataclass
+class ClipPage:
+    """Per-session page state: which uploader is on screen, and the last outcome.
+
+    Any interaction during a page run (a second click, a dropped file) makes Streamlit
+    stop that run and start another one at the same time, in a new thread. So the
+    callback holds ``scoring`` while it works, and a page run waits for it before it
+    draws the uploader or a result. The callback also stores the outcome here rather than in
+    ``st.session_state``, where a stopped run can no longer write.
+    """
+
+    generation: int = 0
+    outcome: ClipOutcome | None = None
+    scoring: threading.Lock = field(default_factory=threading.Lock, compare=False, repr=False)
+
+    @property
+    def uploader_key(self) -> str:
+        """Widget key of the uploader on screen; a new key is a new, empty uploader."""
+
+        return f"clip_upload_{self.generation}"
+
+
+def api_client(api_url: str) -> Any:
+    """HTTP client for the scoring API.
+
+    ``trust_env=False``: a proxy set in the environment must never receive the clip.
+    """
+
+    import httpx
+
+    return httpx.Client(base_url=api_url, timeout=30.0, trust_env=False)
+
+
+def score_outcome(
+    client_factory: Callable[[str], Any], api_url: str, filename: str, data: bytes
+) -> ClipOutcome:
+    """Score one clip and prepare what the page shows; API failures become an error."""
+
+    import httpx
+
+    try:
+        with client_factory(api_url) as client:
+            result = score_clip(client, filename, data)
+    except ApiError as error:
+        return ClipOutcome(filename, error=error.detail)
+    except httpx.HTTPError:
+        return ClipOutcome(
+            filename, error="The clip was not scored: the scoring API did not answer."
+        )
+    try:
+        spectrogram = display_spectrogram(data)
+    except Exception:  # noqa: BLE001 - the score stands even if the picture fails
+        spectrogram = None
+    return ClipOutcome(filename, result=result, spectrogram=spectrogram)
+
+
+def score_upload(page: ClipPage, client_factory: Callable[[str], Any], api_url: str) -> None:
+    """Button callback: take the uploaded clip out of Streamlit, score it, keep the outcome.
+
+    Streamlit 1.65 holds an upload in its upload store and as the widget's cached
+    ``UploadedFile`` until the browser session is shut down, which for a closed tab can
+    be long after it closed. Both copies go before scoring starts, and the uploader
+    moves to a new key. Nothing after ``del`` touches ``st.session_state``, so
+    being stopped can neither lose the outcome nor leave the clip half removed.
+    """
+
+    import streamlit as st
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+    from streamlit.runtime.uploaded_file_manager import UploadedFile
+
+    ctx = get_script_run_ctx()
+    with page.scoring:
+        upload = st.session_state.get(page.uploader_key)
+        if ctx is None or not isinstance(upload, UploadedFile):
+            return  # a second click: the first one already took the clip
+        filename, data = upload.name, upload.getvalue()
+        del st.session_state[page.uploader_key]
+        del upload
+        page.generation += 1
+        ctx.uploaded_file_mgr.remove_session_files(ctx.session_id)
+        try:
+            page.outcome = score_outcome(client_factory, api_url, filename, data)
+        finally:
+            # The old uploader stays on screen while this runs. A clip dropped on it
+            # meanwhile belongs to no widget any more; this removes it if its upload has
+            # finished. One that finishes later stays until this tab scores again or
+            # its session is dropped. Page runs must not clean up: they could delete a
+            # clip just dropped on the new uploader.
+            ctx.uploaded_file_mgr.remove_session_files(ctx.session_id)
 
 
 DECISION_TEXT = {
@@ -230,8 +374,16 @@ def _detail(response: Any, *, default: str) -> str:
     return default
 
 
-def render(api_url: str = DEFAULT_API_URL) -> None:  # pragma: no cover - UI glue
-    """Render the Streamlit page. Imports streamlit lazily."""
+def render(  # pragma: no cover - UI glue, exercised through Streamlit's AppTest
+    api_url: str = DEFAULT_API_URL,
+    *,
+    client_factory: Callable[[str], Any] | None = None,
+) -> None:
+    """Render the Streamlit page. Imports streamlit lazily.
+
+    ``client_factory`` builds the HTTP client for ``api_url`` (:func:`api_client` by
+    default); tests pass one that returns the FastAPI ``TestClient``.
+    """
 
     import httpx
     import streamlit as st
@@ -245,11 +397,16 @@ def render(api_url: str = DEFAULT_API_URL) -> None:  # pragma: no cover - UI glu
         "identify or verify a speaker."
     )
 
-    with httpx.Client(base_url=api_url, timeout=30.0) as client:
+    factory = client_factory or api_client
+    page: ClipPage = st.session_state.setdefault(CLIP_PAGE_KEY, ClipPage())
+    with page.scoring:
+        pass  # another run of this page is still scoring: its outcome is shown here
+    with factory(api_url) as client:
         try:
             readiness = check_ready(client)
         except httpx.HTTPError:
             st.error(f"Cannot reach the scoring API at {api_url}.")
+            _render_outcome(st, page)
             return
 
         if readiness.ready:
@@ -260,51 +417,60 @@ def render(api_url: str = DEFAULT_API_URL) -> None:  # pragma: no cover - UI glu
         else:
             st.warning(f"Scoring API is not ready: {readiness.detail}")
 
-        upload = st.file_uploader("Audio clip", type=["wav", "flac"])
-        if upload is not None and st.button("Score clip", disabled=not readiness.ready):
-            data = upload.getvalue()
-            try:
-                result = score_clip(client, upload.name, data)
-            except ApiError as error:
-                st.error(error.detail)
-                return
-            except httpx.HTTPError:
-                st.error(f"Cannot reach the scoring API at {api_url}.")
-                return
-
-            st.metric("Decision", decision_text(result["decision"]))
-            st.caption(result["notice"])
-            for warning in result["warnings"]:
-                st.warning(warning["message"])
-            st.write(
-                {
-                    "score": result["score"],
-                    "score_direction": result["score_direction"],
-                    "threshold": result["threshold"],
-                    "decision_rule": result["decision_rule"],
-                    "n_windows": result["n_windows"],
-                    "duration_seconds": result["duration_seconds"],
-                    "processing_ms": result["processing_ms"],
-                    "model_id": result["model_id"],
-                    "model_version": result["model_version"],
-                    "preprocessing_version": result["preprocessing_version"],
-                    "request_id": result["request_id"],
-                }
+        upload = st.file_uploader("Audio clip", type=["wav", "flac"], key=page.uploader_key)
+        if upload is None:
+            _render_outcome(st, page)
+        else:
+            page.outcome = None  # it belongs to an earlier clip
+            st.button(
+                "Score clip",
+                disabled=not readiness.ready,
+                on_click=score_upload,
+                args=(page, factory, api_url),
             )
-            try:
-                figure = spectrogram_figure(display_spectrogram(data))
-                st.pyplot(figure)
-                figure.clear()
-            except Exception:  # noqa: BLE001 - the score stands even if the picture fails
-                st.info("The spectrogram could not be drawn for this clip.")
-            del data  # the page holds no other copy; Streamlit drops the upload on rerun
 
         _render_evaluation_summary(st)
-        info = fetch_model_info(client)
-        if info is not None:
+        try:
+            info = fetch_model_info(client)
+        except httpx.HTTPError:
+            info = None
+        if info is None:
+            st.info("The model's limitations could not be loaded from the scoring API.")
+        else:
             with st.expander("Limitations of this model"):
-                for item in info["limitations"]:
+                for item in info.get("limitations", []):
                     st.markdown(f"- {item}")
+
+
+def _render_outcome(st: Any, page: ClipPage) -> None:  # pragma: no cover - UI glue
+    """Show the last clip's outcome.
+
+    It is kept, not dropped once drawn: a second click already on its way starts another
+    run, which must still show it. A new clip on the uploader clears it.
+    """
+
+    outcome = page.outcome
+    if outcome is None:
+        return
+    st.text(f"Clip: {outcome.filename}")
+    if outcome.error is not None:
+        st.error(outcome.error)
+    if outcome.result is not None:
+        result = outcome.result
+        st.metric("Decision", decision_text(result["decision"]))
+        st.caption(result["notice"])
+        for warning in result["warnings"]:
+            st.warning(warning["message"])
+        st.write({name: result[name] for name in _DETAIL_FIELDS})
+        try:
+            if outcome.spectrogram is None:
+                raise ValueError("no spectrogram")
+            figure = spectrogram_figure(outcome.spectrogram)
+            st.pyplot(figure)
+            figure.clear()
+        except Exception:  # noqa: BLE001 - the score stands even if the picture fails
+            st.info("The spectrogram could not be drawn for this clip.")
+    st.caption("The clip has been removed from this page. Upload it again to rescore.")
 
 
 def _render_evaluation_summary(st: Any) -> None:  # pragma: no cover - UI glue

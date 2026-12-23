@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from voice_detector.config import load_config
+from voice_detector.config import expand_environment_values, load_config
 
 
 def test_default_config_uses_repository_local_paths() -> None:
@@ -29,3 +29,46 @@ def test_environment_overrides_storage_paths(
 
     assert config.paths.data_root == data_root
     assert config.paths.artifacts_root == artifact_root
+
+
+def test_an_empty_variable_takes_the_default_like_the_shell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VOICE_DETECTOR_DATA_DIR", "")
+    monkeypatch.delenv("VOICE_DETECTOR_ARTIFACTS_DIR", raising=False)
+
+    root = Path(__file__).parents[1]
+    config = load_config(root / "configs/default.yaml", project_root=root)
+
+    assert config.paths.data_root == root / "data"
+    assert config.paths.artifacts_root == root / "artifacts"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, "fallback"),  # unset: default
+        ("", "fallback"),  # empty: default, as ${VAR:-default} in a shell
+        ("set", "set"),
+    ],
+)
+def test_default_form_follows_shell_semantics(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, expected: str
+) -> None:
+    if value is None:
+        monkeypatch.delenv("VOICE_DETECTOR_TEST_VAR", raising=False)
+    else:
+        monkeypatch.setenv("VOICE_DETECTOR_TEST_VAR", value)
+
+    assert expand_environment_values("${VOICE_DETECTOR_TEST_VAR:-fallback}") == expected
+
+
+def test_plain_form_requires_the_variable_but_allows_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VOICE_DETECTOR_TEST_VAR", "")
+    assert expand_environment_values(["${VOICE_DETECTOR_TEST_VAR}"]) == [""]
+
+    monkeypatch.delenv("VOICE_DETECTOR_TEST_VAR")
+    with pytest.raises(ValueError, match="required but not set"):
+        expand_environment_values({"key": "${VOICE_DETECTOR_TEST_VAR}"})

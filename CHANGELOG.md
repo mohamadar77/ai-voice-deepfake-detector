@@ -6,7 +6,56 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 ## Unreleased
 
-Nothing yet.
+Fixes from the serving code review
+([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)). The model,
+threshold, preprocessing and scores are unchanged.
+
+### Changed behaviour
+
+- Uploads in no recognised audio format now get 415 `unsupported_format` instead of 400
+  `undecodable_audio`, as AIFF, OGG and MP3 already did, and an empty upload gets 422
+  `empty_audio`. The container is identified from its first bytes before the audio
+  library opens them. A WAV or FLAC that cannot be read still gets 400.
+- A WAV with an ID3 tag in front is refused with a 415 that says so; the audio library
+  read such files but lost samples at the end.
+- WAVs holding MP3, ADPCM, GSM, mu-law or A-law audio are refused with 415; only PCM and
+  float WAV, and FLAC, are scored. `/model` lists the accepted encodings.
+- WAVs with the extensible header (ffmpeg writes it for 24-bit or 96 kHz audio) are
+  accepted as WAV. A FLAC that does not declare its length (written to a pipe) gets a
+  422 that says so.
+- The response `notice` now says that noisy, compressed or phone audio raises false
+  alarms.
+- The container runs `python -m voice_detector.serving`, which imports no training or
+  evaluation code.
+
+### Fixed
+
+- The upload size cap and deadline applied only to the exact path `/predict`; the
+  router also accepted `/predict%0A`. They now apply to every request.
+- A rejected or failed upload stayed in memory after the response until garbage
+  collection; it is now released with the response.
+- The Streamlit UI kept a scored clip in memory until Streamlit dropped the browser
+  session, which can be long after the tab closed; it now removes the clip from
+  Streamlit's upload store and widget state before scoring it, and shows the result,
+  with the clip's name, next to a new, empty uploader. Its upload limit is 20 MiB,
+  matching the API.
+- The Streamlit UI ignores proxy environment variables, so a clip is never sent to a
+  proxy, and an error message no longer vanishes on a second click.
+- `uv run streamlit run src/voice_detector/ui.py` listened on every interface; the new
+  `src/voice_detector/.streamlit/config.toml` binds it to 127.0.0.1.
+- A set but empty `${VAR:-default}` variable now takes the default, as in a shell, so an
+  empty `VOICE_DETECTOR_API_HOST` no longer binds every interface. Empty host values
+  are rejected.
+- A client that hangs up while queued is no longer scored. Responses sent before an
+  upload has fully arrived close the connection.
+- An unusable multipart charset gives a typed 400, and any unmapped error a typed 500,
+  instead of a plain-text 500.
+- uvicorn WebSocket handling (which logged client addresses and queries) is off, and
+  python-multipart log messages are silenced.
+- `.dockerignore` patterns now match at any depth, and also exclude `demo_clips/` and
+  MP3, M4A, OGG and Opus files.
+- Documentation now says what the code does about temporary files and retained
+  uploads.
 
 ## 0.1.0 - 2026-12-16
 
