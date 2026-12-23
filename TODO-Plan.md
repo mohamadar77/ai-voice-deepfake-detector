@@ -59,7 +59,7 @@ shown; what is still owed is in the [roadmap](docs/roadmap.md). The G4/G5 issues
 | Done | [#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111) | Release tag. Rehearsal, offline fallback and backup recording were waived, not done (W3) | G5 | §13 |
 | Open | [#112](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/112) | Record the exact `dataset.zip` mirror download URL in `docs/data.md` | G4 | §2 |
 | Open (findings) | [#83](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/83), [#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84), [#103](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/103) | Threshold non-transfer, silence-cue reliance, own-voice false alarm (anecdotal) | n/a | §8/§13 |
-| Open (review) | [#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89) | `/code-review` of the merged serving slice | n/a | §9 |
+| Open | [#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89) | Serving follow-ups. The `/code-review` is done and its fixes are merged ([PR #139](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/139), 23 December, not yet in a release). Left: hint thresholds from development clips, and decisions on `/metrics`, OGG/Opus upload and the 0.4 s floor | n/a | §9 |
 | Phase 2 | [#52](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/52)-[#55](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/55), [#57](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/57)-[#59](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/59) | LR review follow-ups (input/protocol guards, SQLite run entry, bundle publication, capacity forecast, test collection) | Phase 2 | §5 |
 | Phase 2 | [#38](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/38), [#39](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/39) | min t-DCF, matched-input control | Phase 2 | n/a |
 | Phase 2 | [#118](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/118) | `reserve-development`: audit trail for `--force` overrides, and what `reservation_forced` means | Phase 2 | §2 |
@@ -91,7 +91,9 @@ Budget: estimated 110–150 focused hours, approximately 140–190 with 25% cont
 Phase 1 is released as [`v0.1.0`](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases/tag/v0.1.0). Nothing below blocks it. The tag is not moved or
 reused: a correction goes into a new version.
 
-1. Review the serving code, which handles uploads (#89).
+1. Finish the serving follow-ups (#89). The code review is done and its fixes are merged
+   ([PR #139](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/139), 23 December). Left: derive the hint thresholds from
+   development clips, and decide on `/metrics`, OGG/Opus upload and the 0.4 s floor.
 2. Add what only the owner knows, if it can still be recovered: the demo clip counts,
    the own-voice clip's score on the day, the prompt author and the presenting laptop's
    architecture (#108, #109), and the `dataset.zip` mirror URL (#112, §2).
