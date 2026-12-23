@@ -34,10 +34,11 @@ threshold, preprocessing and scores are unchanged.
   router also accepted `/predict%0A`. They now apply to every request.
 - A rejected or failed upload stayed in memory after the response until garbage
   collection; it is now released with the response.
-- The Streamlit UI kept a scored clip in memory until the UI restarted; it now removes
-  the clip from Streamlit's upload store and widget state before scoring it, and shows
-  the result, with the clip's name, next to a new, empty uploader. Its upload limit is
-  20 MiB, matching the API.
+- The Streamlit UI kept a scored clip in memory until Streamlit dropped the browser
+  session, which can be long after the tab closed; it now removes the clip from
+  Streamlit's upload store and widget state before scoring it, and shows the result,
+  with the clip's name, next to a new, empty uploader. Its upload limit is 20 MiB,
+  matching the API.
 - The Streamlit UI ignores proxy environment variables, so a clip is never sent to a
   proxy, and an error message no longer vanishes on a second click.
 - `uv run streamlit run src/voice_detector/ui.py` listened on every interface; the new
