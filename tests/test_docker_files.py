@@ -17,6 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 SERVING_ENTRY = ["python", "-m", "voice_detector.serving"]
+LOCAL_STREAMLIT_CONFIG = REPO / "src" / "voice_detector" / ".streamlit" / "config.toml"
 
 
 def _compose() -> dict:
@@ -71,14 +72,14 @@ def test_the_container_runs_the_module_pure_serving_entry() -> None:
 def test_the_ui_upload_limit_matches_the_api_cap_in_the_image_and_locally() -> None:
     text = (REPO / "Dockerfile").read_text(encoding="utf-8")
     (image_mb,) = re.findall(r"STREAMLIT_SERVER_MAX_UPLOAD_SIZE=(\d+)", text)
-    local = tomllib.loads((REPO / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
+    local = tomllib.loads(LOCAL_STREAMLIT_CONFIG.read_text(encoding="utf-8"))
     # Streamlit counts megabytes as MiB.
     assert int(image_mb) * 2**20 == _max_upload_bytes()
     assert local["server"]["maxUploadSize"] * 2**20 == _max_upload_bytes()
 
 
 def test_the_local_streamlit_config_binds_to_localhost_only() -> None:
-    local = tomllib.loads((REPO / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
+    local = tomllib.loads(LOCAL_STREAMLIT_CONFIG.read_text(encoding="utf-8"))
     assert local["server"]["address"] == "127.0.0.1"
     assert local["browser"]["gatherUsageStats"] is False
     # The image does not copy it: inside the container the address stays 0.0.0.0

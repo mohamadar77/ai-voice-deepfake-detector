@@ -9,9 +9,13 @@ without a running server. Streamlit itself is imported lazily inside
 
 Uploaded audio: scoring runs in the button's callback (:func:`score_upload`), which
 first takes the clip out of Streamlit's upload store and widget state. The page that
-follows shows a new, empty uploader next to the result. A clip that is uploaded but
-never scored stays in the UI process's memory until the UI restarts, because Streamlit
-1.65 never shuts down the session of a closed tab.
+follows shows a new, empty uploader next to the result. The last clip's name, result
+and spectrogram values stay in the browser session until another clip is chosen.
+
+Streamlit 1.65 keeps the session of a closed tab for 120 s
+(``server.disconnectedSessionTTL``) and drops it only when it next tidies its stored
+sessions, for example when another tab closes. Until then, a clip that was uploaded but
+never scored stays in the UI process's memory.
 """
 
 from __future__ import annotations
@@ -174,6 +178,17 @@ class ClipPage:
         return f"clip_upload_{self.generation}"
 
 
+def api_client(api_url: str) -> Any:
+    """HTTP client for the scoring API.
+
+    ``trust_env=False``: a proxy set in the environment must never receive the clip.
+    """
+
+    import httpx
+
+    return httpx.Client(base_url=api_url, timeout=30.0, trust_env=False)
+
+
 def score_outcome(
     client_factory: Callable[[str], Any], api_url: str, filename: str, data: bytes
 ) -> ClipOutcome:
@@ -201,9 +216,9 @@ def score_upload(page: ClipPage, client_factory: Callable[[str], Any], api_url: 
     """Button callback: take the uploaded clip out of Streamlit, score it, keep the outcome.
 
     Streamlit 1.65 holds an upload in its upload store and as the widget's cached
-    ``UploadedFile`` until the browser session is shut down, which for a closed tab
-    never happens before the UI restarts. Both copies go before scoring starts, and the
-    uploader moves to a new key. Nothing after ``del`` touches ``st.session_state``, so
+    ``UploadedFile`` until the browser session is shut down, which for a closed tab can
+    be long after it closed. Both copies go before scoring starts, and the uploader
+    moves to a new key. Nothing after ``del`` touches ``st.session_state``, so
     being stopped can neither lose the outcome nor leave the clip half removed.
     """
 
@@ -225,7 +240,10 @@ def score_upload(page: ClipPage, client_factory: Callable[[str], Any], api_url: 
             page.outcome = score_outcome(client_factory, api_url, filename, data)
         finally:
             # The old uploader stays on screen while this runs. A clip dropped on it
-            # meanwhile belongs to no widget any more, so nothing else would remove it.
+            # meanwhile belongs to no widget any more; this removes it if its upload has
+            # finished. One that finishes later stays until this tab scores again or
+            # its session is dropped. Page runs must not clean up: they could delete a
+            # clip just dropped on the new uploader.
             ctx.uploaded_file_mgr.remove_session_files(ctx.session_id)
 
 
@@ -363,7 +381,7 @@ def render(  # pragma: no cover - UI glue, exercised through Streamlit's AppTest
 ) -> None:
     """Render the Streamlit page. Imports streamlit lazily.
 
-    ``client_factory`` builds the HTTP client for ``api_url`` (an ``httpx.Client`` by
+    ``client_factory`` builds the HTTP client for ``api_url`` (:func:`api_client` by
     default); tests pass one that returns the FastAPI ``TestClient``.
     """
 
@@ -379,7 +397,7 @@ def render(  # pragma: no cover - UI glue, exercised through Streamlit's AppTest
         "identify or verify a speaker."
     )
 
-    factory = client_factory or (lambda url: httpx.Client(base_url=url, timeout=30.0))
+    factory = client_factory or api_client
     page: ClipPage = st.session_state.setdefault(CLIP_PAGE_KEY, ClipPage())
     with page.scoring:
         pass  # another run of this page is still scoring: its outcome is shown here
@@ -425,7 +443,11 @@ def render(  # pragma: no cover - UI glue, exercised through Streamlit's AppTest
 
 
 def _render_outcome(st: Any, page: ClipPage) -> None:  # pragma: no cover - UI glue
-    """Show the last clip's outcome once, then forget it."""
+    """Show the last clip's outcome.
+
+    It is kept, not dropped once drawn: a second click already on its way starts another
+    run, which must still show it. A new clip on the uploader clears it.
+    """
 
     outcome = page.outcome
     if outcome is None:
@@ -449,8 +471,6 @@ def _render_outcome(st: Any, page: ClipPage) -> None:  # pragma: no cover - UI g
         except Exception:  # noqa: BLE001 - the score stands even if the picture fails
             st.info("The spectrogram could not be drawn for this clip.")
     st.caption("The clip has been removed from this page. Upload it again to rescore.")
-    # Only now: a rerun that interrupts the drawing shows the outcome again.
-    page.outcome = None
 
 
 def _render_evaluation_summary(st: Any) -> None:  # pragma: no cover - UI glue

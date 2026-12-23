@@ -38,8 +38,10 @@ threshold, preprocessing and scores are unchanged.
   the clip from Streamlit's upload store and widget state before scoring it, and shows
   the result, with the clip's name, next to a new, empty uploader. Its upload limit is
   20 MiB, matching the API.
+- The Streamlit UI ignores proxy environment variables, so a clip is never sent to a
+  proxy, and an error message no longer vanishes on a second click.
 - `uv run streamlit run src/voice_detector/ui.py` listened on every interface; the new
-  `.streamlit/config.toml` binds it to 127.0.0.1.
+  `src/voice_detector/.streamlit/config.toml` binds it to 127.0.0.1.
 - A set but empty `${VAR:-default}` variable now takes the default, as in a shell, so an
   empty `VOICE_DETECTOR_API_HOST` no longer binds every interface. Empty host values
   are rejected.

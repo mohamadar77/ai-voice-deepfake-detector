@@ -132,7 +132,7 @@ are not in Git, so the demo needs the trained `cnn_augmented_seed1` bundle:
 ```bash
 uv run voice-detector serve --check        # verify the pinned bundle
 uv run voice-detector serve                # API on 127.0.0.1:8000
-uv run streamlit run src/voice_detector/ui.py  # UI on 127.0.0.1:8501 (.streamlit/config.toml)
+uv run streamlit run src/voice_detector/ui.py  # UI on 127.0.0.1:8501 (src/voice_detector/.streamlit/config.toml)
 ```
 
 or, with Docker, `VOICE_DETECTOR_BUNDLE_DIR=/path/to/cnn_augmented_seed1 docker compose up --build --wait`. Data preparation and the LR baseline were reproduced from a fresh checkout on 16 December 2026, with a 2.6e-5 difference in the threshold and no changed decision. CNN training, the locked evaluation and the report have not been repeated ([#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107)).

@@ -251,9 +251,8 @@ uv run streamlit run src/voice_detector/ui.py    # UI, second terminal, from the
 ```
 
 The UI calls the API at `VOICE_DETECTOR_API_URL` (default `http://127.0.0.1:8000`).
-Both bind to localhost (the UI through the committed `.streamlit/config.toml`, which
-Streamlit reads from the directory it is started in, so start it from the repository
-root); reach a remote host through an SSH tunnel
+Both bind to localhost (the UI through the committed `src/voice_detector/.streamlit/config.toml`, which
+Streamlit reads from beside the script); reach a remote host through an SSH tunnel
 ([`environment.md`](environment.md)). `--check` with the committed FROZEN record
 only passes with the original pinned bundle; with a retrained bundle, update the
 two pins in `configs/serving.yaml` in a reviewed change (a recorded decision).
@@ -320,12 +319,17 @@ them, because its MP3 decoder prints upload bytes to stderr.
 
 The Streamlit UI also spools uploads over 1 MiB to a temporary file, then holds the clip
 in memory. "Score clip" first removes the clip from Streamlit's upload store and widget
-state, then scores it; the page that follows shows the result once, with a new, empty
-uploader. The spectrogram picture leaves Streamlit's media store on the page's next run.
-Two things stay in the UI process until the UI restarts, because Streamlit never shuts
-down the session of a closed tab: a clip that was uploaded but never scored, and the last
-spectrogram picture of a tab that was closed. See [`pipeline.md`](pipeline.md), `tests/test_serving_asgi.py` and
-`tests/test_ui_streamlit.py`.
+state, then scores it; the page that follows shows the result with a new, empty
+uploader. The clip's name, result and spectrogram (not its audio) stay in the session
+until another clip is chosen.
+Streamlit keeps the session of a closed tab for 120 s (`server.disconnectedSessionTTL`)
+and drops it only when it next tidies its stored sessions, for example when another tab
+closes. Until then these stay in the UI process: a clip that was uploaded but never
+scored, and the last result and spectrogram of a closed tab, including a tab closed
+while its clip was being scored. A second clip dropped while the first is being scored,
+whose upload ends after the scoring does, never appears on the page and stays until that
+tab scores again or its session is dropped. See [`pipeline.md`](pipeline.md),
+`tests/test_serving_asgi.py` and `tests/test_ui_streamlit.py`.
 
 ## Reproducibility records
 

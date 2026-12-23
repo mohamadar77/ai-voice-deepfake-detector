@@ -19,6 +19,7 @@ app
 demo_clips
 **/demo_clips
 .streamlit
+**/.streamlit
 *.docx
 **/*.docx
 *.flac

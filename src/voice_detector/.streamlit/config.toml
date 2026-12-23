@@ -1,5 +1,6 @@
-# Local `streamlit run src/voice_detector/ui.py` (issue #89). Streamlit's default
-# address is every interface; the UI is reached on this machine or over an SSH tunnel.
+# Local `streamlit run src/voice_detector/ui.py`, from any directory (issue #89).
+# Streamlit's default address is every interface; the UI is reached on this machine or
+# over an SSH tunnel.
 # The container image does not copy this file: there the Dockerfile sets the same
 # upload limit and listens on 0.0.0.0 behind localhost-only port mappings.
 [server]

@@ -18,7 +18,7 @@ pytest.importorskip("streamlit")
 from serving_fakes import audio_bytes  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-from voice_detector.ui import CLIP_PAGE_KEY, ClipOutcome, ClipPage  # noqa: E402
+from voice_detector.ui import CLIP_PAGE_KEY, ClipOutcome, ClipPage, api_client  # noqa: E402
 
 
 def _page(mode):
@@ -43,6 +43,9 @@ def _page(mode):
 
     class Client(TestClient):
         def get(self, url, **kwargs):
+            scored = st.session_state[ui.CLIP_PAGE_KEY].generation
+            if url == "/ready" and mode == "ready_down" and scored:
+                raise httpx.ReadTimeout("timed out")
             if url == "/model" and mode == "model_down":
                 raise httpx.ReadTimeout("timed out")
             return super().get(url, **kwargs)
@@ -54,11 +57,15 @@ def _page(mode):
             )
             page = st.session_state[ui.CLIP_PAGE_KEY]
             st.session_state["probe_other_runs_wait"] = page.scoring.locked()
+            st.session_state["probe_posts"] = st.session_state.get("probe_posts", 0) + 1
             if mode == "api_down":
                 raise httpx.ConnectError("refused")
-            if mode == "clip_dropped_while_scoring":
+            if mode in ("clip_dropped_while_scoring", "unexpected_error"):
                 late = UploadedFileRec("late", "late.wav", "audio/wav", b"RIFF" * 100)
                 run.uploaded_file_mgr.add_file(run.session_id, late)
+            if mode == "unexpected_error":
+                st.session_state["probe_manager"] = (run.uploaded_file_mgr, run.session_id)
+                raise ValueError("unexpected")
             response = super().post(url, **kwargs)
             if mode == "stopped_while_scoring":
                 run.script_requests.request_stop()
@@ -69,6 +76,11 @@ def _page(mode):
         return Client(create_app(make_settings(), scorer, warmup=False))
 
     ui.render("http://testserver", client_factory=factory)
+
+    page = st.session_state[ui.CLIP_PAGE_KEY]
+    if mode == "second_click" and page.generation:
+        # The callback of a second click: the first one already took the clip.
+        ui.score_upload(page, factory, "http://testserver")
 
     stored = ctx.uploaded_file_mgr.file_storage.get(ctx.session_id, {})
     st.session_state["probe_stored_files"] = len(stored)
@@ -113,7 +125,7 @@ def test_the_page_keeps_no_copy_of_a_clip_once_it_is_being_scored(mode: str):
     assert at.session_state["probe_stored_files"] == 0
     assert at.session_state["probe_widget_keys"] == ["clip_upload_1"]
     assert at.file_uploader[0].value is None
-    assert at.session_state[CLIP_PAGE_KEY] == ClipPage(generation=1)  # outcome dropped
+    assert at.session_state[CLIP_PAGE_KEY].generation == 1
 
 
 @pytest.mark.parametrize("mode", ["scored", "fails"])
@@ -143,7 +155,6 @@ def test_a_page_run_stopped_while_scoring_keeps_the_result_for_the_next_run():
     at.run()
     assert not at.exception
     assert at.metric[0].value == "Flagged: spoof-like score"
-    assert at.session_state[CLIP_PAGE_KEY] == ClipPage(generation=1)
 
 
 def test_the_callback_holds_the_lock_only_while_scoring():
@@ -163,12 +174,57 @@ def test_a_page_run_started_while_scoring_waits_and_shows_the_result():
 
     page.scoring.acquire()
     timer = threading.Timer(1.0, finish_scoring)
+    page.scoring.release()
+    at.run()  # the cold imports happen here, not while the timer runs
+    page.scoring.acquire()
     timer.start()
     at.run()
     timer.join()
     assert not at.exception
     assert "the outcome of the other run" in _texts(at.error)
-    assert page.outcome is None
+
+
+@pytest.mark.parametrize("mode", ["scored", "fails"])
+def test_a_later_page_run_still_shows_the_outcome(mode: str):
+    # A second click already on its way starts another run after the outcome was drawn.
+    at = _score_once(mode)
+    at.run()
+    assert not at.exception
+    assert "Clip: clip.wav" in _texts(at.text)
+    assert bool(at.metric) == (mode == "scored")
+    assert bool(at.error) == (mode == "fails")
+
+
+def test_a_second_click_does_not_score_again():
+    at = _score_once("second_click")
+    assert at.session_state["probe_posts"] == 1
+    assert at.session_state[CLIP_PAGE_KEY].generation == 1
+    assert at.metric  # the first click's result is still there
+
+
+def test_the_outcome_is_shown_when_the_api_stops_answering_after_scoring():
+    at = _score_once("ready_down")
+    assert "Cannot reach the scoring API" in _texts(at.error)
+    assert "Clip: clip.wav" in _texts(at.text)
+    assert at.metric
+
+
+def test_an_unexpected_error_while_scoring_leaves_no_copy_of_the_clips():
+    at = AppTest.from_function(_page, args=("unexpected_error",), default_timeout=120)
+    at.run()
+    _upload(at)
+    at.button[0].click()
+    at.run()
+    assert at.exception
+    manager, session_id = at.session_state["probe_manager"]
+    assert not manager.file_storage.get(session_id)
+    assert not at.session_state[CLIP_PAGE_KEY].scoring.locked()
+
+
+def test_the_api_client_ignores_proxy_settings(monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+    with api_client("http://127.0.0.1:8000") as client:
+        assert not client.trust_env
 
 
 def test_an_outcome_left_by_an_interrupted_page_is_not_shown_with_a_new_clip():
