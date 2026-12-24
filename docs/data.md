@@ -162,6 +162,10 @@ is 50%. The pooled number hides a split between attacks:
 The main cue is leading silence. Its development median is 1.02 s for bona fide clips
 and 0.10 s, 0.35 s and 0.03 s for A01, A03 and A04.
 
+On all development clips, the set the published development numbers use, this baseline
+has an EER of 31.59%. The MFCC baseline has 15.97% and the four CNN runs 0.42% to 1.89%
+([evaluation results](evaluation-results-g2.md), section 5).
+
 No clip was excluded because of these findings.
 
 What follows, [agreed before the run](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6#issuecomment-8029785345):

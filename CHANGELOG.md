@@ -15,6 +15,10 @@ Also fixes to CNN training
 [#142](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/142)). Nothing
 was retrained, and no published bundle, hash or result changed.
 
+Also a data exploration of the dataset
+([#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6)). It is
+descriptive and changes no model, threshold or result.
+
 ### Changed behaviour
 
 - `train-cnn` refuses, before training: an output folder that holds files, is a mount
@@ -75,6 +79,11 @@ was retrained, and no published bundle, hash or result changed.
 
 ### Added
 
+- `voice-detector explore-data`: clip measurements, a class comparison and a
+  shortcut-only baseline on train and development, with its settings in
+  `configs/data_exploration.yaml`. The results are in `reports/data_exploration.md` and
+  `reports/data_exclusions.md`: duration and edge silence alone reach an EER of 31.81%
+  on the `select` role, where chance is 50%.
 - `docs/multi-model-design.md`: design for a multi-model extension (reusable embedding
   layer, pluggable heads, calibrated fusion) with the scope decisions of 24 December 2026.
   Design record only; no code implements it.
