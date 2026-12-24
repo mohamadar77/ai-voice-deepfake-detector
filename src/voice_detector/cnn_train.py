@@ -12,7 +12,9 @@ from __future__ import annotations
 import gc
 import json
 import os
+import shutil
 import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +33,7 @@ from voice_detector.cnn_dataset import (
     compute_norm_stats,
 )
 from voice_detector.cnn_pilot import CompactMelCNN
+from voice_detector.hashing import hash_file, is_occupied, make_staging_dir
 from voice_detector.manifest import git_commit, package_version
 from voice_detector.metrics import (
     METRICS_VERSION,
@@ -38,6 +41,7 @@ from voice_detector.metrics import (
     threshold_at_target_fpr,
 )
 from voice_detector.reservation import (
+    DEVELOPMENT_SPLIT,
     ROLE_SELECT,
     ROLE_THRESHOLD,
     validate_frozen_record,
@@ -45,6 +49,61 @@ from voice_detector.reservation import (
 from voice_detector.scoring import SCORE_DIRECTION
 
 CNN_STUDY_VERSION = "cnn-study-v1"
+
+
+def _split_development_rows(
+    train_rows: Sequence[Mapping[str, Any]],
+    dev_rows: Sequence[Mapping[str, Any]],
+    assignment: Mapping[str, str],
+) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    """Split development rows into select and threshold by speaker, or raise.
+
+    Every development clip lands in exactly one role. A clip that fits neither is
+    refused rather than dropped, and so are repeated clips, rows from another
+    partition, and roles that disagree with the frozen record.
+    """
+
+    all_rows = [*train_rows, *dev_rows]
+    clip_counts = Counter(str(row["clip_id"]) for row in all_rows)
+    problems = (
+        (
+            sum(row["official_split"] != "train" for row in train_rows),
+            "training row(s) are not from the train partition",
+        ),
+        (
+            sum(row["official_split"] != DEVELOPMENT_SPLIT for row in dev_rows),
+            "development row(s) are not from the development partition",
+        ),
+        (
+            sum(n for n in clip_counts.values() if n > 1),
+            "row(s) share a clip_id with another row",
+        ),
+        (
+            sum(str(row.get("speaker_id")) not in assignment for row in dev_rows),
+            "development clip(s) belong to a speaker with no role in the frozen record",
+        ),
+        (
+            sum(
+                bool(row.get("development_role"))
+                and str(row.get("speaker_id")) in assignment
+                and row["development_role"] != assignment[str(row.get("speaker_id"))]
+                for row in dev_rows
+            )
+            + sum(bool(row.get("development_role")) for row in train_rows),
+            "row(s) carry a development_role that disagrees with the frozen record",
+        ),
+    )
+    found = [f"{n} {what}" for n, what in problems if n]
+    if found:
+        raise ValueError("refusing to train: " + "; ".join(found))
+
+    by_role: dict[str, list[Mapping[str, Any]]] = {ROLE_SELECT: [], ROLE_THRESHOLD: []}
+    for row in dev_rows:
+        by_role[assignment[str(row["speaker_id"])]].append(row)
+    empty = [role for role, rows in by_role.items() if not rows]
+    if empty:
+        raise ValueError(f"refusing to train: no development clips for role(s) {empty}")
+    return by_role[ROLE_SELECT], by_role[ROLE_THRESHOLD]
 
 
 def _class_weights(rows: Sequence[Mapping[str, Any]]) -> torch.Tensor:
@@ -130,6 +189,11 @@ def train_cnn(
     Returns (run_record, best_state_dict, (mean, std)).
     """
 
+    assignment = validate_frozen_record(frozen_record)
+    select_rows, threshold_rows = _split_development_rows(train_rows, dev_rows, assignment)
+    # Read now, not when the record is built: HEAD can move during hours of training.
+    commit = git_commit()
+
     torch.manual_seed(seed)
     np.random.seed(seed)
 
@@ -142,23 +206,6 @@ def train_cnn(
     weight_decay = float(training_cfg.get("weight_decay", 0.0001))
     num_workers = int(training_cfg.get("num_workers", 0))
     use_class_weight = str(training_cfg.get("class_weight", "balanced")) == "balanced"
-
-    assignment = validate_frozen_record(frozen_record)
-    select_speakers = {s for s, r in assignment.items() if r == ROLE_SELECT}
-    threshold_speakers = {s for s, r in assignment.items() if r == ROLE_THRESHOLD}
-
-    dev_speaker_map = {
-        str(row["clip_id"]): str(row["speaker_id"])
-        for row in dev_rows
-    }
-    select_rows = [
-        r for r in dev_rows
-        if dev_speaker_map.get(str(r["clip_id"]), "") in select_speakers
-    ]
-    threshold_rows = [
-        r for r in dev_rows
-        if dev_speaker_map.get(str(r["clip_id"]), "") in threshold_speakers
-    ]
 
     augment_fn = None
     if robustness_config is not None:
@@ -314,7 +361,7 @@ def train_cnn(
         "schema_version": CNN_STUDY_VERSION,
         "run_label": run_label,
         "created_utc": datetime.now(UTC).isoformat(timespec="seconds"),
-        "git_commit": git_commit(),
+        "git_commit": commit,
         "package_version": package_version(),
         "seed": seed,
         "mel_config": {
@@ -393,15 +440,29 @@ def train_and_save_cnn(
     seed: int,
     run_label: str = "clean",
     out_dir: Path | str,
+    manifest_hash: str,
+    reservation_record_sha256: str,
+    environment: Mapping[str, Any],
     robustness_config: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Path]]:
-    """Train, select, threshold, save — returns (run_record, output_paths)."""
+    """Train, select, threshold, save — returns (run_record, output_paths).
+
+    ``manifest_hash`` and ``reservation_record_sha256`` identify the dataset list
+    and the frozen record the caller checked it against. ``environment`` is what
+    the caller knows about the machine and code; the torch thread count is added.
+    """
 
     run_record, best_state, norm_stats = train_cnn(
         train_rows, dev_rows, frozen_record, study_config,
         seed=seed, run_label=run_label,
         robustness_config=robustness_config,
     )
+    run_record["manifest_hash"] = manifest_hash
+    run_record["reservation_record_sha256"] = reservation_record_sha256
+    run_record["environment"] = {
+        **environment,
+        "torch_threads": torch.get_num_threads(),
+    }
 
     mel_spec = MelSpec.from_mapping(study_config)
     model = CompactMelCNN(n_mels=mel_spec.n_mels, n_frames=mel_spec.n_frames)
@@ -417,26 +478,39 @@ def save_cnn_bundle(
     norm_stats: tuple[torch.Tensor, torch.Tensor],
     out_dir: Path | str,
 ) -> dict[str, Path]:
-    """Save the CNN checkpoint, run record, and normalization stats."""
+    """Publish the CNN checkpoint, normalization stats, and run record together.
+
+    The files are written to a temporary folder next to ``out_dir``, which is
+    then renamed into place, so ``out_dir`` never holds a mix of two runs. An
+    ``out_dir`` that is not missing or an empty folder is refused. The saved
+    record gains ``artifacts``: the SHA-256 of the other two files.
+    """
 
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir.resolve()
+    if is_occupied(target):
+        raise FileExistsError(f"refusing to overwrite {out_dir}: not an empty folder")
 
-    model_path = out_dir / "cnn_checkpoint.pt"
-    record_path = out_dir / "cnn_run_record.json"
-    norm_path = out_dir / "cnn_norm_stats.pt"
+    staging = make_staging_dir(target)
+    try:
+        torch.save(model.state_dict(), staging / "cnn_checkpoint.pt")
+        mean, std = norm_stats
+        torch.save({"mean": mean, "std": std}, staging / "cnn_norm_stats.pt")
+        record = dict(run_record)
+        record["artifacts"] = {
+            name: hash_file(staging / name)
+            for name in ("cnn_checkpoint.pt", "cnn_norm_stats.pt")
+        }
+        (staging / "cnn_run_record.json").write_text(
+            json.dumps(record, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        os.rename(staging, target)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
-    temp = model_path.with_name(f"{model_path.name}.tmp")
-    torch.save(model.state_dict(), temp)
-    os.replace(temp, model_path)
-
-    temp = record_path.with_name(f"{record_path.name}.tmp")
-    temp.write_text(json.dumps(dict(run_record), indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(temp, record_path)
-
-    mean, std = norm_stats
-    temp = norm_path.with_name(f"{norm_path.name}.tmp")
-    torch.save({"mean": mean, "std": std}, temp)
-    os.replace(temp, norm_path)
-
-    return {"model": model_path, "record": record_path, "norm": norm_path}
+    return {
+        "model": out_dir / "cnn_checkpoint.pt",
+        "record": out_dir / "cnn_run_record.json",
+        "norm": out_dir / "cnn_norm_stats.pt",
+    }

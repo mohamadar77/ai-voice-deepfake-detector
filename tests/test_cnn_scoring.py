@@ -6,6 +6,7 @@ no datasets and no trained checkpoints. Requires torch and torchaudio.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -149,8 +150,9 @@ def test_folded_tail_is_dropped_like_training(bundle):
     assert scorer.score_waveform(wave) == scorer.score_waveform(wave[:_WINDOW])
 
 
-def test_score_direction_is_spoof_minus_bonafide(bundle):
-    directory, model, (mean, std) = bundle
+def test_score_direction_is_spoof_minus_bonafide(bundle, tmp_path: Path):
+    _, model, (mean, std) = bundle
+    directory = tmp_path / "cnn_direction"  # a saved bundle cannot be overwritten
     with torch.no_grad():
         for p in model.classifier.parameters():
             p.zero_()
@@ -249,8 +251,18 @@ class _Payload:
     """Module-level so torch.save can pickle it; weights_only loads must reject it."""
 
 
+def _drop_artifacts(directory: Path) -> None:
+    """Make the bundle look like an older one, so a later check is the one that runs."""
+
+    path = directory / "cnn_run_record.json"
+    record = json.loads(path.read_text())
+    del record["artifacts"]
+    path.write_text(json.dumps(record))
+
+
 def test_pickled_objects_are_rejected(bundle):
     directory = bundle[0]
+    _drop_artifacts(directory)
 
     torch.save(_Payload(), directory / "cnn_checkpoint.pt")
     with pytest.raises(Exception, match="(?i)weights|unpickl|Payload"):
@@ -259,6 +271,7 @@ def test_pickled_objects_are_rejected(bundle):
 
 def test_norm_stats_must_match_run_record(bundle):
     directory = bundle[0]
+    _drop_artifacts(directory)
     mean, std = bundle[2]
     torch.save({"mean": mean + 1.0, "std": std}, directory / "cnn_norm_stats.pt")
     with pytest.raises(CnnBundleError, match="normalization"):
@@ -267,6 +280,7 @@ def test_norm_stats_must_match_run_record(bundle):
 
 def test_norm_stats_shape_is_checked(bundle):
     directory = bundle[0]
+    _drop_artifacts(directory)
     torch.save(
         {"mean": torch.zeros(3), "std": torch.ones(3)}, directory / "cnn_norm_stats.pt"
     )
@@ -276,11 +290,46 @@ def test_norm_stats_shape_is_checked(bundle):
 
 def test_strict_state_dict_mismatch_is_refused(bundle):
     directory = bundle[0]
+    _drop_artifacts(directory)
     state = torch.load(directory / "cnn_checkpoint.pt", weights_only=True)
     state.pop("classifier.bias")
     torch.save(state, directory / "cnn_checkpoint.pt")
     with pytest.raises(CnnBundleError, match="checkpoint"):
         load_cnn_scorer(directory)
+
+
+@pytest.mark.parametrize("name", ["cnn_checkpoint.pt", "cnn_norm_stats.pt"])
+def test_a_swapped_file_is_refused_before_deserializing(bundle, monkeypatch, name):
+    directory, _, (mean, std) = bundle
+    if name == "cnn_checkpoint.pt":
+        torch.save(_make_model(seed=1).state_dict(), directory / name)
+    else:
+        torch.save({"mean": mean + 1.0, "std": std}, directory / name)
+
+    def boom(*a, **k):
+        raise AssertionError("torch.load must not run")
+
+    monkeypatch.setattr(torch, "load", boom)
+    with pytest.raises(CnnBundleError, match=f"{name} does not match the checksum"):
+        load_cnn_scorer(directory)
+
+
+@pytest.mark.parametrize("artifacts", [None, {}, {"cnn_checkpoint.pt": "0" * 64}])
+def test_incomplete_artifacts_are_refused(bundle, artifacts):
+    path = bundle[0] / "cnn_run_record.json"
+    record = json.loads(path.read_text())
+    record["artifacts"] = artifacts
+    path.write_text(json.dumps(record))
+    with pytest.raises(CnnBundleError, match="artifacts"):
+        load_cnn_scorer(bundle[0])
+
+
+def test_a_bundle_without_artifacts_loads_and_scores_the_same(bundle):
+    directory = bundle[0]
+    wave = _wave(_WINDOW + 5000)
+    with_checksums = load_cnn_scorer(directory).score_waveform(wave)
+    _drop_artifacts(directory)
+    assert load_cnn_scorer(directory).score_waveform(wave) == with_checksums
 
 
 @pytest.mark.parametrize(
@@ -294,8 +343,6 @@ def test_strict_state_dict_mismatch_is_refused(bundle):
     ],
 )
 def test_inconsistent_run_record_is_refused(bundle, mutate):
-    import json
-
     directory = bundle[0]
     path = directory / "cnn_run_record.json"
     record = json.loads(path.read_text())

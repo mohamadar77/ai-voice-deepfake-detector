@@ -174,6 +174,12 @@ configs/robustness_spec.yaml` (used with `--augmented`), `--frozen-record
 reports/dev_reservation_frozen.json`. Each run is at most 20 epochs with early
 stopping on development clip EER.
 
+`train-cnn` refuses an output folder that already holds files, so retraining needs a
+new `--out-dir`; there is no `--force`. The folder may be missing or empty, but not a
+mount point. It also refuses a catalog that differs from the committed reservation
+record, so run section 3 after every manifest build. All refusals are listed in
+[`pipeline.md`](pipeline.md).
+
 Retraining produces new bundles. Bit-identical weights, and therefore the recorded
 bundle hashes (e.g. `999bd10a…` for `cnn_augmented_seed1`), are **not** claimed or
 verified; to reproduce the reported numbers exactly, use the archived bundles
@@ -335,8 +341,14 @@ tab scores again or its session is dropped. See [`pipeline.md`](pipeline.md),
 
 Training and evaluation steps write JSON run records. They do not all hold the same
 fields. The training records carry the configuration, seed, Git commit, preprocessing
-settings, timing and metrics, but no dependency versions or hardware, and the CNN
-records also lack the manifest hash ([#54](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/54)).
+settings, timing and metrics. CNN records written since
+[#141](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/141) also
+carry the manifest hash, the reservation record's hash, dependency versions, hardware
+and whether tracked files were clean, but not the ffmpeg version used for augmentation
+([#153](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/153)). The
+records of the four original CNN runs have none of these. The LR record holds the
+manifest hash but no dependency versions or hardware
+([#54](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/54)).
 The freeze record carries the lifecycle hashes. Records for the
 original runs are in the retained archive, not in Git, except the committed FROZEN
 freeze record and the development-reservation record.
