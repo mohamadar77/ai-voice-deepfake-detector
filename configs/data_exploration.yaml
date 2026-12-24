@@ -1,0 +1,60 @@
+# Data exploration for issue #6, run after the v0.1.0 release.
+#
+# Declared before any measurement or baseline score existed. Descriptive only:
+# nothing found here may change a model, a threshold or the locked evaluation.
+# exploration.py refuses unknown or missing keys.
+version: data-exploration-v1
+declared_on: "2026-12-23"
+
+# Frozen records this run reads instead of repeating their values.
+sources:
+  # silence_trim.top_db and silence_trim.min_duration_seconds
+  robustness_spec: configs/robustness_spec.yaml
+  # duration_bins
+  evaluation_protocol: configs/evaluation_protocol.yaml
+  # development roles and the manifest hash they were frozen against
+  frozen_reservation: reports/dev_reservation_frozen.json
+
+measurement:
+  # A clip is near-silent when its peak is strictly below this level. Same value
+  # and comparison as the serving limit limits.silence_peak_dbfs. Needed because
+  # the trim rule is relative to the loudest frame, so it finds no silence in an
+  # all-zero clip.
+  near_silence_peak_dbfs: -60.0
+  # A clip is clipped when at least this many consecutive samples of one sign
+  # sit at 16-bit full scale (>= 32767/32768 or <= -1.0 after decoding).
+  clipping_min_run_samples: 3
+  # An exact-zero run at a clip's edge counts as padding from this length. Single
+  # zero samples are common in 16-bit audio and mean nothing.
+  padding_min_seconds: 0.01
+
+shortcut_baseline:
+  # The only model inputs. Speaker, source and attack IDs are never inputs.
+  features:
+    - duration_seconds
+    - leading_silence_seconds
+    - trailing_silence_seconds
+  # One fixed setting and no search, so the select role is used once.
+  C: 1.0
+  class_weight: balanced
+  seed: 20261223
+
+# Speaker-grouped percentile interval, as in the locked evaluation.
+bootstrap:
+  confidence_level: 0.95
+  n_resamples: 10000
+  seed: 20261015
+  resampling_unit: speaker_id
+  method: percentile
+
+# How the primary result (EER on the select role) will be read, declared before
+# the run. Three readings from the whole 95% interval, with this value as the
+# chance line (its mirror 1 - value bounds the reversed side; must be <= 0.5):
+#   - whole interval below this EER     -> "pooled linear shortcut found"
+#   - whole interval above 1 - this EER -> "pooled linear cue reversed" (a real
+#     but opposite-direction linear cue, not the absence of one)
+#   - interval spans the chance line    -> "no pooled linear cue found", which
+#     does not mean "no shortcut": attacks that differ from human speech in
+#     opposite directions cancel out in a pooled EER.
+reading_rule:
+  shortcut_if_ci_upper_below: 0.5

@@ -1572,6 +1572,57 @@ def _train_lr(
     return 0
 
 
+def _explore_data(
+    stage: str,
+    manifest_dir: Path | None,
+    config_path: Path,
+    spec_path: Path,
+    out_dir: Path | None,
+    report_dir: Path,
+    *,
+    workers: int,
+    rerun_reason: str | None,
+) -> int:
+    """Run one stage of the data exploration (#6); lazy imports, like the others."""
+
+    from voice_detector.exploration import (
+        ExplorationRefused,
+        load_exploration_spec,
+        run_measure_stage,
+        run_report_stage,
+    )
+
+    if stage == "measure" and (workers < 1 or workers > (os.cpu_count() or 1)):
+        return _refuse("invalid_workers", workers=workers, cpu_count=os.cpu_count())
+    config = load_config(config_path)
+    if manifest_dir is None:
+        manifest_dir = config.paths.artifacts_root / "manifest"
+    if out_dir is None:
+        out_dir = config.paths.artifacts_root / "data_exploration"
+    spec = load_exploration_spec(spec_path)
+    try:
+        if stage == "measure":
+            result = run_measure_stage(
+                spec=spec,
+                manifest_dir=manifest_dir,
+                out_dir=out_dir,
+                workers=workers,
+                progress=lambda message: print(message, file=sys.stderr),
+            )
+        else:
+            result = run_report_stage(
+                spec=spec,
+                manifest_dir=manifest_dir,
+                out_dir=out_dir,
+                report_dir=report_dir,
+                rerun_reason=rerun_reason,
+            )
+    except ExplorationRefused as refusal:
+        return _refuse(refusal.reason, **refusal.details)
+    print(json.dumps({"status": "ok", "stage": stage, **result}, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="voice-detector")
     parser.add_argument("--version", action="version", version=__version__)
@@ -2072,6 +2123,60 @@ def build_parser() -> argparse.ArgumentParser:
         help="the owner's explicit approval for analysing the evaluation partition "
         "after the report; recorded in the output",
     )
+    explore = subparsers.add_parser(
+        "explore-data",
+        help="data exploration and shortcut-only baseline on train and development (#6)",
+    )
+    explore.add_argument(
+        "--stage",
+        choices=("measure", "report"),
+        required=True,
+        help=(
+            "measure: decode train and development clips and write the per-clip table; "
+            "report: verify that table, score the baseline once and write the reports"
+        ),
+    )
+    explore.add_argument(
+        "--manifest-dir",
+        type=Path,
+        default=None,
+        help="directory holding manifest.sqlite (default: <artifacts_root>/manifest)",
+    )
+    explore.add_argument(
+        "--config",
+        type=Path,
+        default=Path("configs/default.yaml"),
+        help="project YAML, used to resolve the default directories",
+    )
+    explore.add_argument(
+        "--spec",
+        type=Path,
+        default=Path("configs/data_exploration.yaml"),
+        help="declared measurement and baseline settings",
+    )
+    explore.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="ignored per-clip outputs and figures (default: <artifacts_root>/data_exploration)",
+    )
+    explore.add_argument(
+        "--report-dir",
+        type=Path,
+        default=Path("reports"),
+        help="directory for the small reports that can be committed",
+    )
+    explore.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="worker processes for --stage measure; the result is identical for any value",
+    )
+    explore.add_argument(
+        "--rerun-reason",
+        default=None,
+        help="required to score the select role again when a report or scores file exists",
+    )
     serve = subparsers.add_parser(
         "serve",
         help="serve the deployed CNN scorer over HTTP (issue #9)",
@@ -2197,6 +2302,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             spec_path=args.spec,
             workers=args.workers,
             authorization=args.authorization,
+        )
+    if args.command == "explore-data":
+        return _explore_data(
+            args.stage,
+            args.manifest_dir,
+            args.config,
+            args.spec,
+            args.out_dir,
+            args.report_dir,
+            workers=args.workers,
+            rerun_reason=args.rerun_reason,
         )
     if args.command == "serve":
         from voice_detector.serving.cli import run_serve
