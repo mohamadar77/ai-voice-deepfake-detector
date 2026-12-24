@@ -86,6 +86,7 @@ are not.
 | Document | Authoritative for |
 | --- | --- |
 | [`research-backlog.md`](research-backlog.md) | Everything outside the committed Phase 1 scope, including the Phase 1 to Phase 2 pull gate |
+| [`multi-model-design.md`](multi-model-design.md) | Proposed multi-model extension (embedding layer, heads, fusion): design for future work, scope decided, nothing implemented |
 
 ## Repository governance and contributor workflow
 
