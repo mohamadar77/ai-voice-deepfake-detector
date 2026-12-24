@@ -10,7 +10,18 @@ Fixes from the serving code review
 ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)). The model,
 threshold, preprocessing and scores are unchanged.
 
+Also fixes to CNN training
+([#141](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/141),
+[#142](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/142)). Nothing
+was retrained, and no published bundle, hash or result changed.
+
 ### Changed behaviour
+
+- `train-cnn` refuses, before training: an output folder that holds files, is a mount
+  point or cannot be written beside (there is no `--force`), and a catalog that differs
+  from the frozen reservation record.
+- CNN run records now hold the manifest hash, the reservation record's hash, dependency
+  versions, CPU, thread count and whether tracked files were clean.
 
 - Uploads in no recognised audio format now get 415 `unsupported_format` instead of 400
   `undecodable_audio`, as AIFF, OGG and MP3 already did, and an empty upload gets 422
@@ -56,6 +67,11 @@ threshold, preprocessing and scores are unchanged.
   MP3, M4A, OGG and Opus files.
 - Documentation now says what the code does about temporary files and retained
   uploads.
+- A failed save could leave a CNN bundle with new weights beside the old threshold. The
+  bundle is now published in one step, and the loader checks the weights and
+  normalization file against checksums in the run record. Older bundles load as before.
+- `train-cnn` trained on a catalog with missing, extra or altered clips without a
+  complaint, and left a development clip from an unknown speaker out of both roles.
 
 ### Added
 
