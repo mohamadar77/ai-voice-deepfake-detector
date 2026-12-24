@@ -1,6 +1,6 @@
 # Project workflow and pipeline
 
-This document describes what is implemented. The offline experiment path and the serving path both exist: five candidate models (LR baseline and four CNN runs) were trained and evaluated under the locked protocol (REPORTED), and the deployed model (`cnn_augmented_seed1`) is served through FastAPI and Streamlit and packaged in Docker. The training-fitted PCA/K-means diagnostics and the shortcut-only baseline are **not implemented** (open in [`../TODO-Plan.md`](../TODO-Plan.md)). See the [reproduction guide](reproduction.md) for commands, the [model card](model-card.md) for measured results and the [architecture plan](architecture-and-delivery-plan.md) for design contracts.
+This document describes what is implemented. The offline experiment path and the serving path both exist: five candidate models (LR baseline and four CNN runs) were trained and evaluated under the locked protocol (REPORTED), and the deployed model (`cnn_augmented_seed1`) is served through FastAPI and Streamlit and packaged in Docker. The data exploration and its shortcut-only baseline were added after `v0.1.0` ([results](data.md#data-exploration-24-december-2026)). The training-fitted PCA/K-means diagnostics are **not implemented** (open in [`../TODO-Plan.md`](../TODO-Plan.md)). See the [reproduction guide](reproduction.md) for commands, the [model card](model-card.md) for measured results and the [architecture plan](architecture-and-delivery-plan.md) for design contracts.
 
 ## Offline experiment path
 
@@ -61,6 +61,7 @@ Entry point: `uv run voice-detector <command>` (`src/voice_detector/cli.py`). Ar
 | `protocol-audit` | Count labels, attacks and speakers in an official CM protocol | no | protocol file only |
 | `build-manifest` | Per-clip manifest (CSV and SQLite) with checksums | headers + hashing | yes |
 | `reserve-development` | Freeze the speaker-grouped `select` / `threshold` split | no | manifest |
+| `explore-data` | Clip measurements, class comparison and shortcut-only baseline, in two stages (`--stage measure`, then `--stage report`) | `measure` only: train and development | yes |
 | `extract-features` | Pooled MFCC feature cache for train and development | yes | yes |
 | `train-lr` | MFCC + Logistic Regression bundle and development report | no | feature cache |
 | `cnn-pilot` | Synthetic-data CPU timing pilot | no | no |
@@ -70,6 +71,22 @@ Entry point: `uv run voice-detector <command>` (`src/voice_detector/cli.py`). Ar
 | `eval-report` | Metrics, slices and bootstrap intervals from a scored store | no | store |
 | `eval-supplement` | Post-report supplementary analysis (outside Phase 1; needs explicit authorization on an evaluation store) | no | store |
 | `serve` | FastAPI scorer; `--check` verifies the pinned bundle and exits | uploads only | bundle |
+
+### What `explore-data` refuses
+
+These are the main refusals. Each prints a JSON `reason`, and all but the last exit before the `select` role is scored.
+
+| Reason | Cause |
+| --- | --- |
+| `invalid_workers` | `--workers` is below 1 or above the number of cores |
+| `la_root_not_set`, `catalog_not_found`, `manifest_not_verified` | The dataset path or the manifest is missing, or the manifest is not the frozen one |
+| `not_measured`, `measurements_are_stale` | The per-clip table is missing, or the commit, settings, manifest or files changed since it was written. Run `--stage measure` again |
+| `already_scored` | An earlier run scored, or started to score, the `select` role. Repeat it only with `--rerun-reason`; the next report lists every earlier run |
+| `unreadable_run_record` | The record of an unfinished run is damaged |
+| `private_content_in_rerun_reason` | The reason holds a path, the host name, or a clip or speaker ID |
+| `private_content_in_report` | The same check on the finished reports. The role has been scored, but no report is written |
+
+The committed `reports/data_exploration.json` counts as an earlier run.
 
 ### What `train-cnn` refuses
 

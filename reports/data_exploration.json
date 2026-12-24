@@ -1,0 +1,1580 @@
+{
+  "schema_version": "data-exploration-v1",
+  "descriptive_only": true,
+  "provenance": {
+    "run_id": "20261224T155952Z-0011aaa5",
+    "created_utc": "2026-12-24T15:59:52+00:00",
+    "measured_utc": "2026-12-24T15:59:14+00:00",
+    "git_commit": "0011aaa53f083942a88aaf42be0622eb85689e57",
+    "tracked_files_clean": true,
+    "package_version": "0.1.0",
+    "manifest_hash": "b932b8599f7202456b9e9a40b219870540e1bb1d9be5d0393011a764e1a133d1",
+    "source_sha256": {
+      "data_exploration": "63cef3109ec0414015b1573cf59999f62c26806bd3633b42ef6f57919f942fbb",
+      "robustness_spec": "e09287e17e8203b42310afa14cbbe88f10113cc2d09e7d9eba3dc19aab9ba557",
+      "evaluation_protocol": "0de0572e505f4d7f1a93408d3c0d273b08de58703c3abb0a7269fe3fb6f2874f",
+      "frozen_reservation": "4f518e87b8b6963311f34357f412313f718672d9097c1bb5c2c35d94a5025c1a"
+    },
+    "clip_table_sha256": "1a30acb2742bbf757acee20bfa252dbb0c85c3a6e310370bd5e81957d57669bb",
+    "flagged_clips_sha256": "dfa1446818ebdf538e505eb6dce656beeb561a3a50626d4efcc3ec7bd2d574d0",
+    "scores_sha256": "64c68c9eeb6326b0e38a4dfe29e18a21f95b0205a44f375a63ab21e774f9e621",
+    "seed": 20261223,
+    "dependency_versions": {
+      "numpy": "2.5.3",
+      "scipy": "1.18.1",
+      "soundfile": "0.14.0",
+      "librosa": "0.11.0",
+      "torch": "2.14.1+cpu",
+      "torchaudio": "2.11.0+cpu",
+      "scikit-learn": "1.9.1"
+    },
+    "python": "3.12.16",
+    "system": "Linux",
+    "architecture": "x86_64",
+    "cpu_count": 48,
+    "workers": 48,
+    "measure_seconds": 21.9,
+    "report_seconds": 38.6
+  },
+  "rerun_history": [],
+  "spec": {
+    "version": "data-exploration-v1",
+    "declared_on": "2026-12-23",
+    "sources": {
+      "robustness_spec": "configs/robustness_spec.yaml",
+      "evaluation_protocol": "configs/evaluation_protocol.yaml",
+      "frozen_reservation": "reports/dev_reservation_frozen.json"
+    },
+    "measurement": {
+      "near_silence_peak_dbfs": -60.0,
+      "clipping_min_run_samples": 3,
+      "padding_min_seconds": 0.01
+    },
+    "shortcut_baseline": {
+      "features": [
+        "duration_seconds",
+        "leading_silence_seconds",
+        "trailing_silence_seconds"
+      ],
+      "C": 1.0,
+      "class_weight": "balanced",
+      "seed": 20261223
+    },
+    "bootstrap": {
+      "confidence_level": 0.95,
+      "n_resamples": 10000,
+      "seed": 20261015,
+      "resampling_unit": "speaker_id",
+      "method": "percentile"
+    },
+    "reading_rule": {
+      "shortcut_if_ci_upper_below": 0.5
+    }
+  },
+  "trim": {
+    "top_db": 30.0,
+    "min_duration_seconds": 0.3
+  },
+  "duration_bins": [
+    {
+      "bin_id": "lt_1s",
+      "upper": 1.0,
+      "upper_inclusive": false
+    },
+    {
+      "bin_id": "1s_to_2s",
+      "upper": 2.0,
+      "upper_inclusive": false
+    },
+    {
+      "bin_id": "2s_to_4s",
+      "upper": 4.0,
+      "upper_inclusive": false
+    },
+    {
+      "bin_id": "4s_to_10s",
+      "upper": 10.0,
+      "upper_inclusive": true
+    },
+    {
+      "bin_id": "gt_10s",
+      "upper": null,
+      "upper_inclusive": false
+    }
+  ],
+  "catalog": {
+    "partition_counts": [
+      {
+        "official_split": "train",
+        "clips": 25380,
+        "speakers": 20,
+        "bonafide": 2580,
+        "spoof": 22800,
+        "spoof_per_bonafide": 8.837
+      },
+      {
+        "official_split": "development",
+        "clips": 24844,
+        "speakers": 20,
+        "bonafide": 2548,
+        "spoof": 22296,
+        "spoof_per_bonafide": 8.75
+      },
+      {
+        "official_split": "evaluation",
+        "clips": 71237,
+        "speakers": 67,
+        "bonafide": 7355,
+        "spoof": 63882,
+        "spoof_per_bonafide": 8.686
+      }
+    ],
+    "development_role_counts": [
+      {
+        "development_role": "select",
+        "clips": 19938,
+        "speakers": 15,
+        "speakers_with_spoof": 8,
+        "bonafide": 1974,
+        "spoof": 17964,
+        "spoof_per_bonafide": 9.1
+      },
+      {
+        "development_role": "threshold",
+        "clips": 4906,
+        "speakers": 5,
+        "speakers_with_spoof": 2,
+        "bonafide": 574,
+        "spoof": 4332,
+        "spoof_per_bonafide": 7.547
+      }
+    ],
+    "attack_counts": [
+      {
+        "official_split": "train",
+        "attack_id": "A01",
+        "clips": 3800
+      },
+      {
+        "official_split": "train",
+        "attack_id": "A02",
+        "clips": 3800
+      },
+      {
+        "official_split": "train",
+        "attack_id": "A03",
+        "clips": 3800
+      },
+      {
+        "official_split": "train",
+        "attack_id": "A04",
+        "clips": 3800
+      },
+      {
+        "official_split": "train",
+        "attack_id": "A05",
+        "clips": 3800
+      },
+      {
+        "official_split": "train",
+        "attack_id": "A06",
+        "clips": 3800
+      },
+      {
+        "official_split": "development",
+        "attack_id": "A01",
+        "clips": 3716
+      },
+      {
+        "official_split": "development",
+        "attack_id": "A02",
+        "clips": 3716
+      },
+      {
+        "official_split": "development",
+        "attack_id": "A03",
+        "clips": 3716
+      },
+      {
+        "official_split": "development",
+        "attack_id": "A04",
+        "clips": 3716
+      },
+      {
+        "official_split": "development",
+        "attack_id": "A05",
+        "clips": 3716
+      },
+      {
+        "official_split": "development",
+        "attack_id": "A06",
+        "clips": 3716
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A07",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A08",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A09",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A10",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A11",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A12",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A13",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A14",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A15",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A16",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A17",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A18",
+        "clips": 4914
+      },
+      {
+        "official_split": "evaluation",
+        "attack_id": "A19",
+        "clips": 4914
+      }
+    ],
+    "audio_format_counts": [
+      {
+        "official_split": "train",
+        "sample_rate_hz": 16000,
+        "channels": 1,
+        "clips": 25380
+      },
+      {
+        "official_split": "development",
+        "sample_rate_hz": 16000,
+        "channels": 1,
+        "clips": 24844
+      },
+      {
+        "official_split": "evaluation",
+        "sample_rate_hz": 16000,
+        "channels": 1,
+        "clips": 71237
+      }
+    ],
+    "repeated_checksums": [
+      {
+        "checksums": 0,
+        "clips": 0
+      }
+    ]
+  },
+  "durations": {
+    "train": {
+      "bonafide": {
+        "clips": 2580,
+        "bins": {
+          "lt_1s": 0,
+          "1s_to_2s": 109,
+          "2s_to_4s": 1865,
+          "4s_to_10s": 605,
+          "gt_10s": 1
+        },
+        "below_serving_minimum": 0,
+        "above_serving_maximum": 0
+      },
+      "spoof": {
+        "clips": 22800,
+        "bins": {
+          "lt_1s": 93,
+          "1s_to_2s": 3114,
+          "2s_to_4s": 13208,
+          "4s_to_10s": 6340,
+          "gt_10s": 45
+        },
+        "below_serving_minimum": 93,
+        "above_serving_maximum": 0
+      }
+    },
+    "development": {
+      "bonafide": {
+        "clips": 2548,
+        "bins": {
+          "lt_1s": 0,
+          "1s_to_2s": 127,
+          "2s_to_4s": 1653,
+          "4s_to_10s": 767,
+          "gt_10s": 1
+        },
+        "below_serving_minimum": 0,
+        "above_serving_maximum": 0
+      },
+      "spoof": {
+        "clips": 22296,
+        "bins": {
+          "lt_1s": 125,
+          "1s_to_2s": 3149,
+          "2s_to_4s": 12349,
+          "4s_to_10s": 6644,
+          "gt_10s": 29
+        },
+        "below_serving_minimum": 125,
+        "above_serving_maximum": 0
+      }
+    },
+    "evaluation": {
+      "all_clips": {
+        "clips": 71237,
+        "bins": {
+          "lt_1s": 1059,
+          "1s_to_2s": 15572,
+          "2s_to_4s": 38761,
+          "4s_to_10s": 15781,
+          "gt_10s": 64
+        },
+        "below_serving_minimum": 1059,
+        "above_serving_maximum": 0
+      }
+    }
+  },
+  "clips_measured": {
+    "development": 24844,
+    "train": 25380
+  },
+  "class_comparison": {
+    "train": {
+      "bonafide": {
+        "clips": 2580,
+        "speakers": 20,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.388754820736434,
+            "q25": 2.688296875,
+            "median": 3.24003125,
+            "q75": 3.9221093750000002,
+            "max": 11.129375
+          },
+          "leading_silence_seconds": {
+            "mean": 1.003572093023256,
+            "q25": 0.768,
+            "median": 0.928,
+            "q75": 1.184,
+            "max": 2.816
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.3968404554263566,
+            "q25": 0.14590625,
+            "median": 0.2836875,
+            "q75": 0.48809375,
+            "max": 8.185375
+          },
+          "edge_silence_ratio": {
+            "mean": 0.41549488518119354,
+            "q25": 0.32885589372184976,
+            "median": 0.41320678689838386,
+            "q75": 0.49873018566727634,
+            "max": 0.798730836188016
+          },
+          "leading_zero_seconds": {
+            "mean": 5.329457364341085e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.000125
+          },
+          "trailing_zero_seconds": {
+            "mean": 8.478682170542637e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.0001875
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        }
+      },
+      "spoof": {
+        "clips": 22800,
+        "speakers": 20,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.430018851425438,
+            "q25": 2.390625,
+            "median": 3.1970625000000004,
+            "q75": 4.139421875,
+            "max": 13.1879375
+          },
+          "leading_silence_seconds": {
+            "mean": 0.6304392982456141,
+            "q25": 0.128,
+            "median": 0.416,
+            "q75": 1.056,
+            "max": 3.456
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.36343478618421055,
+            "q25": 0.1758125,
+            "median": 0.312625,
+            "q75": 0.43025,
+            "max": 8.8973125
+          },
+          "edge_silence_ratio": {
+            "mean": 0.2911881628589457,
+            "q25": 0.1400446733462014,
+            "median": 0.27166144486442545,
+            "q75": 0.4363000428526784,
+            "max": 0.8623754066255973
+          },
+          "leading_zero_seconds": {
+            "mean": 0.00011882401315789472,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.0078125
+          },
+          "trailing_zero_seconds": {
+            "mean": 0.0004510334429824561,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.1655
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 15,
+          "padded_start": 0,
+          "padded_end": 147,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.4788049265605875,
+          "leading_silence_seconds": 0.3021267169862641,
+          "trailing_silence_seconds": 0.5025591935264517,
+          "edge_silence_ratio": 0.2894706497348021,
+          "leading_zero_seconds": 0.531530268257854,
+          "trailing_zero_seconds": 0.529907537739698
+        }
+      },
+      "A01": {
+        "clips": 3800,
+        "speakers": 20,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 2.7576886513157897,
+            "q25": 1.7520625,
+            "median": 2.3786875,
+            "q75": 3.38390625,
+            "max": 10.6950625
+          },
+          "leading_silence_seconds": {
+            "mean": 0.11329684210526317,
+            "q25": 0.032,
+            "median": 0.096,
+            "q75": 0.192,
+            "max": 0.256
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.052417434210526324,
+            "q25": 0.0,
+            "median": 0.027125,
+            "q75": 0.08896875,
+            "max": 0.2654375
+          },
+          "edge_silence_ratio": {
+            "mean": 0.07456823712072468,
+            "q25": 0.030863196052456278,
+            "median": 0.06184710797239484,
+            "q75": 0.1028986213305938,
+            "max": 0.3555965766068132
+          },
+          "leading_zero_seconds": {
+            "mean": 3.453947368421053e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.000125
+          },
+          "trailing_zero_seconds": {
+            "mean": 1.8092105263157893e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 6.25e-05
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.2990111179110567,
+          "leading_silence_seconds": 0.004649428804569568,
+          "trailing_silence_seconds": 0.1074091187270502,
+          "edge_silence_ratio": 0.00522281721746226,
+          "leading_zero_seconds": 0.49856186250510004,
+          "trailing_zero_seconds": 0.4956311709506324
+        }
+      },
+      "A02": {
+        "clips": 3800,
+        "speakers": 20,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 4.154193470394737,
+            "q25": 3.1927031250000004,
+            "median": 3.82178125,
+            "q75": 4.7509531250000006,
+            "max": 11.9343125
+          },
+          "leading_silence_seconds": {
+            "mean": 1.089423157894737,
+            "q25": 1.024,
+            "median": 1.088,
+            "q75": 1.152,
+            "max": 1.504
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.4437526480263158,
+            "q25": 0.30175,
+            "median": 0.42653125000000003,
+            "q75": 0.551515625,
+            "max": 2.5561875
+          },
+          "edge_silence_ratio": {
+            "mean": 0.40540341659142015,
+            "q25": 0.31336264979236716,
+            "median": 0.41177501345376194,
+            "q75": 0.4965780114846083,
+            "max": 0.7711220384443451
+          },
+          "leading_zero_seconds": {
+            "mean": 3.963815789473684e-06,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.001
+          },
+          "trailing_zero_seconds": {
+            "mean": 2.5164473684210525e-06,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.000625
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.6693986638106895,
+          "leading_silence_seconds": 0.6622434720522236,
+          "trailing_silence_seconds": 0.6575982252141983,
+          "edge_silence_ratio": 0.4816066911464708,
+          "leading_zero_seconds": 0.5084584863321093,
+          "trailing_zero_seconds": 0.5074961240310077
+        }
+      },
+      "A03": {
+        "clips": 3800,
+        "speakers": 20,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.3049074506578946,
+            "q25": 2.253046875,
+            "median": 2.9066875000000003,
+            "q75": 3.850953125,
+            "max": 13.1879375
+          },
+          "leading_silence_seconds": {
+            "mean": 0.35505684210526317,
+            "q25": 0.32,
+            "median": 0.352,
+            "q75": 0.384,
+            "max": 0.512
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.2732779769736842,
+            "q25": 0.2346875,
+            "median": 0.2631875,
+            "q75": 0.30115625,
+            "max": 0.5803125
+          },
+          "edge_silence_ratio": {
+            "mean": 0.2231021708781393,
+            "q25": 0.16241134299672208,
+            "median": 0.21448948445470195,
+            "q75": 0.2762381305083248,
+            "max": 0.6009353078721746
+          },
+          "leading_zero_seconds": {
+            "mean": 0.0006734868421052631,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0005625,
+            "max": 0.0078125
+          },
+          "trailing_zero_seconds": {
+            "mean": 0.00015863486842105265,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.0074375
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.4161924724602203,
+          "leading_silence_seconds": 0.010603988168094644,
+          "trailing_silence_seconds": 0.4785215218278253,
+          "edge_silence_ratio": 0.09259710322317422,
+          "leading_zero_seconds": 0.6556139330885352,
+          "trailing_zero_seconds": 0.5976416258669931
+        }
+      },
+      "A04": {
+        "clips": 3800,
+        "speakers": 20,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.1509569407894737,
+            "q25": 2.033296875,
+            "median": 2.72009375,
+            "q75": 3.78215625,
+            "max": 12.7785
+          },
+          "leading_silence_seconds": {
+            "mean": 0.04988631578947369,
+            "q25": 0.0,
+            "median": 0.032,
+            "q75": 0.064,
+            "max": 1.056
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.3788149835526316,
+            "q25": 0.348734375,
+            "median": 0.36846875,
+            "q75": 0.39770312500000005,
+            "max": 0.652875
+          },
+          "edge_silence_ratio": {
+            "mean": 0.16599380783020468,
+            "q25": 0.10894377350492233,
+            "median": 0.154620611617941,
+            "q75": 0.21013169216518932,
+            "max": 0.600478593351714
+          },
+          "leading_zero_seconds": {
+            "mean": 4.111842105263158e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 6.25e-05
+          },
+          "trailing_zero_seconds": {
+            "mean": 0.0025410855263157893,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.1655
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 147,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.38074184006527945,
+          "leading_silence_seconds": 0.003739545083639333,
+          "trailing_silence_seconds": 0.6300393716850266,
+          "edge_silence_ratio": 0.038696909424724604,
+          "leading_zero_seconds": 0.49921843125255,
+          "trailing_zero_seconds": 0.5719922480620155
+        }
+      },
+      "A05": {
+        "clips": 3800,
+        "speakers": 20,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.6099568750000004,
+            "q25": 2.80903125,
+            "median": 3.49465625,
+            "q75": 4.226890625,
+            "max": 11.3933125
+          },
+          "leading_silence_seconds": {
+            "mean": 1.1063494736842108,
+            "q25": 0.864,
+            "median": 1.024,
+            "q75": 1.344,
+            "max": 3.456
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.5404353125000001,
+            "q25": 0.191296875,
+            "median": 0.37290625,
+            "q75": 0.685875,
+            "max": 8.8973125
+          },
+          "edge_silence_ratio": {
+            "mean": 0.4505905780865301,
+            "q25": 0.36145284813211526,
+            "median": 0.4567228091681047,
+            "q75": 0.5367813361925478,
+            "max": 0.8623754066255973
+          },
+          "leading_zero_seconds": {
+            "mean": 3.4523026315789474e-05,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.00225
+          },
+          "trailing_zero_seconds": {
+            "mean": 3.4703947368421056e-06,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.0015625
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.5571274989800081,
+          "leading_silence_seconds": 0.5808489902080782,
+          "trailing_silence_seconds": 0.5887994696042431,
+          "edge_silence_ratio": 0.5867677988576091,
+          "leading_zero_seconds": 0.5296888004895961,
+          "trailing_zero_seconds": 0.5100018869849042
+        }
+      },
+      "A06": {
+        "clips": 3800,
+        "speakers": 20,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.602409720394737,
+            "q25": 2.7994375000000002,
+            "median": 3.489875,
+            "q75": 4.216203125,
+            "max": 11.382625
+          },
+          "leading_silence_seconds": {
+            "mean": 1.068623157894737,
+            "q25": 0.8,
+            "median": 0.992,
+            "q75": 1.312,
+            "max": 3.424
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.49191036184210524,
+            "q25": 0.161859375,
+            "median": 0.33815625000000005,
+            "q75": 0.63903125,
+            "max": 5.5325
+          },
+          "edge_silence_ratio": {
+            "mean": 0.42747076664665545,
+            "q25": 0.3358894122594439,
+            "median": 0.43157279713679453,
+            "q75": 0.514324401142697,
+            "max": 0.7972687217246986
+          },
+          "leading_zero_seconds": {
+            "mean": 2.1381578947368424e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 6.25e-05
+          },
+          "trailing_zero_seconds": {
+            "mean": 3.1249999999999997e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 6.25e-05
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 15,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.5503579661362709,
+          "leading_silence_seconds": 0.5506748776009792,
+          "trailing_silence_seconds": 0.5529874541003672,
+          "edge_silence_ratio": 0.5319325785393716,
+          "leading_zero_seconds": 0.497640095879233,
+          "trailing_zero_seconds": 0.4966821705426356
+        }
+      }
+    },
+    "development": {
+      "bonafide": {
+        "clips": 2548,
+        "speakers": 20,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.508357339089482,
+            "q25": 2.7268906250000002,
+            "median": 3.3870625,
+            "q75": 4.1369375,
+            "max": 11.3886875
+          },
+          "leading_silence_seconds": {
+            "mean": 1.1215824175824178,
+            "q25": 0.864,
+            "median": 1.024,
+            "q75": 1.28,
+            "max": 5.12
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.4466719976452119,
+            "q25": 0.166296875,
+            "median": 0.31503125,
+            "q75": 0.563375,
+            "max": 8.7966875
+          },
+          "edge_silence_ratio": {
+            "mean": 0.44806323230479544,
+            "q25": 0.36064445611187884,
+            "median": 0.4460536800942744,
+            "q75": 0.5292147289955896,
+            "max": 0.8538900992761458
+          },
+          "leading_zero_seconds": {
+            "mean": 3.6793563579277863e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 6.25e-05
+          },
+          "trailing_zero_seconds": {
+            "mean": 4.415227629513344e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.000125
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        }
+      },
+      "spoof": {
+        "clips": 22296,
+        "speakers": 10,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.4746571834634015,
+            "q25": 2.4055468749999998,
+            "median": 3.2655000000000003,
+            "q75": 4.24740625,
+            "max": 11.59425
+          },
+          "leading_silence_seconds": {
+            "mean": 0.6315880875493363,
+            "q25": 0.128,
+            "median": 0.416,
+            "q75": 1.088,
+            "max": 3.424
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.3748674986544672,
+            "q25": 0.182234375,
+            "median": 0.3239375,
+            "q75": 0.434453125,
+            "max": 8.9006875
+          },
+          "edge_silence_ratio": {
+            "mean": 0.291497484234056,
+            "q25": 0.13847223794159258,
+            "median": 0.27226756524712137,
+            "q75": 0.43526677697749444,
+            "max": 0.8624161625911038
+          },
+          "leading_zero_seconds": {
+            "mean": 8.784367151058486e-05,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.007875
+          },
+          "trailing_zero_seconds": {
+            "mean": 0.00032344927341227124,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.1633125
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 6,
+          "padded_start": 0,
+          "padded_end": 109,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.4673594048449884,
+          "leading_silence_seconds": 0.25914061958724033,
+          "trailing_silence_seconds": 0.4683756922699526,
+          "edge_silence_ratio": 0.2457854669358014,
+          "leading_zero_seconds": 0.5285394660058277,
+          "trailing_zero_seconds": 0.5309306911884569
+        }
+      },
+      "A01": {
+        "clips": 3716,
+        "speakers": 10,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 2.8163934674381053,
+            "q25": 1.728515625,
+            "median": 2.44259375,
+            "q75": 3.5185,
+            "max": 10.1024375
+          },
+          "leading_silence_seconds": {
+            "mean": 0.11357588805166846,
+            "q25": 0.032,
+            "median": 0.096,
+            "q75": 0.192,
+            "max": 0.256
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.05132491254036598,
+            "q25": 0.0,
+            "median": 0.02646875,
+            "q75": 0.0839375,
+            "max": 0.260125
+          },
+          "edge_silence_ratio": {
+            "mean": 0.07397254898845035,
+            "q25": 0.030537864663567203,
+            "median": 0.059048324982570885,
+            "q75": 0.10264978663696014,
+            "max": 0.38965876918492026
+          },
+          "leading_zero_seconds": {
+            "mean": 2.691065662002153e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 6.25e-05
+          },
+          "trailing_zero_seconds": {
+            "mean": 1.6819160387513455e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.000125
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.30663964476243427,
+          "leading_silence_seconds": 0.0027305127979816504,
+          "trailing_silence_seconds": 0.08266751989360785,
+          "edge_silence_ratio": 0.0026744313275529398,
+          "leading_zero_seconds": 0.4992093674432595,
+          "trailing_zero_seconds": 0.4978754522426674
+        }
+      },
+      "A02": {
+        "clips": 3716,
+        "speakers": 10,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 4.2098144342034445,
+            "q25": 3.151109375,
+            "median": 3.88765625,
+            "q75": 4.8764375,
+            "max": 11.4035625
+          },
+          "leading_silence_seconds": {
+            "mean": 1.0883013993541444,
+            "q25": 1.024,
+            "median": 1.088,
+            "q75": 1.152,
+            "max": 1.536
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.4404051567545748,
+            "q25": 0.29581250000000003,
+            "median": 0.4224375,
+            "q75": 0.551015625,
+            "max": 1.508375
+          },
+          "edge_silence_ratio": {
+            "mean": 0.40220700754925853,
+            "q25": 0.30324857132440075,
+            "median": 0.402621513743822,
+            "q75": 0.4981707183612299,
+            "max": 0.7667226699319418
+          },
+          "leading_zero_seconds": {
+            "mean": 3.868406889128095e-06,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.00075
+          },
+          "trailing_zero_seconds": {
+            "mean": 2.28740581270183e-06,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.0005625
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.6378746580192067,
+          "leading_silence_seconds": 0.5568753242375033,
+          "trailing_silence_seconds": 0.6054947378471137,
+          "edge_silence_ratio": 0.39919704219354385,
+          "leading_zero_seconds": 0.5101359072651169,
+          "trailing_zero_seconds": 0.5095988030883464
+        }
+      },
+      "A03": {
+        "clips": 3716,
+        "speakers": 10,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.3035665029601717,
+            "q25": 2.2018125,
+            "median": 2.9027812500000003,
+            "q75": 3.9165,
+            "max": 10.7579375
+          },
+          "leading_silence_seconds": {
+            "mean": 0.35084607104413346,
+            "q25": 0.32,
+            "median": 0.352,
+            "q75": 0.384,
+            "max": 0.448
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.2783867397739505,
+            "q25": 0.239609375,
+            "median": 0.26446875000000003,
+            "q75": 0.3025,
+            "max": 0.575
+          },
+          "edge_silence_ratio": {
+            "mean": 0.22585537651641677,
+            "q25": 0.15857818686394945,
+            "median": 0.21262560031077465,
+            "q75": 0.2820686227648229,
+            "max": 0.548919595659835
+          },
+          "leading_zero_seconds": {
+            "mean": 0.0004924986544671691,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.000125,
+            "max": 0.007875
+          },
+          "trailing_zero_seconds": {
+            "mean": 0.0001760461517761033,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.0073125
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.40370341541435656,
+          "leading_silence_seconds": 0.006281388725068577,
+          "trailing_silence_seconds": 0.44077485159005225,
+          "edge_silence_ratio": 0.06914348914195138,
+          "leading_zero_seconds": 0.6291322327142334,
+          "trailing_zero_seconds": 0.602659085493931
+        }
+      },
+      "A04": {
+        "clips": 3716,
+        "speakers": 10,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.1537716967169005,
+            "q25": 1.9501875,
+            "median": 2.738625,
+            "q75": 3.90178125,
+            "max": 11.59425
+          },
+          "leading_silence_seconds": {
+            "mean": 0.03843272335844995,
+            "q25": 0.0,
+            "median": 0.032,
+            "q75": 0.064,
+            "max": 0.32
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.38006958086652315,
+            "q25": 0.35275,
+            "median": 0.369875,
+            "q75": 0.39675,
+            "max": 0.706
+          },
+          "edge_silence_ratio": {
+            "mean": 0.16525815954907114,
+            "q25": 0.10627232068582344,
+            "median": 0.15097528481291744,
+            "q75": 0.21172970995575896,
+            "max": 0.5033947623666344
+          },
+          "leading_zero_seconds": {
+            "mean": 5.213939720129172e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.000125
+          },
+          "trailing_zero_seconds": {
+            "mean": 0.0017578713670613562,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.1633125
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 109,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.3717178609872367,
+          "leading_silence_seconds": 0.001389415789500356,
+          "trailing_silence_seconds": 0.5758974513876098,
+          "edge_silence_ratio": 0.023736984029349074,
+          "leading_zero_seconds": 0.5010939055178253,
+          "trailing_zero_seconds": 0.5611019766025149
+        }
+      },
+      "A05": {
+        "clips": 3716,
+        "speakers": 10,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.6859283840150696,
+            "q25": 2.857171875,
+            "median": 3.5417187500000002,
+            "q75": 4.389,
+            "max": 11.3966875
+          },
+          "leading_silence_seconds": {
+            "mean": 1.1296878363832077,
+            "q25": 0.864,
+            "median": 1.056,
+            "q75": 1.376,
+            "max": 3.424
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.5837326594456405,
+            "q25": 0.20721875,
+            "median": 0.4125625,
+            "q75": 0.7537812500000001,
+            "max": 8.9006875
+          },
+          "edge_silence_ratio": {
+            "mean": 0.45807365600982597,
+            "q25": 0.3657983343165371,
+            "median": 0.4620503321902405,
+            "q75": 0.5517673482286525,
+            "max": 0.8624161625911038
+          },
+          "leading_zero_seconds": {
+            "mean": 2.9568083961248655e-05,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.0015625
+          },
+          "trailing_zero_seconds": {
+            "mean": 4.019779332615716e-06,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.001
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 0,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.5453335780780806,
+          "leading_silence_seconds": 0.5155490893467597,
+          "trailing_silence_seconds": 0.5754850255080918,
+          "edge_silence_ratio": 0.529610857964118,
+          "leading_zero_seconds": 0.5320515636908071,
+          "trailing_zero_seconds": 0.5153973736551009
+        }
+      },
+      "A06": {
+        "clips": 3716,
+        "speakers": 10,
+        "measurements": {
+          "duration_seconds": {
+            "mean": 3.678468615446717,
+            "q25": 2.851921875,
+            "median": 3.53525,
+            "q75": 4.377921875,
+            "max": 11.387875
+          },
+          "leading_silence_seconds": {
+            "mean": 1.0686846071044134,
+            "q25": 0.8,
+            "median": 0.992,
+            "q75": 1.344,
+            "max": 3.424
+          },
+          "trailing_silence_seconds": {
+            "mean": 0.5152859425457481,
+            "q25": 0.1656875,
+            "median": 0.36190625,
+            "q75": 0.70696875,
+            "max": 5.50575
+          },
+          "edge_silence_ratio": {
+            "mean": 0.42361815679131337,
+            "q25": 0.3278810154893906,
+            "median": 0.4268272414039276,
+            "q75": 0.5168621573534399,
+            "max": 0.7885634823648392
+          },
+          "leading_zero_seconds": {
+            "mean": 3.363832077502691e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.000125
+          },
+          "trailing_zero_seconds": {
+            "mean": 3.027448869752422e-07,
+            "q25": 0.0,
+            "median": 0.0,
+            "q75": 0.0,
+            "max": 0.000125
+          }
+        },
+        "flags": {
+          "near_silent": 0,
+          "clipped": 6,
+          "padded_start": 0,
+          "padded_end": 0,
+          "trim_kept_original": 0,
+          "shorter_than_trim_minimum": 0
+        },
+        "auc_vs_bonafide": {
+          "duration_seconds": 0.5388872718086157,
+          "leading_silence_seconds": 0.4720179866266288,
+          "trailing_silence_seconds": 0.5299345673932403,
+          "edge_silence_ratio": 0.45034999695829314,
+          "leading_zero_seconds": 0.49961381940372407,
+          "trailing_zero_seconds": 0.49895145604818064
+        }
+      }
+    }
+  },
+  "shortcut_baseline": {
+    "features": [
+      "duration_seconds",
+      "leading_silence_seconds",
+      "trailing_silence_seconds"
+    ],
+    "train_clips": 25380,
+    "select": {
+      "eer": 0.3181357649442756,
+      "eer_interval": {
+        "ci_lower": 0.2691272297575696,
+        "ci_upper": 0.3505220027727155,
+        "confidence_level": 0.95,
+        "n_resamples": 10000,
+        "n_valid_resamples": 10000
+      },
+      "roc_auc": 0.7791048437074531,
+      "bonafide": 1974,
+      "spoof": 17964,
+      "speakers": 15,
+      "speakers_with_spoof": 8
+    },
+    "select_per_attack": {
+      "A01": {
+        "eer": 0.02077001013171226,
+        "eer_interval": {
+          "ci_lower": 0.015527950310559006,
+          "ci_upper": 0.027112079766552687,
+          "confidence_level": 0.95,
+          "n_resamples": 10000,
+          "n_valid_resamples": 10000
+        },
+        "roc_auc": 0.9939466910856499,
+        "bonafide": 1974,
+        "spoof": 2994,
+        "speakers": 15,
+        "speakers_with_spoof": 8
+      },
+      "A02": {
+        "eer": 0.45997973657548125,
+        "eer_interval": {
+          "ci_lower": 0.36934425280145167,
+          "ci_upper": 0.5397058225321257,
+          "confidence_level": 0.95,
+          "n_resamples": 10000,
+          "n_valid_resamples": 10000
+        },
+        "roc_auc": 0.6100121553475069,
+        "bonafide": 1974,
+        "spoof": 2994,
+        "speakers": 15,
+        "speakers_with_spoof": 8
+      },
+      "A03": {
+        "eer": 0.05116514690982776,
+        "eer_interval": {
+          "ci_lower": 0.0328879753340185,
+          "ci_upper": 0.07118319562666932,
+          "confidence_level": 0.95,
+          "n_resamples": 10000,
+          "n_valid_resamples": 10000
+        },
+        "roc_auc": 0.9849653714724282,
+        "bonafide": 1974,
+        "spoof": 2994,
+        "speakers": 15,
+        "speakers_with_spoof": 8
+      },
+      "A04": {
+        "eer": 0.011144883485309016,
+        "eer_interval": {
+          "ci_lower": 0.00837257980115123,
+          "ci_upper": 0.014077176366968019,
+          "confidence_level": 0.95,
+          "n_resamples": 10000,
+          "n_valid_resamples": 10000
+        },
+        "roc_auc": 0.996820219297088,
+        "bonafide": 1974,
+        "spoof": 2994,
+        "speakers": 15,
+        "speakers_with_spoof": 8
+      },
+      "A05": {
+        "eer": 0.49298597194388777,
+        "eer_interval": {
+          "ci_lower": 0.41227582005146496,
+          "ci_upper": 0.5630835400453523,
+          "confidence_level": 0.95,
+          "n_resamples": 10000,
+          "n_valid_resamples": 10000
+        },
+        "roc_auc": 0.5161093040522111,
+        "bonafide": 1974,
+        "spoof": 2994,
+        "speakers": 15,
+        "speakers_with_spoof": 8
+      },
+      "A06": {
+        "eer": 0.46025384101536404,
+        "eer_interval": {
+          "ci_lower": 0.3876285491684521,
+          "ci_upper": 0.5275512212759119,
+          "confidence_level": 0.95,
+          "n_resamples": 10000,
+          "n_valid_resamples": 10000
+        },
+        "roc_auc": 0.5727753209898351,
+        "bonafide": 1974,
+        "spoof": 2994,
+        "speakers": 15,
+        "speakers_with_spoof": 8
+      }
+    },
+    "select_speakers_with_both_classes": {
+      "eer": 0.3092436974789916,
+      "eer_interval": {
+        "ci_lower": 0.25,
+        "ci_upper": 0.3516666666666667,
+        "confidence_level": 0.95,
+        "n_resamples": 10000,
+        "n_valid_resamples": 10000
+      },
+      "roc_auc": 0.7828370326086347,
+      "bonafide": 1190,
+      "spoof": 17964,
+      "speakers": 8,
+      "speakers_with_spoof": 8
+    },
+    "development_all": {
+      "eer": 0.3159340659340659,
+      "eer_interval": {
+        "ci_lower": 0.2789229548437579,
+        "ci_upper": 0.3449869414833751,
+        "confidence_level": 0.95,
+        "n_resamples": 10000,
+        "n_valid_resamples": 10000
+      },
+      "roc_auc": 0.7750160235287292,
+      "bonafide": 2548,
+      "spoof": 22296,
+      "speakers": 20,
+      "speakers_with_spoof": 10
+    },
+    "reading": "pooled_linear_shortcut_found",
+    "model": {
+      "scaler_mean": {
+        "duration_seconds": 3.425824162726535,
+        "leading_silence_seconds": 0.6683700551614881,
+        "trailing_silence_seconds": 0.36683063435776103
+      },
+      "scaler_scale": {
+        "duration_seconds": 1.4188470863452785,
+        "leading_silence_seconds": 0.5337602232312834,
+        "trailing_silence_seconds": 0.3771990093415024
+      },
+      "coefficients": {
+        "duration_seconds": 0.5934429878878538,
+        "leading_silence_seconds": -1.2408585764457611,
+        "trailing_silence_seconds": 0.007897492276733413
+      },
+      "intercept": 0.3801630191080534
+    },
+    "score_direction": "higher_more_spoof"
+  },
+  "dataset_files": {
+    "train": {
+      "protocol_clips": 25380,
+      "manifest_clips": 25380,
+      "protocol_clips_excluded": 0,
+      "files_outside_manifest": 0,
+      "of_which_asv_enrollment": 0
+    },
+    "development": {
+      "protocol_clips": 24844,
+      "manifest_clips": 24844,
+      "protocol_clips_excluded": 0,
+      "files_outside_manifest": 142,
+      "of_which_asv_enrollment": 142
+    },
+    "evaluation": {
+      "protocol_clips": 71237,
+      "manifest_clips": 71237,
+      "protocol_clips_excluded": 0,
+      "files_outside_manifest": 696,
+      "of_which_asv_enrollment": 696
+    }
+  }
+}

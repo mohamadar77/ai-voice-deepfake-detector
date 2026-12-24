@@ -1,11 +1,12 @@
 # Data contract and dataset provenance
 
-Status (27 October 2026): the ASVspoof 2019 LA benchmark was acquired and
+Status (24 December 2026): the ASVspoof 2019 LA benchmark was acquired and
 integrity-verified on the training host (11 October 2026) and the G0 environment and
 data gates passed. The manifest was built from it (121,461 clips, matching the
 published counts), and every later stage in [`pipeline.md`](pipeline.md) ran on it.
-Two items remain open: the exact download URL (below) and the EDA / exclusion
-report (#6).
+The data exploration and exclusion report (#6) was added after `v0.1.0`; see
+[Data exploration](#data-exploration-24-december-2026). One item remains open: the
+exact download URL (below).
 
 > The 6 October 2026 entries in this file recorded the G0 feasibility *attempt* on
 > the macOS planning machine, where the locked environment was not installable.
@@ -133,6 +134,49 @@ Contents: `ASVspoof2019_LA_train`, `ASVspoof2019_LA_dev`, `ASVspoof2019_LA_eval`
 - **No audio transformation at acquisition**: files are the original 16 kHz / 16-bit
   FLAC as distributed. Any windowing, augmentation, or feature extraction is applied
   downstream, after split assignment, and recorded per experiment.
+
+## Data exploration (24 December 2026)
+
+Added after `v0.1.0` for issue #6. Full results:
+[`data_exploration.md`](../reports/data_exploration.md),
+[`data_exploration.json`](../reports/data_exploration.json) and
+[`data_exclusions.md`](../reports/data_exclusions.md). The settings and the rule for
+reading the result were committed in `configs/data_exploration.yaml` before the one run
+on the real data. Only train and development audio was decoded. Evaluation gets counts
+only.
+
+**Length and edge silence alone separate the classes better than chance.** A Logistic
+Regression on three numbers (duration, leading silence, trailing silence), fitted on
+train, has an EER of 31.81% on the `select` role (95% interval 26.91% to 35.05%). Chance
+is 50%. The pooled number hides a split between attacks:
+
+| Attack | EER on `select` [95% interval] |
+| --- | --- |
+| A01 | 2.08% [1.55%, 2.71%] |
+| A03 | 5.12% [3.29%, 7.12%] |
+| A04 | 1.11% [0.84%, 1.41%] |
+| A02 | 46.00% [36.93%, 53.97%] |
+| A05 | 49.30% [41.23%, 56.31%] |
+| A06 | 46.03% [38.76%, 52.76%] |
+
+The main cue is leading silence. Its development median is 1.02 s for bona fide clips
+and 0.10 s, 0.35 s and 0.03 s for A01, A03 and A04.
+
+No clip was excluded because of these findings.
+
+What follows, [agreed before the run](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6#issuecomment-8029785345):
+training that cannot use silence comes before any new model. `v0.1.0`, its threshold and
+waiver W1 do not change.
+
+Limits:
+
+- It covers attacks A01 to A06 only. The evaluation attacks may differ.
+- It shows what the dataset allows, not how much the CNN relies on silence (#84).
+- 7 of the 15 `select` speakers have no spoof clips, so part of the difference can be
+  between speakers. On the 8 speakers with both classes the EER is 30.92%
+  (25.00% to 35.17%).
+
+The per-clip table, the scores and the figures stay local.
 
 ## Primary data contract
 

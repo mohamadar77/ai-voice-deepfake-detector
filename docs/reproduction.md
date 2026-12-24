@@ -117,6 +117,26 @@ The step changes the manifest hash by design (role-bearing hash `b932b859…`), 
 must run before feature extraction. Defaults: `--reservation-config
 configs/dev_reservation.yaml`, `--record-out reports/dev_reservation_frozen.json`.
 
+### Data exploration (optional, added after `v0.1.0`)
+
+No later step needs this. It decodes the train and development clips, then fits and
+scores the shortcut-only baseline. Results: [`data.md`](data.md#data-exploration-24-december-2026).
+
+```bash
+uv run voice-detector explore-data --stage measure --workers "$(nproc)"
+uv run voice-detector explore-data --stage report --rerun-reason "reproduction check"
+git diff --stat reports/    # the new run replaced the committed reports
+```
+
+The reason is required because the committed report counts as an earlier run. The new
+report lists it under "Earlier runs". Do not commit the replaced reports unless you mean
+to; `git restore reports/` brings the originals back.
+
+Run both stages on the same commit, or the second refuses with `measurements_are_stale`.
+The original run, on commit `0011aaa` with 48 workers, took 22 seconds to measure and 39
+seconds to report. Expect a `select` EER of about 31.81%. The per-clip table, the scores and
+the figures go to `artifacts/data_exploration/`.
+
 ## 4. MFCC features
 
 ```bash
