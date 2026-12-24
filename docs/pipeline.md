@@ -71,4 +71,18 @@ Entry point: `uv run voice-detector <command>` (`src/voice_detector/cli.py`). Ar
 | `eval-supplement` | Post-report supplementary analysis (outside Phase 1; needs explicit authorization on an evaluation store) | no | store |
 | `serve` | FastAPI scorer; `--check` verifies the pinned bundle and exits | uploads only | bundle |
 
+### What `train-cnn` refuses
+
+Each refusal prints a JSON `reason` and exits before any training.
+
+| Reason | Cause |
+| --- | --- |
+| `bundle_exists` | The output folder holds files, is not a folder, or is a mount point. There is no `--force` |
+| `empty_catalog` | The manifest catalog has no rows |
+| `unreadable_frozen_record` | The committed reservation record is missing, or fails its own checks |
+| `reservation_mismatch` | The catalog differs from that record: a clip missing or added, or a changed label, split, role or checksum |
+| `bundle_unwritable` | Nothing can be created beside the output folder |
+
+`train_cnn` also raises if a development clip does not fall in exactly one role. The bundle is written to a temporary folder beside the target and renamed into place. Its run record holds the SHA-256 of the weights and normalization file, which the loader checks before loading either; bundles saved without these checksums load as before. The record also holds the manifest hash, the reservation record's hash, Python and dependency versions, CPU model and count, torch thread count and whether tracked files were clean. It holds no hostname.
+
 Streamlit: `uv run streamlit run src/voice_detector/ui.py`, where `src/voice_detector/.streamlit/config.toml` applies (127.0.0.1, 20 MiB uploads). Helper scripts in `scripts/`: `docker_smoke.sh`, `latency_benchmark.py`, `container_parity.py`, `archive_artifacts.sh`, `preflight.sh`, `setup_linux-vm.sh`, and the presentation helpers `generate_demo_clips.py`, `demo_backup.py`, `demo_setup.sh`.
