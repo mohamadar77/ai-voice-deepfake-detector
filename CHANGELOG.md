@@ -57,6 +57,12 @@ threshold, preprocessing and scores are unchanged.
 - Documentation now says what the code does about temporary files and retained
   uploads.
 
+### Added
+
+- `docs/multi-model-design.md`: design for a multi-model extension (reusable embedding
+  layer, pluggable heads, calibrated fusion) with the scope decisions of 24 December 2026.
+  Design record only; no code implements it.
+
 ## 0.1.0 - 2026-12-16
 
 Phase 1, the graduation release:
