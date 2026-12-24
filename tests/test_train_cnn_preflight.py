@@ -1,0 +1,208 @@
+"""What ``train-cnn`` refuses before any training starts.
+
+No PyTorch here: every refusal happens before the training module is imported, so
+these tests replace that module with a stand-in. A synthetic catalog is frozen
+with the real reservation code and checked with the real verification.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+import types
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from voice_detector import reservation as r
+from voice_detector.cli import main
+from voice_detector.manifest import compute_manifest_hash, write_manifest_sqlite
+
+Rows = Callable[..., list[dict[str, Any]]]
+
+
+def _fake_training(monkeypatch: pytest.MonkeyPatch, train_and_save_cnn: Callable) -> None:
+    module = types.ModuleType("voice_detector.cnn_train")
+    module.train_and_save_cnn = train_and_save_cnn
+    monkeypatch.setitem(sys.modules, "voice_detector.cnn_train", module)
+
+
+@pytest.fixture
+def no_training(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the test if training is reached."""
+
+    def reached(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("training started")
+
+    _fake_training(monkeypatch, reached)
+
+
+@pytest.fixture
+def training_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Stand in for training and record what the command handed to it."""
+
+    calls: list[dict[str, Any]] = []
+
+    def fake(train_rows: Any, dev_rows: Any, frozen_record: Any, study: Any, **kwargs: Any):
+        calls.append({"train_rows": train_rows, "dev_rows": dev_rows, **kwargs})
+        metrics = dict.fromkeys(
+            (
+                "eer",
+                "roc_auc",
+                "macro_f1",
+                "balanced_accuracy",
+                "human_false_positive_rate",
+                "synthetic_detection_rate",
+            ),
+            0.0,
+        )
+        run_record = {
+            "best_epoch": 1,
+            "total_epochs": 1,
+            "threshold": {"value": 0.0},
+            "dev_full_metrics": metrics,
+            "total_seconds": 0.0,
+        }
+        return run_record, {}
+
+    _fake_training(monkeypatch, fake)
+    return calls
+
+
+@pytest.fixture
+def frozen(make_rows: Rows, reservation_spec: r.ReservationSpec, tmp_path: Path):
+    """A frozen reservation: the catalog rows carrying roles, and the record file."""
+
+    plan = r.plan_reservation(make_rows(), reservation_spec)
+    record = r.build_reservation_record(plan)
+    record_path = tmp_path / "dev_reservation_frozen.json"
+    record_path.write_text(json.dumps(record, indent=4) + "\n", encoding="utf-8")
+    return [dict(row) for row in plan.rows], record_path
+
+
+def _train(tmp_path: Path, rows: list[dict[str, Any]], record_path: Path) -> int:
+    write_manifest_sqlite(rows, tmp_path / "manifest" / "manifest.sqlite")
+    return main(
+        [
+            "train-cnn",
+            "--manifest-dir",
+            str(tmp_path / "manifest"),
+            "--frozen-record",
+            str(record_path),
+            "--out-dir",
+            str(tmp_path / "bundle"),
+        ]
+    )
+
+
+def _refusal(capsys: pytest.CaptureFixture[str]) -> str:
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "refused"
+    return payload["reason"]
+
+
+def _dev_row(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    return next(row for row in rows if row["official_split"] == "development")
+
+
+def test_a_matching_catalog_reaches_training_with_both_hashes(
+    tmp_path: Path, frozen: tuple, training_calls: list[dict[str, Any]]
+) -> None:
+    rows, record_path = frozen
+    assert _train(tmp_path, rows, record_path) == 0
+
+    (call,) = training_calls
+    assert call["manifest_hash"] == compute_manifest_hash(rows)
+    record_bytes = record_path.read_bytes()
+    assert call["reservation_record_sha256"] == hashlib.sha256(record_bytes).hexdigest()
+    assert {row["official_split"] for row in call["train_rows"]} == {"train"}
+    assert {row["official_split"] for row in call["dev_rows"]} == {"development"}
+    # An exact key set, so nothing such as a hostname can slip in unnoticed.
+    assert set(call["environment"]) == {
+        "python",
+        "dependency_versions",
+        "cpu_model",
+        "cpu_count",
+        "tracked_files_clean",
+    }
+    assert "torch" in call["environment"]["dependency_versions"]
+
+
+def _change_one_role(rows: list[dict[str, Any]]) -> None:
+    row = _dev_row(rows)
+    other = {r.ROLE_SELECT: r.ROLE_THRESHOLD, r.ROLE_THRESHOLD: r.ROLE_SELECT}
+    row["development_role"] = other[row["development_role"]]
+
+
+def _drop_one_clip(rows: list[dict[str, Any]]) -> None:
+    rows.remove(_dev_row(rows))
+
+
+def _add_one_clip(rows: list[dict[str, Any]]) -> None:
+    rows.append({**_dev_row(rows), "clip_id": "LA_D_extra"})
+
+
+def _change_one_checksum(rows: list[dict[str, Any]]) -> None:
+    _dev_row(rows)["checksum_sha256"] = "0" * 64
+
+
+@pytest.mark.parametrize(
+    "tamper", [_change_one_role, _drop_one_clip, _add_one_clip, _change_one_checksum]
+)
+def test_a_catalog_that_differs_from_the_record_is_refused(
+    tmp_path: Path,
+    frozen: tuple,
+    no_training: None,
+    capsys: pytest.CaptureFixture[str],
+    tamper: Callable[[list[dict[str, Any]]], None],
+) -> None:
+    rows, record_path = frozen
+    tamper(rows)
+    assert _train(tmp_path, rows, record_path) == 1
+    assert _refusal(capsys) == "reservation_mismatch"
+    assert not (tmp_path / "bundle").exists()
+
+
+def _move_a_speaker(record: dict[str, Any]) -> None:
+    record["speakers"]["threshold"].append(record["speakers"]["select"].pop())
+
+
+def _change_the_hash(record: dict[str, Any]) -> None:
+    record["manifest_hash_after"] = "0" * 64
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [(_move_a_speaker, "unreadable_frozen_record"), (_change_the_hash, "reservation_mismatch")],
+)
+def test_an_edited_reservation_file_is_refused(
+    tmp_path: Path,
+    frozen: tuple,
+    no_training: None,
+    capsys: pytest.CaptureFixture[str],
+    edit: Callable[[dict[str, Any]], None],
+    reason: str,
+) -> None:
+    rows, record_path = frozen
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    edit(record)
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    assert _train(tmp_path, rows, record_path) == 1
+    assert _refusal(capsys) == reason
+
+
+def test_refusing_does_not_import_the_training_module(
+    tmp_path: Path,
+    frozen: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A None entry makes any import of the module raise.
+    monkeypatch.setitem(sys.modules, "voice_detector.cnn_train", None)
+    rows, record_path = frozen
+    _drop_one_clip(rows)
+    assert _train(tmp_path, rows, record_path) == 1
+    assert _refusal(capsys) == "reservation_mismatch"

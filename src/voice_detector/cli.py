@@ -10,6 +10,7 @@ import importlib.metadata
 import json
 import os
 import platform
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -1374,6 +1375,46 @@ def _eval_supplement(
     return 0
 
 
+def _cpu_model() -> str:
+    """CPU model name; Linux hides it from ``platform.processor``."""
+
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition(":")
+            if key.strip() == "model name":
+                return value.strip()
+    except OSError:
+        pass
+    return platform.processor() or platform.machine()
+
+
+def _tracked_files_clean() -> bool | None:
+    """Whether tracked files match the commit; ``None`` when git cannot say."""
+
+    try:
+        result = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    return not result.stdout.strip() if result.returncode == 0 else None
+
+
+def _training_environment() -> dict[str, Any]:
+    """What a training run ran on. Deliberately never the hostname."""
+
+    return {
+        "python": platform.python_version(),
+        "dependency_versions": _dependency_versions(),
+        "cpu_model": _cpu_model(),
+        "cpu_count": os.cpu_count(),
+        "tracked_files_clean": _tracked_files_clean(),
+    }
+
+
 def _train_cnn(
     manifest_dir: Path | None,
     config_path: Path,
@@ -1390,8 +1431,6 @@ def _train_cnn(
     """
 
     import yaml
-
-    from voice_detector.cnn_train import train_and_save_cnn
 
     config = load_config(config_path)
     if manifest_dir is None:
@@ -1410,10 +1449,32 @@ def _train_cnn(
             hint="rebuild the manifest with build-manifest",
         )
 
+    try:
+        record_bytes = Path(frozen_record_path).read_bytes()
+        frozen_record, _ = parse_frozen_record(
+            record_bytes.decode("utf-8"), source=str(frozen_record_path)
+        )
+    except (OSError, ValueError) as error:
+        return _refuse(
+            "unreadable_frozen_record",
+            record=str(frozen_record_path),
+            error=str(error),
+        )
+    # All rows, before filtering: the recorded hash covers the whole catalog.
+    try:
+        verify_frozen_reservation(rows, frozen_record)
+    except ValueError as error:
+        return _refuse(
+            "reservation_mismatch",
+            catalog=str(catalog_path),
+            record=str(frozen_record_path),
+            error=str(error),
+        )
+
+    # Imported only now so every refusal above works without torch.
+    from voice_detector.cnn_train import train_and_save_cnn
+
     study_raw = yaml.safe_load(Path(study_config_path).read_text(encoding="utf-8"))
-    frozen_record_raw = json.loads(
-        Path(frozen_record_path).read_text(encoding="utf-8")
-    )
 
     robustness_raw = None
     if robustness_config_path is not None:
@@ -1425,8 +1486,11 @@ def _train_cnn(
     dev_rows = [r for r in rows if r["official_split"] == "development"]
 
     run_record, outputs = train_and_save_cnn(
-        train_rows, dev_rows, frozen_record_raw, study_raw,
+        train_rows, dev_rows, frozen_record, study_raw,
         seed=seed, run_label=run_label, out_dir=out_dir,
+        manifest_hash=compute_manifest_hash(rows),
+        reservation_record_sha256=hashlib.sha256(record_bytes).hexdigest(),
+        environment=_training_environment(),
         robustness_config=robustness_raw,
     )
 

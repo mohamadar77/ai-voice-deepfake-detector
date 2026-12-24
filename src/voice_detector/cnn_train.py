@@ -13,6 +13,7 @@ import gc
 import json
 import os
 import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +39,7 @@ from voice_detector.metrics import (
     threshold_at_target_fpr,
 )
 from voice_detector.reservation import (
+    DEVELOPMENT_SPLIT,
     ROLE_SELECT,
     ROLE_THRESHOLD,
     validate_frozen_record,
@@ -45,6 +47,61 @@ from voice_detector.reservation import (
 from voice_detector.scoring import SCORE_DIRECTION
 
 CNN_STUDY_VERSION = "cnn-study-v1"
+
+
+def _split_development_rows(
+    train_rows: Sequence[Mapping[str, Any]],
+    dev_rows: Sequence[Mapping[str, Any]],
+    assignment: Mapping[str, str],
+) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    """Split development rows into select and threshold by speaker, or raise.
+
+    Every development clip lands in exactly one role. A clip that fits neither is
+    refused rather than dropped, and so are repeated clips, rows from another
+    partition, and roles that disagree with the frozen record.
+    """
+
+    all_rows = [*train_rows, *dev_rows]
+    clip_counts = Counter(str(row["clip_id"]) for row in all_rows)
+    problems = (
+        (
+            sum(row["official_split"] != "train" for row in train_rows),
+            "training row(s) are not from the train partition",
+        ),
+        (
+            sum(row["official_split"] != DEVELOPMENT_SPLIT for row in dev_rows),
+            "development row(s) are not from the development partition",
+        ),
+        (
+            sum(n for n in clip_counts.values() if n > 1),
+            "row(s) share a clip_id with another row",
+        ),
+        (
+            sum(str(row.get("speaker_id")) not in assignment for row in dev_rows),
+            "development clip(s) belong to a speaker with no role in the frozen record",
+        ),
+        (
+            sum(
+                bool(row.get("development_role"))
+                and str(row.get("speaker_id")) in assignment
+                and row["development_role"] != assignment[str(row.get("speaker_id"))]
+                for row in dev_rows
+            )
+            + sum(bool(row.get("development_role")) for row in train_rows),
+            "row(s) carry a development_role that disagrees with the frozen record",
+        ),
+    )
+    found = [f"{n} {what}" for n, what in problems if n]
+    if found:
+        raise ValueError("refusing to train: " + "; ".join(found))
+
+    by_role: dict[str, list[Mapping[str, Any]]] = {ROLE_SELECT: [], ROLE_THRESHOLD: []}
+    for row in dev_rows:
+        by_role[assignment[str(row["speaker_id"])]].append(row)
+    empty = [role for role, rows in by_role.items() if not rows]
+    if empty:
+        raise ValueError(f"refusing to train: no development clips for role(s) {empty}")
+    return by_role[ROLE_SELECT], by_role[ROLE_THRESHOLD]
 
 
 def _class_weights(rows: Sequence[Mapping[str, Any]]) -> torch.Tensor:
@@ -130,6 +187,9 @@ def train_cnn(
     Returns (run_record, best_state_dict, (mean, std)).
     """
 
+    assignment = validate_frozen_record(frozen_record)
+    select_rows, threshold_rows = _split_development_rows(train_rows, dev_rows, assignment)
+
     torch.manual_seed(seed)
     np.random.seed(seed)
 
@@ -142,23 +202,6 @@ def train_cnn(
     weight_decay = float(training_cfg.get("weight_decay", 0.0001))
     num_workers = int(training_cfg.get("num_workers", 0))
     use_class_weight = str(training_cfg.get("class_weight", "balanced")) == "balanced"
-
-    assignment = validate_frozen_record(frozen_record)
-    select_speakers = {s for s, r in assignment.items() if r == ROLE_SELECT}
-    threshold_speakers = {s for s, r in assignment.items() if r == ROLE_THRESHOLD}
-
-    dev_speaker_map = {
-        str(row["clip_id"]): str(row["speaker_id"])
-        for row in dev_rows
-    }
-    select_rows = [
-        r for r in dev_rows
-        if dev_speaker_map.get(str(r["clip_id"]), "") in select_speakers
-    ]
-    threshold_rows = [
-        r for r in dev_rows
-        if dev_speaker_map.get(str(r["clip_id"]), "") in threshold_speakers
-    ]
 
     augment_fn = None
     if robustness_config is not None:
@@ -393,15 +436,29 @@ def train_and_save_cnn(
     seed: int,
     run_label: str = "clean",
     out_dir: Path | str,
+    manifest_hash: str,
+    reservation_record_sha256: str,
+    environment: Mapping[str, Any] | None = None,
     robustness_config: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Path]]:
-    """Train, select, threshold, save — returns (run_record, output_paths)."""
+    """Train, select, threshold, save — returns (run_record, output_paths).
+
+    ``manifest_hash`` and ``reservation_record_sha256`` identify the dataset list
+    and the frozen record the caller checked it against. ``environment`` is what
+    the caller knows about the machine and code; the torch thread count is added.
+    """
 
     run_record, best_state, norm_stats = train_cnn(
         train_rows, dev_rows, frozen_record, study_config,
         seed=seed, run_label=run_label,
         robustness_config=robustness_config,
     )
+    run_record["manifest_hash"] = manifest_hash
+    run_record["reservation_record_sha256"] = reservation_record_sha256
+    run_record["environment"] = {
+        **(environment or {}),
+        "torch_threads": torch.get_num_threads(),
+    }
 
     mel_spec = MelSpec.from_mapping(study_config)
     model = CompactMelCNN(n_mels=mel_spec.n_mels, n_frames=mel_spec.n_frames)

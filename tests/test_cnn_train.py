@@ -7,10 +7,13 @@ train → select → threshold → save path runs in seconds without real data.
 from __future__ import annotations
 
 import json
+import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
+import pytest
 import soundfile as sf
 import torch
 
@@ -26,6 +29,7 @@ from voice_detector.cnn_train import (
 from voice_detector.reservation import (
     RESERVATION_SCHEMA_VERSION,
     _assign_roles,
+    record_assignment,
 )
 
 
@@ -214,10 +218,16 @@ def test_train_and_save_cnn() -> None:
         train_rows = [r for r in rows if r["official_split"] == "train"]
         dev_rows = [r for r in rows if r["official_split"] == "development"]
         out_dir = tmpdir / "output"
+        # A real catalog carries the roles; matching ones must be accepted.
+        assignment = record_assignment(frozen)
+        for row in dev_rows:
+            row["development_role"] = assignment[row["speaker_id"]]
 
         run_record, outputs = train_and_save_cnn(
             train_rows, dev_rows, frozen, _STUDY_CONFIG,
             seed=42, run_label="test", out_dir=out_dir,
+            manifest_hash="a" * 64, reservation_record_sha256="b" * 64,
+            environment={"cpu_count": 2},
         )
 
         assert run_record["schema_version"] == CNN_STUDY_VERSION
@@ -227,6 +237,75 @@ def test_train_and_save_cnn() -> None:
 
         saved_record = json.loads(outputs["record"].read_text())
         assert saved_record["run_label"] == "test"
+        assert saved_record["manifest_hash"] == "a" * 64
+        assert saved_record["reservation_record_sha256"] == "b" * 64
+        assert saved_record["environment"] == {
+            "cpu_count": 2,
+            "torch_threads": torch.get_num_threads(),
+        }
+
+
+def _unknown_speaker(train: list[dict], dev: list[dict]) -> None:
+    for row in dev:
+        if row["speaker_id"] == "LA_T004":
+            row["speaker_id"] = "LA_T999"
+
+
+def _repeated_clip(train: list[dict], dev: list[dict]) -> None:
+    dev.append(dict(dev[0]))
+
+
+def _train_row_in_development(train: list[dict], dev: list[dict]) -> None:
+    dev.append({**train[0], "clip_id": "extra", "speaker_id": "LA_T004"})
+
+
+def _development_row_in_train(train: list[dict], dev: list[dict]) -> None:
+    train.append({**dev[0], "clip_id": "extra"})
+
+
+def _wrong_role(train: list[dict], dev: list[dict]) -> None:
+    dev[0]["development_role"] = "select"  # LA_T003 is the threshold speaker
+
+
+def _role_on_train_row(train: list[dict], dev: list[dict]) -> None:
+    train[0]["development_role"] = "select"
+
+
+def _no_threshold_clips(train: list[dict], dev: list[dict]) -> None:
+    dev[:] = [row for row in dev if row["speaker_id"] != "LA_T003"]
+
+
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    [
+        (_unknown_speaker, "4 development clip(s) belong to a speaker with no role"),
+        (_repeated_clip, "2 row(s) share a clip_id"),
+        (_train_row_in_development, "1 development row(s) are not from"),
+        (_development_row_in_train, "1 training row(s) are not from"),
+        (_wrong_role, "1 row(s) carry a development_role that disagrees"),
+        (_role_on_train_row, "1 row(s) carry a development_role that disagrees"),
+        (_no_threshold_clips, "no development clips for role(s) ['threshold']"),
+    ],
+)
+def test_train_cnn_refuses_rows_it_cannot_place(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: Callable[[list[dict], list[dict]], None],
+    message: str,
+) -> None:
+    def reached(*args: object, **kwargs: object) -> None:
+        pytest.fail("training started")
+
+    monkeypatch.setattr("voice_detector.cnn_train.compute_norm_stats", reached)
+    rows = _make_rows(tmp_path, _SPEAKERS)
+    train_rows = [r for r in rows if r["official_split"] == "train"]
+    dev_rows = [r for r in rows if r["official_split"] == "development"]
+    tamper(train_rows, dev_rows)
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        train_cnn(
+            train_rows, dev_rows, _build_frozen_record(), _STUDY_CONFIG, seed=42,
+        )
 
 
 _ROBUSTNESS_CONFIG = {
