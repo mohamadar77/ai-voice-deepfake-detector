@@ -13,7 +13,7 @@ docker compose build
 echo "image_size_bytes=$(docker image inspect voice-detector:local --format '{{.Size}}')"
 
 echo "--- serve --check (pinned bundle, read-only mount)"
-docker compose run --rm --no-deps api voice-detector serve --check
+docker compose run --rm --no-deps api python -m voice_detector.serving --check
 
 echo "--- cold start"
 start=$(date +%s)

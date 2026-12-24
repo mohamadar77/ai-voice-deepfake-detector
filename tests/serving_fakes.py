@@ -99,6 +99,7 @@ _BASE_SETTINGS: dict[str, Any] = {
         "max_upload_bytes": 2_000_000,
         "multipart_overhead_bytes": 65536,
         "accepted_formats": ["WAV", "FLAC"],
+        "accepted_encodings": ["PCM_S8", "PCM_U8", "PCM_16", "PCM_24", "PCM_32", "FLOAT", "DOUBLE"],
         "max_channels": 2,
         "min_source_sample_rate_hz": 8000,
         "max_source_sample_rate_hz": 96000,
@@ -143,6 +144,7 @@ def audio_bytes(
     fmt: str = "WAV",
     subtype: str | None = "PCM_16",
     seed: int = 0,
+    endian: str = "FILE",
 ) -> bytes:
     """A seeded tone-plus-noise clip as encoded bytes."""
 
@@ -154,5 +156,5 @@ def audio_bytes(
     if channels > 1:
         data = np.stack([data] * channels, axis=1)
     buffer = io.BytesIO()
-    sf.write(buffer, data, sample_rate, format=fmt, subtype=subtype)
+    sf.write(buffer, data, sample_rate, format=fmt, subtype=subtype, endian=endian)
     return buffer.getvalue()

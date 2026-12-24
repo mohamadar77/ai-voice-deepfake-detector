@@ -32,12 +32,20 @@ class ProjectConfig:
 
 
 def _expand_environment(value: str) -> str:
+    """Expand like a POSIX shell.
+
+    ``${VAR:-default}`` takes the default when ``VAR`` is unset *or empty*, so an empty
+    variable cannot turn a bind address or path into ``""``. ``${VAR}`` must be set
+    and may be empty.
+    """
+
     def replace(match: re.Match[str]) -> str:
         variable, default = match.groups()
-        if variable in os.environ:
-            return os.environ[variable]
+        current = os.environ.get(variable)
         if default is not None:
-            return default
+            return current if current else default
+        if current is not None:
+            return current
         raise ValueError(f"Environment variable {variable!r} is required but not set")
 
     return _ENV_PATTERN.sub(replace, value)

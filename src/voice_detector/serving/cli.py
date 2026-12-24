@@ -109,6 +109,9 @@ def run_serve(
         port=bind_port,
         log_config=None,
         access_log=False,
+        # No WebSocket support: uvicorn's WebSocket handler logs the client address,
+        # path and query. An Upgrade request is answered as plain HTTP instead.
+        ws="none",
         limit_concurrency=server.limit_concurrency,
         timeout_keep_alive=server.timeout_keep_alive_seconds,
         timeout_graceful_shutdown=server.timeout_graceful_shutdown_seconds,

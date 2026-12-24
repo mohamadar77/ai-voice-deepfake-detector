@@ -144,6 +144,7 @@ class ScoringService:
             limits={
                 "max_upload_bytes": s.input.max_upload_bytes,
                 "accepted_formats": list(s.input.accepted_formats),
+                "accepted_encodings": list(s.input.accepted_encodings),
                 "min_duration_seconds": s.input.min_duration_seconds,
                 "max_duration_seconds": s.input.max_duration_seconds,
                 "max_channels": s.input.max_channels,

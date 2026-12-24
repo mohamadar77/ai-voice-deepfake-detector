@@ -1,10 +1,12 @@
 # One image, two commands (issue #11). linux/amd64, CPU.
-#   API: voice-detector serve        (default)
+#   API: python -m voice_detector.serving   (default; imports no training or evaluation code)
 #   UI:  streamlit run src/voice_detector/ui.py
 # The image holds code and configs only. The pinned model bundle is mounted read-only at
 # /models/<candidate_id>; data, artifacts, reports and uploaded audio are never baked in.
-# Dependencies come from uv.lock unchanged (same torch as evaluation). The lock resolves
-# CPU-only torch wheels (torch==2.14.1+cpu) via [tool.uv.sources]; image is ~4.8 GB.
+# Dependencies come from uv.lock unchanged. The lock resolves CPU-only torch wheels
+# (torch==2.14.1+cpu) via [tool.uv.sources]; the locked evaluation ran the default PyPI
+# build of the same version, and a score comparison against it is still open (#89).
+# Image is ~4.8 GB.
 FROM python:3.12-slim-bookworm
 
 ARG UV_VERSION=0.12.0
@@ -34,6 +36,7 @@ ENV HOME=/tmp \
     STREAMLIT_BROWSER_GATHER_USAGE_STATS=false \
     STREAMLIT_SERVER_HEADLESS=true \
     STREAMLIT_SERVER_ADDRESS=0.0.0.0 \
+    STREAMLIT_SERVER_MAX_UPLOAD_SIZE=20 \
     VOICE_DETECTOR_ARTIFACTS_DIR=/models \
     VOICE_DETECTOR_API_HOST=0.0.0.0 \
     VOICE_DETECTOR_API_URL=http://api:8000
@@ -45,4 +48,4 @@ EXPOSE 8000 8501
 HEALTHCHECK --interval=15s --timeout=5s --start-period=90s --retries=3 \
     CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/ready', timeout=4)"]
 
-CMD ["voice-detector", "serve"]
+CMD ["python", "-m", "voice_detector.serving"]

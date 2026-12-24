@@ -51,8 +51,10 @@ threshold, checkpoint or locked number
 Phase 1 is closed. None of these blocks it, and the `v0.1.0` tag is not moved or reused:
 a correction goes into a new version.
 
-1. **Review the serving code** ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)), which handles
-   uploads.
+1. **Finish the serving follow-ups** ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)). The
+   code review is done and its fixes are merged
+   ([PR #139](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/139), 23 December).
+   The provisional hint thresholds and three design decisions are left.
 2. **Complete the record where it is still possible (owner).** The demo clip counts, the
    own-voice clip's score on the day and the prompt author
    ([#109](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/109)); the presenting laptop's architecture, whose container was never

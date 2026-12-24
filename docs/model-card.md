@@ -8,8 +8,10 @@ named in the text. Nothing here is a new measurement. This is a project evaluati
 
 The card stays a draft until these are resolved (none is hidden elsewhere):
 
-1. The serving code (PR #88) has not had its `/code-review` (#89), so section 6 describes
-   host-verified behavior, not reviewed behavior.
+1. **Reviewed after the release.** The serving code (PR #88) had its `/code-review` (#89),
+   and the fixes were merged on 23 December 2026
+   ([PR #139](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/139)). `v0.1.0`
+   was released before them. **Still open:** the hint thresholds are provisional.
 2. Only data preparation and the LR baseline have been reproduced from a fresh checkout
    (16 December 2026, [`reproduction.md`](reproduction.md)). This model's training, the
    locked evaluation and the report have not (#107; waiver W2 in the TODO plan).
@@ -51,8 +53,10 @@ uncalibrated, and no calibration was fitted or evaluated.
   consequential setting (legal, journalistic, security, hiring, fraud handling);
   identifying or verifying a speaker; checking what was said; screening phone calls or
   compressed or noisy audio; any use that treats `not_flagged` as proof of human speech.
-- Uploaded audio is processed in memory for the request and is not logged or retained.
-  The service accepts WAV or FLAC, 1 to 30 seconds, up to 20 MiB.
+- Uploaded audio is not logged or retained after the request. It is decoded in memory;
+  an upload over 1 MiB passes through a temporary file that is closed before scoring.
+  The service accepts uncompressed WAV (PCM or float) or FLAC, 1 to 30 seconds, up to
+  20 MiB.
 
 ## 3. Training and evaluation data
 

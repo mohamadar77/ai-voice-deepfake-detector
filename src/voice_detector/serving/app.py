@@ -2,9 +2,11 @@
 
 ``POST /predict`` takes exactly one multipart ``file`` part and returns a model
 score with a decision at the frozen threshold. The response is never a probability,
-a confidence or a statement about authenticity. Uploaded audio exists only as bytes
-for the duration of the request: nothing is written to disk by this code, nothing
-is cached, and nothing derived from the upload is logged.
+a confidence or a statement about authenticity. Uploaded audio exists only for the
+duration of the request: Starlette spools a file part larger than 1 MiB to an
+anonymous temporary file (in the container, ``/tmp`` is a RAM disk), which is closed
+before scoring; this code writes nothing to disk, caches nothing, keeps no reference to
+the upload after the response (failures included), and logs nothing derived from it.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import http
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -33,7 +36,7 @@ from voice_detector.serving.observability import (
     log_event,
 )
 from voice_detector.serving.schema import ErrorCode, ErrorResponse, ReadyResponse, ScoreResponse
-from voice_detector.serving.service import ScoringService
+from voice_detector.serving.service import ScoreOutcome, ScoringService
 from voice_detector.serving.settings import ServingSettings
 
 PREDICT_PATH = "/predict"
@@ -62,6 +65,48 @@ def _request_id(request: Request) -> str:
 def _error(request_id: str, status: int, code: ErrorCode, detail: str) -> JSONResponse:
     body = ErrorResponse(detail=detail, code=code, request_id=request_id)
     return JSONResponse(body.model_dump(mode="json"), status_code=status)
+
+
+@dataclass(frozen=True)
+class _ScoreFailure:
+    status: int
+    code: ErrorCode
+    message: str
+    error_type: str | None = None  # set for unexpected errors, which are logged
+
+
+def _drop_tracebacks(error: BaseException) -> None:
+    """Detach traceback frames, which hold the upload, from an exception chain."""
+
+    pending: list[BaseException] = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        current.__traceback__ = None
+        pending.extend(e for e in (current.__cause__, current.__context__) if e is not None)
+
+
+def _score_in_worker(
+    service: ScoringService, data: bytes, request_id: str
+) -> ScoreOutcome | _ScoreFailure:
+    """Score in the worker thread; failures come back as values, never as exceptions.
+
+    An exception's traceback frames reference the upload. Converting it here, with the
+    frames detached, means no failed request keeps the audio alive after the response
+    (an exception instance can outlive the request, so its chain is cleared too).
+    """
+
+    try:
+        return service.score_bytes(data, request_id=request_id)
+    except InputRejected as rejected:
+        _drop_tracebacks(rejected)
+        return _ScoreFailure(rejected.status, rejected.code, rejected.message)
+    except Exception as error:  # noqa: BLE001 - map everything to a fixed, content-free error
+        _drop_tracebacks(error)
+        return _ScoreFailure(500, "internal_error", "Scoring failed.", type(error).__name__)
 
 
 def create_app(
@@ -93,13 +138,10 @@ def create_app(
                 app.state.ready = False
                 log_event("warmup_failed", error_type=type(error).__name__)
 
-    # Last added is outermost: request context wraps everything, including host checks.
-    app.add_middleware(
-        BodyLimitMiddleware,
-        path=PREDICT_PATH,
-        max_body_bytes=settings.input.max_upload_bytes + settings.input.multipart_overhead_bytes,
-        upload_timeout_seconds=settings.server.upload_timeout_seconds,
-    )
+    # Last added is outermost: request context wraps everything. The body limit sits
+    # just inside it and applies to every HTTP request, not only POST /predict (the
+    # router also matches "/predict\n"), so host and CORS rejections also close a
+    # connection whose body was not read.
     if settings.server.cors_allow_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -107,6 +149,11 @@ def create_app(
             allow_methods=["GET", "POST"],
         )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.server.allowed_hosts)
+    app.add_middleware(
+        BodyLimitMiddleware,
+        max_body_bytes=settings.input.max_upload_bytes + settings.input.multipart_overhead_bytes,
+        upload_timeout_seconds=settings.server.upload_timeout_seconds,
+    )
     app.add_middleware(RequestContextMiddleware, known_paths=_KNOWN_PATHS)
 
     @app.exception_handler(RequestValidationError)
@@ -178,6 +225,10 @@ def create_app(
         except ClientDisconnect:
             log_event("client_disconnect", request_id=request_id)
             return Response(status_code=499)
+        except UnicodeError:  # an unknown or unusable charset in the multipart headers
+            return _error(
+                request_id, 400, "invalid_request", "The multipart body could not be parsed."
+            )
         # The upload spool is closed here; only the bytes remain.
         if len(data) > max_bytes:
             return _error(request_id, 413, "payload_too_large", "The upload is too large.")
@@ -189,16 +240,20 @@ def create_app(
         except TimeoutError:
             return _error(request_id, 503, "server_busy", "The service is busy; retry shortly.")
         try:
-            outcome = await run_in_threadpool(service.score_bytes, data, request_id=request_id)
-        except InputRejected as rejected:
-            return _error(request_id, rejected.status, rejected.code, rejected.message)
-        except Exception as error:  # noqa: BLE001 - map everything to a fixed, content-free error
-            log_event("score_failed", request_id=request_id, error_type=type(error).__name__)
-            return _error(request_id, 500, "internal_error", "Scoring failed.")
+            # A client that hung up while queued is not scored. The body is complete,
+            # so this only looks for the disconnect message.
+            if await request.is_disconnected():
+                log_event("client_disconnect", request_id=request_id)
+                return Response(status_code=499)
+            outcome = await run_in_threadpool(_score_in_worker, service, data, request_id)
         finally:
             app.state.semaphore.release()
             data = b""
 
+        if isinstance(outcome, _ScoreFailure):
+            if outcome.error_type is not None:
+                log_event("score_failed", request_id=request_id, error_type=outcome.error_type)
+            return _error(request_id, outcome.status, outcome.code, outcome.message)
         response = outcome.response
         log_event(
             "scored",
