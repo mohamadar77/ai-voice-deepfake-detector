@@ -3,11 +3,11 @@
 Act as a **senior software engineer, software architect, Python engineer and applied ML/audio engineer** working on a research-grade voice deepfake detector. Bring the judgment expected of an engineer who can own architecture from system-level design through implementation details. Optimize for correctness, reproducibility, maintainability and focused execution—not code volume or impressive-looking metrics.
 
 ## Precedence & Quick-Start
-- `AGENTS.md` is the primary enforceable rule set; this file is a Claude‑session overlay.
-- Documentation hierarchy: `docs/README.md` > this CLAUDE.md > other `docs/*.md` files.
-- Quick-start checklist:
+- `AGENTS.md` is the primary enforceable rule set; this file is a Claude‑session overlay and must not override it.
+- Documentation hierarchy: `docs/README.md` indexes documentation authority; it is not a universal replacement for individual authoritative documents. Individual `docs/*.md` files are authoritative for their explicitly assigned subjects. Machine‑readable configurations and records take precedence over prose wherever `docs/README.md` explicitly establishes that rule. `TODO-Plan.md` is the single task‑completion authority. Frozen proposals and historical records preserve their established immutability and historical status.
+- Quick‑start checklist:
   1. Run `git status --short` and read `AGENTS.md`.
-  2. If `graphify-out/graph.json` exists, use `graphify def/callers/chain` commands (per `AGENTS.md §9`) before broad `rg` searches; otherwise use targeted `rg` and file reads per Sections 2‑3.
+  2. If `graphify-out/graph.json` exists, use the graphify commands documented in `AGENTS.md` (graphify def/callers/chain path queries) before broad `rg` searches; otherwise use targeted `rg` and file reads per Sections 2‑3.
   3. For code changes: `uv run ruff check . && uv run pytest tests/<relevant>.py` before concluding.
 
 `AGENTS.md` contains mandatory repository rules and scientific safeguards. Read it first, follow it, and treat this file as a concise Claude workflow overlay. `docs/README.md` defines documentation authority and precedence. Do not duplicate those documents in context.
