@@ -264,6 +264,12 @@ def _is_sha256(value: Any) -> bool:
     return isinstance(value, str) and len(value) == 64 and not set(value) - set("0123456789abcdef")
 
 
+def _names_dataset(clip_filter: Mapping[str, Any]) -> bool:
+    """Whether a tag filter limits both classes to named datasets."""
+
+    return "source" in clip_filter.get("where", {})
+
+
 def _filter_identity(clip_filter: Mapping[str, Any]) -> str:
     """The clips a tag filter selects, written the same way for any value order."""
 
@@ -301,6 +307,12 @@ def _check_tag_slice_set(
         by_filter[identity] = s.slice_id
     if primary_slice not in by_id:
         raise ValueError(f"primary_slice must name one of the tag slices, got {primary_slice!r}")
+    primary = next(s for s in slices if s.slice_id == primary_slice)
+    if not _names_dataset(primary.clip_filter):
+        # Otherwise a forgotten filter reports pooled numbers as the main result.
+        raise ValueError(
+            f"primary_slice {primary_slice!r} needs a where that names the dataset"
+        )
 
 
 def _check_tag_record(record: FreezeRecord) -> None:
@@ -327,7 +339,7 @@ def _check_tag_record(record: FreezeRecord) -> None:
                 )
             if not valid:
                 raise ValueError(f"{where}: {key} is empty or malformed")
-        if "attack_ids" in s.clip_filter and "where" not in s.clip_filter:
+        if "attack_ids" in s.clip_filter and not _names_dataset(s.clip_filter):
             raise ValueError(f"{where}: attack_ids needs a where that names the dataset")
     _check_tag_slice_set(record.slices, record.primary_slice)
 
@@ -406,7 +418,7 @@ def _build_tag_slices(config: dict[str, Any]) -> list[SliceDefinition]:
                 field: check_values(slice_id, field, values) for field, values in wanted.items()
             }
         if "attack_ids" in entry:
-            if "where" not in clip_filter:
+            if not _names_dataset(clip_filter):
                 raise ValueError(
                     f"slice {slice_id!r}: attack_ids needs a where that names the dataset"
                 )

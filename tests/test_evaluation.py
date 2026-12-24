@@ -398,6 +398,18 @@ class TestTagSliceRecord:
                 "spoof_where takes only",
             ),
             (lambda s: s["tag_slices"][2].pop("where"), "attack_ids needs a where"),
+            (
+                lambda s: s["tag_slices"][2].update(where={"codec": ["nocodec"]}),
+                "attack_ids needs a where that names the dataset",
+            ),
+            (
+                lambda s: s.update(tag_slices=[{"slice_id": "vcc"}]),
+                "primary_slice 'vcc' needs a where",
+            ),
+            (
+                lambda s: s["tag_slices"][0].update(where={"codec": ["nocodec"]}),
+                "primary_slice 'vcc' needs a where",
+            ),
             (lambda s: s.update(conditions="clean"), "conditions"),
             (lambda s: s["tag_slices"][0].update(where={"source": ["vcc2019"]}), "vcc2019"),
             (lambda s: s["tag_slices"][0].update(where={"source": "vcc2018"}), "non-empty list"),
@@ -524,6 +536,11 @@ class TestTagSliceRecord:
             (lambda r: r["slices"][2]["clip_filter"].update(attack_ids=[]),
              "empty or malformed"),
             (lambda r: r["slices"][2]["clip_filter"].pop("where"), "attack_ids needs a where"),
+            (
+                lambda r: r["slices"][2]["clip_filter"].update(where={"codec": ["nocodec"]}),
+                "attack_ids needs a where",
+            ),
+            (lambda r: r.update(primary_slice="pooled"), "primary_slice 'pooled' needs a where"),
             (lambda r: r.update(conditions="clean"), "conditions"),
             (lambda r: r.pop("conditions"), "conditions"),
             (lambda r: r["slices"][1].update(clip_filter=r["slices"][0]["clip_filter"]),
