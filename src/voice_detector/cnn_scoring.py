@@ -23,7 +23,7 @@ import torch
 
 from voice_detector.cnn_dataset import MelSpec, repeat_pad, segment_to_spectrogram
 from voice_detector.cnn_pilot import CompactMelCNN
-from voice_detector.hashing import hash_directory
+from voice_detector.hashing import hash_directory, hash_file
 from voice_detector.preprocessing import AudioConfig, load_waveform, window_spans
 from voice_detector.scoring import (
     CNN_AGGREGATION_RULE,
@@ -225,6 +225,21 @@ class CnnClipScorer:
         return clip_score_from(self.score_waveform(waveform), self.threshold)
 
 
+def _check_artifacts(bundle_dir: Path, artifacts: Any) -> None:
+    """Compare the weights and normalization file with the run record's checksums."""
+
+    names = (CNN_CHECKPOINT, CNN_NORM_STATS)
+    _require(
+        isinstance(artifacts, dict) and set(artifacts) == set(names),
+        f"run record artifacts must give a checksum for {' and '.join(names)}",
+    )
+    for name in names:
+        _require(
+            hash_file(bundle_dir / name) == artifacts[name],
+            f"{name} does not match the checksum in the run record",
+        )
+
+
 def load_cnn_scorer(
     bundle_dir: Path,
     *,
@@ -233,9 +248,10 @@ def load_cnn_scorer(
 ) -> CnnClipScorer:
     """Load and verify a CNN bundle.
 
-    The bundle hash is checked before any file is deserialized. Checkpoints are
-    loaded with ``weights_only=True``. ``cnn_norm_stats.pt`` is authoritative
-    and must equal the normalization recorded in the run record.
+    The bundle hash, and the per-file checksums when the run record has them
+    (older bundles do not), are checked before any file is deserialized.
+    Checkpoints are loaded with ``weights_only=True``. ``cnn_norm_stats.pt`` is
+    authoritative and must equal the normalization recorded in the run record.
     """
 
     bundle_dir = Path(bundle_dir)
@@ -254,6 +270,8 @@ def load_cnn_scorer(
         _require((bundle_dir / name).is_file(), f"bundle is missing {name}")
     record = json.loads(record_path.read_text(encoding="utf-8"))
     _check_run_record(record)
+    if "artifacts" in record:
+        _check_artifacts(bundle_dir, record["artifacts"])
 
     threshold = record.get("threshold", {}).get("value")
     _require(

@@ -19,6 +19,7 @@ import pytest
 
 from voice_detector import reservation as r
 from voice_detector.cli import main
+from voice_detector.hashing import hash_directory, is_occupied
 from voice_detector.manifest import compute_manifest_hash, write_manifest_sqlite
 
 Rows = Callable[..., list[dict[str, Any]]]
@@ -192,6 +193,54 @@ def test_an_edited_reservation_file_is_refused(
     record_path.write_text(json.dumps(record), encoding="utf-8")
     assert _train(tmp_path, rows, record_path) == 1
     assert _refusal(capsys) == reason
+
+
+def test_an_existing_bundle_is_refused_before_anything_is_read(
+    tmp_path: Path, no_training: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "cnn_run_record.json").write_text("{}", encoding="utf-8")
+    before = hash_directory(bundle)
+    # No catalog and no record exist, so reaching either one would raise.
+    code = main(
+        [
+            "train-cnn",
+            "--manifest-dir",
+            str(tmp_path / "missing"),
+            "--frozen-record",
+            str(tmp_path / "missing.json"),
+            "--out-dir",
+            str(bundle),
+        ]
+    )
+    assert code == 1
+    assert _refusal(capsys) == "bundle_exists"
+    assert hash_directory(bundle) == before
+
+
+def test_an_empty_output_folder_is_accepted(
+    tmp_path: Path, frozen: tuple, training_calls: list[dict[str, Any]]
+) -> None:
+    rows, record_path = frozen
+    (tmp_path / "bundle").mkdir()
+    assert _train(tmp_path, rows, record_path) == 0
+    assert len(training_calls) == 1
+
+
+def test_only_a_missing_path_or_empty_folder_is_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert not is_occupied(tmp_path / "missing")
+    assert not is_occupied(empty)
+    assert is_occupied(tmp_path)
+    file = tmp_path / "file"
+    file.write_text("x", encoding="utf-8")
+    assert is_occupied(file)
+    monkeypatch.setattr("os.path.ismount", lambda path: True)
+    assert is_occupied(empty)
 
 
 def test_refusing_does_not_import_the_training_module(

@@ -18,6 +18,7 @@ from typing import Any
 
 from voice_detector import __version__
 from voice_detector.config import load_config
+from voice_detector.hashing import is_occupied
 from voice_detector.manifest import (
     VALID_SPLITS,
     build_catalog_meta,
@@ -1439,6 +1440,15 @@ def _train_cnn(
         out_dir = config.paths.artifacts_root / "cnn_study" / run_label
     if seed is None:
         seed = config.seed
+
+    # First, because save_cnn_bundle would refuse the same folder only after
+    # hours of training.
+    if is_occupied(out_dir):
+        return _refuse(
+            "bundle_exists",
+            out_dir=str(out_dir),
+            hint="choose a new --out-dir or --run-label",
+        )
 
     catalog_path = manifest_dir / "manifest.sqlite"
     rows, meta = read_manifest_sqlite(catalog_path)

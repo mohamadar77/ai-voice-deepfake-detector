@@ -12,7 +12,9 @@ from __future__ import annotations
 import gc
 import json
 import os
+import shutil
 import time
+import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -32,6 +34,7 @@ from voice_detector.cnn_dataset import (
     compute_norm_stats,
 )
 from voice_detector.cnn_pilot import CompactMelCNN
+from voice_detector.hashing import hash_file, is_occupied
 from voice_detector.manifest import git_commit, package_version
 from voice_detector.metrics import (
     METRICS_VERSION,
@@ -474,26 +477,43 @@ def save_cnn_bundle(
     norm_stats: tuple[torch.Tensor, torch.Tensor],
     out_dir: Path | str,
 ) -> dict[str, Path]:
-    """Save the CNN checkpoint, run record, and normalization stats."""
+    """Publish the CNN checkpoint, normalization stats, and run record together.
+
+    The files are written to a temporary folder next to ``out_dir``, which is
+    then renamed into place, so ``out_dir`` never holds a mix of two runs. An
+    ``out_dir`` that is not missing or an empty folder is refused. The saved
+    record gains ``artifacts``: the SHA-256 of the other two files.
+    """
 
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir.resolve()
+    if is_occupied(target):
+        raise FileExistsError(f"refusing to overwrite {out_dir}: not an empty folder")
 
-    model_path = out_dir / "cnn_checkpoint.pt"
-    record_path = out_dir / "cnn_run_record.json"
-    norm_path = out_dir / "cnn_norm_stats.pt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # mkdir rather than mkdtemp: the published folder must keep the usual
+    # permissions, not owner-only ones.
+    staging = target.parent / f".{target.name}.tmp-{uuid.uuid4().hex}"
+    staging.mkdir()
+    try:
+        torch.save(model.state_dict(), staging / "cnn_checkpoint.pt")
+        mean, std = norm_stats
+        torch.save({"mean": mean, "std": std}, staging / "cnn_norm_stats.pt")
+        record = dict(run_record)
+        record["artifacts"] = {
+            name: hash_file(staging / name)
+            for name in ("cnn_checkpoint.pt", "cnn_norm_stats.pt")
+        }
+        (staging / "cnn_run_record.json").write_text(
+            json.dumps(record, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        os.rename(staging, target)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
-    temp = model_path.with_name(f"{model_path.name}.tmp")
-    torch.save(model.state_dict(), temp)
-    os.replace(temp, model_path)
-
-    temp = record_path.with_name(f"{record_path.name}.tmp")
-    temp.write_text(json.dumps(dict(run_record), indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(temp, record_path)
-
-    mean, std = norm_stats
-    temp = norm_path.with_name(f"{norm_path.name}.tmp")
-    torch.save({"mean": mean, "std": std}, temp)
-    os.replace(temp, norm_path)
-
-    return {"model": model_path, "record": record_path, "norm": norm_path}
+    return {
+        "model": out_dir / "cnn_checkpoint.pt",
+        "record": out_dir / "cnn_run_record.json",
+        "norm": out_dir / "cnn_norm_stats.pt",
+    }

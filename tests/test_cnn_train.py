@@ -7,6 +7,7 @@ train → select → threshold → save path runs in seconds without real data.
 from __future__ import annotations
 
 import json
+import os
 import re
 import tempfile
 from collections.abc import Callable
@@ -26,6 +27,7 @@ from voice_detector.cnn_train import (
     train_and_save_cnn,
     train_cnn,
 )
+from voice_detector.hashing import hash_directory, hash_file
 from voice_detector.reservation import (
     RESERVATION_SCHEMA_VERSION,
     _assign_roles,
@@ -204,10 +206,96 @@ def test_save_cnn_bundle() -> None:
         assert outputs["record"].exists()
         assert outputs["norm"].exists()
         loaded_record = json.loads(outputs["record"].read_text())
-        assert loaded_record == {"test": True}
+        assert loaded_record == {
+            "test": True,
+            "artifacts": {
+                "cnn_checkpoint.pt": hash_file(outputs["model"]),
+                "cnn_norm_stats.pt": hash_file(outputs["norm"]),
+            },
+        }
         loaded_norm = torch.load(outputs["norm"], weights_only=True)
         torch.testing.assert_close(loaded_norm["mean"], mean)
         torch.testing.assert_close(loaded_norm["std"], std)
+
+
+def _tiny_bundle_parts() -> tuple:
+    from voice_detector.cnn_pilot import CompactMelCNN
+
+    spec = MelSpec(n_mels=32, window_seconds=1.0)
+    model = CompactMelCNN(n_mels=32, n_frames=spec.n_frames)
+    return model, {"test": True}, (torch.zeros(32), torch.ones(32))
+
+
+def _disk_full(*args: object, **kwargs: object) -> None:
+    raise OSError("No space left on device")
+
+
+def _fail_writing_weights(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(torch, "save", _disk_full)
+
+
+def _fail_writing_norm(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = torch.save
+    calls: list[int] = []
+
+    def second_fails(*args: object, **kwargs: object) -> None:
+        calls.append(1)
+        if len(calls) == 2:
+            _disk_full()
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "save", second_fails)
+
+
+def _fail_writing_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Path, "write_text", _disk_full)
+
+
+def _fail_renaming(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "rename", _disk_full)
+
+
+@pytest.mark.parametrize(
+    "inject",
+    [_fail_writing_weights, _fail_writing_norm, _fail_writing_record, _fail_renaming],
+)
+def test_a_failed_save_leaves_only_the_previous_bundle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inject: Callable[[pytest.MonkeyPatch], None],
+) -> None:
+    model, record, norm = _tiny_bundle_parts()
+    previous = tmp_path / "study" / "previous"
+    save_cnn_bundle(model, record, norm, previous)
+    before = hash_directory(previous)
+    inject(monkeypatch)
+
+    with pytest.raises(OSError, match="No space left"):
+        save_cnn_bundle(model, record, norm, previous.parent / "bundle")
+
+    # Neither the target nor a temporary folder, and the old bundle is untouched.
+    assert list(previous.parent.iterdir()) == [previous]
+    assert hash_directory(previous) == before
+
+
+def test_saving_over_a_bundle_is_refused(tmp_path: Path) -> None:
+    model, record, norm = _tiny_bundle_parts()
+    bundle = tmp_path / "bundle"
+    save_cnn_bundle(model, record, norm, bundle)
+    before = hash_directory(bundle)
+
+    with pytest.raises(FileExistsError):
+        save_cnn_bundle(model, {"test": False}, norm, bundle)
+
+    assert hash_directory(bundle) == before
+    assert list(tmp_path.iterdir()) == [bundle]
+
+
+def test_published_folder_has_ordinary_permissions(tmp_path: Path) -> None:
+    model, record, norm = _tiny_bundle_parts()
+    (tmp_path / "ordinary").mkdir()
+    save_cnn_bundle(model, record, norm, tmp_path / "bundle")
+    assert (tmp_path / "bundle").stat().st_mode == (tmp_path / "ordinary").stat().st_mode
 
 
 def test_train_and_save_cnn() -> None:
