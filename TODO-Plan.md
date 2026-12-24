@@ -17,7 +17,7 @@ This checklist follows the original proposal and the [6 October architecture add
 - **Roadmap:** `docs/roadmap.md` holds the milestone sequence, the remaining execution order and the stop/go rules.
 - **Two phases (owner, 13 October 2026):** Phase 1 = this graduation release (5 November). Phase 2 = post-graduation research, kept in the separate [research backlog](docs/research-backlog.md). Phase 1 builds no research-only extensions, but keeps datasets (canonical-schema manifests), model interfaces, preprocessing versions and experiment tracking modular so Phase 2 can plug in. The [pull gate](docs/research-backlog.md#pulling-backlog-items-into-phase-1-progress-gate-closed) that allowed backlog items to be pulled into Phase 1 is **closed** (2026-11-06): both of its deadlines are spent and the presentation has been delivered, so nothing more can be pulled in. Extensive hyperparameter optimization is deferred.
 - **Core first:** data audit, MFCC baseline, CNN, locked evaluation, robustness, failure analysis, API, demo, container, reproducibility and presentation.
-- **Stretch:** the evaluated evidence assistant was the only selected stretch. It is a **no-go for this release** (owner, 13 October 2026; [#37](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/37)). The shortcut-only baseline and EDA report (#6) and the PCA / K-means diagnostics (#36) are open, off the critical path, and tracked below.
+- **Stretch:** the evaluated evidence assistant was the only selected stretch. It is a **no-go for this release** (owner, 13 October 2026; [#37](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/37)). The shortcut-only baseline and EDA report (#6) were done after the release, on 24 December 2026. The PCA / K-means diagnostics (#36) are open, off the critical path, and tracked below.
 - **Deferred beyond release (Phase 2):** ASVspoof 2021 DF, WaveFake/In-the-Wild, transformer/SSL/LSTM/extra model families, matched-input controls, min t-DCF, cloud, calibration/abstention, agents and MCP. The deviation register is in the architecture plan. These are not release TODOs.
 
 Use GitHub Issues for individual tasks and a board with Backlog, Ready, In progress and Done. Keep one main implementation task in progress at a time. Each issue should include its expected output, dependencies and definition of done. Keep short decision notes when scope changes.
@@ -50,7 +50,7 @@ shown; what is still owed is in the [roadmap](docs/roadmap.md). The G4/G5 issues
 | Done | [#33](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/33), [#34](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/34), [#35](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/35), [#14](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/14) | CNN study, robustness + silence-trim spec, evaluation protocol and freeze lifecycle, sub-1 s gate | G2 | §6-§9 |
 | Done | [#9](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/9), [#11](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/11) | Concrete scorer + offline/API parity; CPU container smoke (on `Linux VM`, not yet the presentation configuration) | G2 lane | §9/§10 |
 | Done | [#56](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/56), [#68](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/68) | `reserve-development` keeps a matching committed frozen record byte-for-byte; fixes the flaky reservation test (bug fix after the freeze; PR #119) | G1 / test | §2 |
-| Open | [#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6) | EDA, exclusions, shortcut-only baseline | G2 | §3 |
+| Done | [#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6) | EDA, exclusions, shortcut-only baseline (after `v0.1.0`, 24 December 2026) | G2 | §3 |
 | Open | [#36](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/36) | Training-fitted PCA / K-means diagnostics | G2 | §8 |
 | Open | [#107](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/107) | Fresh-checkout reproduction of data prep, baseline, CNN and report | G4 | §10 |
 | Open | [#108](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/108) | Decide and record the presentation machine; verify container + venue path there | G4 | §10 |
@@ -97,8 +97,11 @@ reused: a correction goes into a new version.
 2. Add what only the owner knows, if it can still be recovered: the demo clip counts,
    the own-voice clip's score on the day, the prompt author and the presenting laptop's
    architecture (#108, #109), and the `dataset.zip` mirror URL (#112, §2).
-3. Open for later: the EDA work (#6), the rest of the fresh-checkout reproduction (#107)
-   and the model card's open items (#110).
+3. Open for later: the rest of the fresh-checkout reproduction (#107) and the model
+   card's open items (#110).
+4. Before any new model: training that cannot use silence
+   ([research backlog](docs/research-backlog.md), item 4), because of the #6 result
+   (24 December, see the decisions table).
 
 ## 1. Repository and environment
 
@@ -147,11 +150,11 @@ Depends on: data access.
 - [ ] Audit exact duplicates, speaker overlap across official partitions and mapped original source overlap. Partly covered: speaker disjointness across splits is asserted at manifest build (`assert_speakers_disjoint_across_splits`) and original source overlap is unaudited (`docs/data.md`; deviation register, D2). **2026-12-16:** the exact-duplicate check is done: all 121,461 manifest checksums are different, so no two files are byte-identical within or across partitions. The same audio encoded differently would not be found this way.
 - [ ] Define the response to each overlap: preserve official protocol reporting, add a clearly labeled clean subset where appropriate, and disclose unresolved limitations.
 - [x] Keep all windows, transformed copies and derived features assigned to their original recording and partition. Enforced by preprocessing (`window_spans`, `clip_id` tracking) and the evaluation pipeline (split-before-transform, per-clip aggregation).
-- [ ] Inspect class counts, attack counts, duration distributions, sample rates, channels, silence and clipping ([#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6)).
-- [ ] Audit whether duration, padding, silence or file processing differs systematically between classes ([#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6)). Measure per-clip leading/trailing non-speech with the same frozen rule as the [#34](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/34) trim condition; use train/development only.
-- [ ] Shortcut-only baseline: LR on duration + leading/trailing silence only, fit on train and reported as an EER on `dev_select` ([#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6)). Report it next to the real models.
-- [ ] Create SQL queries for partition counts, label balance and experiment metadata.
-- [ ] Save EDA figures and an exclusion report with reasons.
+- [x] Inspect class counts, attack counts, duration distributions, sample rates, channels, silence and clipping ([#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6)). **Done 2026-12-24:** `reports/data_exploration.md`. Silence and clipping on train and development only.
+- [x] Audit whether duration, padding, silence or file processing differs systematically between classes ([#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6)). Measure per-clip leading/trailing non-speech with the same frozen rule as the [#34](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/34) trim condition; use train/development only. **Done 2026-12-24:** leading silence is much shorter in A01, A03 and A04 than in bona fide clips; A02, A05 and A06 are close to bona fide.
+- [x] Shortcut-only baseline: LR on duration + leading/trailing silence only, fit on train and reported as an EER on `dev_select` ([#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6)). Report it next to the real models. **Done 2026-12-24:** EER 31.81% on `dev_select` (95% interval 26.91% to 35.05%); comparison in `docs/data.md`.
+- [x] Create SQL queries for partition counts and label balance. **Done 2026-12-24:** `src/voice_detector/sql/catalog_counts.sql`. Queries over experiment metadata are not done, because experiment records are not in SQLite (#54, deviation D3).
+- [x] Save EDA figures and an exclusion report with reasons. **Done 2026-12-24:** `reports/data_exclusions.md`; the figures stay local.
 - [x] Freeze a documented stratified subset before inspecting model scores if full processing is infeasible. **N/A:** the full 121,461-clip dataset was processed, so no subset was needed.
 
 **Done when:** manifest checks pass, exclusions are traceable and EDA identifies the main data limitations. Record the manifest hash used for experiments.
@@ -218,7 +221,7 @@ Depends on: model development complete.
 - [x] Rehearse the whole freeze → score → metrics → report pipeline on `dev_select` with the LR bundle before the real freeze. No evaluation data is used.
 - [x] Freeze LR, clean CNN and augmented CNN bundles (plus every declared seed), score direction, thresholds, membership, conditions, metrics, slices and the report template/outline before inspection.
 - [x] Implement DRAFT/FROZEN/SCORED/REPORTED records, hash validation and refusal of silent result overwrite; a YAML Boolean is insufficient.
-- [x] Verify no final test data was used to fit scalers, select checkpoints, calibrate outputs or choose thresholds. (Evaluation protocol enforced by freeze/score pipeline; all fitting on train, selection on dev_select, thresholds on dev_threshold only.)
+- [x] Verify no final test data was used to fit scalers, select checkpoints, calibrate outputs or choose thresholds. (Evaluation protocol enforced by freeze/score pipeline; all fitting on train, selection on dev_select, thresholds on dev_threshold only.) **Corrected 2026-12-24:** checkpoints were selected on `dev_select`, but the deployed-model choice used all development speakers, including `dev_threshold` (deviation register). No evaluation data was involved.
 - [x] Generate clip level predictions on the locked ASVspoof 2019 LA evaluation set. (R6, 2026-10-18; `docs/evaluation-results-g2.md`)
 - [x] Report EER, macro F1, balanced accuracy, ROC AUC, class counts and confusion matrices. (R7)
 - [x] Report human false positive rate and synthetic detection rate at the development chosen threshold. Treat the proposed 5% development false alarm target as a target, not a test guarantee.
@@ -328,7 +331,7 @@ ASVspoof 2021 DF/WaveFake, frozen audio transformers, LSTM/extra classifiers, cl
 
 ## Final acceptance checklist
 
-- [ ] Real data and cleaning are documented and auditable. **Waived: W1 (owner, 2026-12-16).** Provenance, checksums, counts and the exact-duplicate check are done; the EDA and exclusion report, silence audit, shortcut-only baseline and SQL queries are not.
+- [ ] Real data and cleaning are documented and auditable. **Waived: W1 (owner, 2026-12-16).** Provenance, checksums, counts and the exact-duplicate check are done; the EDA and exclusion report, silence audit, shortcut-only baseline and SQL queries were not. They were added after the release (#6, 2026-12-24); the waiver stands for `v0.1.0`.
 - [ ] Baseline and CNN comparisons are reproducible. **Waived: W2 (owner, 2026-12-16).** Data preparation and the LR baseline were reproduced from a fresh checkout, except for an exact match on the threshold; the CNNs and the locked re-score were not.
 - [x] Locked unfamiliar attack evaluation and a controlled robustness study are complete. (R7 REPORTED; 5 conditions × 5 bundles; per-attack tables.)
 - [x] Missing transfer or optional experiments are explicitly disclosed. (Deviation register: 2021 DF, wav2vec2, calibration, cloud all disclosed.)
@@ -416,3 +419,5 @@ the tag, because a commit cannot contain its own hash.
 | 16 December 2026 | **Deviations D1-D4 recorded** (owner): no PCA or clustering views (#36); the organizers' source maps not used; experiment records not in SQLite (#54); no error review by duration and no example failures (#85) | Each proposal commitment is disclosed as not delivered, with its effect on the claims | See the deviation register |
 | 16 December 2026 | **Release choices** (owner): tag `v0.1.0`; code licence Apache-2.0; the model bundle stays private and only checksums are published (#110); release with the serving code review still open (#89) | The licence covers the code and documentation here, not the ASVspoof data or the model bundle. The missing review is listed as a known limitation | Verify the release commit, then tag on the owner's go-ahead |
 | 16 December 2026 | **Released** (owner): `v0.1.0` tagged on `cff02b4` and published after CI and the Linux VM check passed on that commit | Phase 1 is closed with three waivers and four deviations. #111 closed; #6, #89, #107-#110 and #112 stay open | Corrections go into a new version, never a moved tag |
+| 24 December 2026 | **Data exploration result** (#6): duration and edge silence alone separate the classes better than chance (EER 31.81% on `dev_select`, 95% interval 26.91% to 35.05%). The owner accepted what each possible result would change [before the run](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6#issuecomment-8029785345) | Training that cannot use silence (research backlog item 4) comes before any new model. `v0.1.0`, its threshold and waiver W1 do not change. The result covers A01 to A06 only and does not show how much the CNN relies on silence | Add the evidence to #84 |
+| 24 December 2026 | **Focused review of training, evaluation and claims** (two independent Claude reviewers on `7e8bb7e`): no published number was found wrong and no evaluation data reached a CNN decision. Two deviations were found: the deployed-model choice used the speakers reserved for the threshold, and the training crop did not change between epochs | Both are in the deviation register. Wording in the results, model card, decision record and multi-model design is corrected. No result value changes | Close the gaps in the freeze before the next locked run |

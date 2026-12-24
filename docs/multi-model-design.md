@@ -22,7 +22,7 @@ Two branches are implemented in `src/voice_detector/`; one of them is served.
 | Branch | Representation | Classifier | Served |
 | --- | --- | --- | --- |
 | Baseline | 20 MFCC + first-order deltas, mean and std pooling → 80-dim | `StandardScaler` + `LogisticRegression`, `class_weight: balanced` | No |
-| CNN | 64-bin log-Mel, 398 frames per 4 s window | `CompactMelCNN`: conv 16/32/64 with BN + ReLU + max-pool, adaptive average pool, `Linear(64, 2)` — 23,650 parameters | Yes |
+| CNN | 64-bin log-Mel, 401 frames per 4 s window | `CompactMelCNN`: conv 16/32/64 with BN + ReLU + max-pool, adaptive average pool, `Linear(64, 2)` — 23,650 parameters | Yes |
 
 **The two branches share an audio input contract, not a preprocessing specification.** Decode, resample to 16 kHz, mono conversion and clip and window identity are common. Below that they diverge, and the difference matters for anything that proposes a third front-end.
 
@@ -40,7 +40,7 @@ A third front-end therefore gets its own version string and its own declared pad
 
 The served candidate is `cnn_augmented_seed1` at threshold −1.2519543. It scores 11.77% EER on unseen attacks (95% CI 10.28–13.04) and 3.70% on known algorithms (2.76–4.82). Score direction is frozen project-wide as `higher_more_spoof`, and each family declares its own window-to-clip rule — `mean_window_decision_function` for the baseline, `mean_window_logit` for the CNN.
 
-**One correction to the source proposal.** It states 399 frames for a 4-second segment. The code gives 398: `(64000 − 400) // 160 + 1`. Everything else it says about the current branches matches the repository.
+**One correction to the source proposal.** It states 399 frames for a 4-second segment. The spectrogram has 401: the transform is centred, so the width is `1 + 64000 // 160`. *Corrected 2026-12-24:* this page said 398, which is the nominal, non-centred count in `cnn_dataset.py`. Everything else the proposal says about the current branches matches the repository.
 
 ## Goals and non-goals
 
@@ -145,7 +145,7 @@ Both follow the `preprocessing.version` precedent: bumping any value bumps the v
 
 Extraction is the expensive step on CPU, so it is cached and the cache is content-addressed, reusing the `preprocessing_fingerprint` and `feature_cache_key` pattern in `features.py`.
 
-- **Fingerprint inputs.** `embedding_fingerprint` hashes, in a fixed order: the preprocessing fingerprint of the front-end in use; the split’s content digest; the encoder id, checkpoint revision and weights checksum; the layer selection; the pooling mode; the output dtype; the normalisation mode and the identity of the split its statistics were fitted on; the padding and window policy; and the package version. Anything that can change a float in the shard is in the hash, or the cache is unsound.
+- **Fingerprint inputs.** `embedding_fingerprint` hashes, in a fixed order: the preprocessing fingerprint of the front-end in use; the split’s content digest; the encoder id, checkpoint revision and weights checksum; the layer selection; the pooling mode; the output dtype; the normalisation mode and the identity of the split its statistics were fitted on; the padding and window policy; the test condition, with its transform settings, seed and codec version; any training augmentation; a hash of the normalisation statistics; and the package version. Anything that can change a float in the shard is in the hash, or the cache is unsound. *Corrected 2026-12-24:* the first version of this list left out the condition, the augmentation and the statistics hash, so clean and noisy embeddings of one split would have shared a key. The architecture plan’s cache-key rule already required them.
 - **The content digest is role-independent**, as `features._CONTENT_FIELDS` already is: clip id, label, official split and audio checksum, and deliberately not `development_role`. Reservation roles do not change a single float, so freezing or revising them must not invalidate every cached shard. The full manifest hash is recorded in the sidecar for provenance, not mixed into the key.
 - **Path.** `artifacts/embeddings/<encoder>/<key>/<split>.npz` — the array, the per-window clip index and a sidecar `meta.json` holding every fingerprint input in full, plus the manifest hash, git commit, dependency versions, torch version, device and the wall-clock cost of extraction.
 - **Loading refuses on mismatch.** A reader recomputes the fingerprint from the config it was handed and raises if it differs from `meta.json`, in the style of the `expected_bundle_hash` tripwire in `configs/serving.yaml`. A silently stale shard is the one failure mode that would corrupt every downstream number without any test going red.
@@ -288,12 +288,12 @@ This document is the design record only; no code implements it. When building st
 **New files**
 
 - `src/voice_detector/embeddings/__init__.py`
-- `src/voice_detector/embeddings/base.py` — the `EmbeddingExtractor` protocol, an `EmbeddingSpec` carrying every value that can change a float (encoder id, checkpoint revision, weights checksum, layer, pooling, dtype, normalisation and the split its statistics were fitted on, padding and window policy), the batch type, and a name-keyed registry.
+- `src/voice_detector/embeddings/base.py` — the `EmbeddingExtractor` protocol, an `EmbeddingSpec` carrying every value that can change a float (encoder id, checkpoint revision, weights checksum, layer, pooling, dtype, normalisation with the split and hash of its statistics, padding and window policy, test condition and augmentation with their settings and seed), the batch type, and a name-keyed registry.
 - `src/voice_detector/embeddings/cache.py` — `embedding_fingerprint`, `embedding_cache_key` over a role-independent content digest, canonical content hashing, shard read and write, mirroring `features.py`.
 - `src/voice_detector/heads/__init__.py`
 - `src/voice_detector/heads/base.py` — the `ClassifierHead` and `ClipAggregator` protocols and their aggregation-rule constant.
 - `configs/embeddings.yaml` — `version: embeddings-v1`, one `wavlm_base` entry, `retain_frames: false`, an explicit padding policy of its own, and the cross-host numerical tolerance.
-- `tests/test_embedding_cache.py` — the key is stable across runs and processes; it changes when any single fingerprint input changes, one parameterised case per input; it does **not** change when `development_role` does; a synthetic shard round-trips to the same canonical content hash; a reader raises when `meta.json` disagrees with the config it was handed.
+- `tests/test_embedding_cache.py` — the key is stable across runs and processes; it changes when any single fingerprint input changes, one parameterised case per input, including the test condition; it does **not** change when `development_role` does; a synthetic shard round-trips to the same canonical content hash; a reader raises when `meta.json` disagrees with the config it was handed.
 - `tests/test_embedding_protocols.py` — an in-memory fake extractor and fake head satisfy the protocols; scores come back oriented `higher_more_spoof`; the clip aggregator reduces known window scores to the expected float64 clip score.
 
 **Changed files**
