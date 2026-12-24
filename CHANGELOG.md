@@ -84,6 +84,13 @@ was retrained, and no published bundle, hash or result changed.
 - The report's EER intervals sort the scores once and weight clips by their speaker's
   draw count, instead of repeating the clips for every resample. The values are the same;
   the step is much faster on large test sets.
+- Evaluation settings can declare slices on clip tags (dataset, codec, vocoder), for a test
+  set that combines datasets. They make an `evaluation-v2` freeze record, whose report adds
+  an interval by source recording where every clip has one and leaves blank resamples out of
+  the percentiles. `evaluation-v1` records are read and reported as before. The evaluation
+  commands refuse to load an `evaluation-v2` record until they can read the tags.
+- A slice filter key the report does not know is now refused instead of being ignored, as
+  are repeated keys in the evaluation settings and a spec that declares no slices.
 
 ## 0.1.0 - 2026-12-16
 

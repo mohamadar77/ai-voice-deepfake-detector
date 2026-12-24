@@ -31,8 +31,31 @@ from voice_detector.hashing import hash_directory  # noqa: F401 - re-exported fo
 from voice_detector.manifest import compute_manifest_hash, git_commit, package_version
 from voice_detector.metrics import METRICS_VERSION
 from voice_detector.scoring import DECISION_RULE, SCORE_DIRECTION
+from voice_detector.tags import FILTER_FIELDS
 
 EVALUATION_SCHEMA_VERSION = "evaluation-v1"
+# A record whose slices select on clip tags. Code that only knows v1 refuses it,
+# instead of ignoring the filters and reporting pooled numbers under a slice name.
+TAG_SLICE_SCHEMA_VERSION = "evaluation-v2"
+_SUPPORTED_SCHEMA_VERSIONS = (EVALUATION_SCHEMA_VERSION, TAG_SLICE_SCHEMA_VERSION)
+
+_TAG_FILTER_KEYS = ("where", "spoof_where")
+_TAG_SLICE_KEYS = {"slice_id", "description", "where", "spoof_where", "attack_ids"}
+# Every top-level key of a tag-slice spec, so that a misspelt one is not skipped.
+_TAG_SPEC_KEYS = {
+    "version",
+    "declared_on",
+    "metrics_version",
+    "score_direction",
+    "decision_rule",
+    "clip_tags",
+    "primary_slice",
+    "tag_slices",
+    "bootstrap",
+    "conditions",
+    "dev_parity",
+    "candidates",
+}
 
 
 class FreezeState(StrEnum):
@@ -108,9 +131,16 @@ class FreezeRecord:
     package_version: str
     predictions_hash: str | None = None
     report_hash: str | None = None
+    # ``evaluation-v2`` only. Left out of the record when unset, so that a v1
+    # record keeps its content and identity.
+    clip_tags_sha256: str | None = None
+    primary_slice: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         d = asdict(self)
+        for name in ("clip_tags_sha256", "primary_slice"):
+            if d[name] is None:
+                del d[name]
         d["candidates"] = [c.as_dict() for c in self.candidates]
         d["slices"] = [s.as_dict() for s in self.slices]
         d["bootstrap"] = self.bootstrap.as_dict()
@@ -207,9 +237,189 @@ def _build_slices_from_config(config: dict[str, Any]) -> list[SliceDefinition]:
     return slices
 
 
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and value.strip() != ""
+
+
+def _is_text_list(value: Any) -> bool:
+    return isinstance(value, list) and bool(value) and all(_is_text(v) for v in value)
+
+
+def _is_sha256(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and not set(value) - set("0123456789abcdef")
+
+
+def _filter_identity(clip_filter: Mapping[str, Any]) -> str:
+    """The clips a tag filter selects, written the same way for any value order."""
+
+    return json.dumps(
+        {
+            key: {field: sorted(set(v)) for field, v in value.items()}
+            if isinstance(value, Mapping)
+            else sorted(set(value))
+            for key, value in clip_filter.items()
+        },
+        sort_keys=True,
+    )
+
+
+def _check_tag_slice_set(
+    slices: Sequence[SliceDefinition], primary_slice: Any
+) -> None:
+    """Refuse a set of tag slices where one name could stand for another's clips."""
+
+    if not slices:
+        raise ValueError("a tag-slice record needs at least one tag slice")
+    by_id: dict[str, str] = {}
+    by_filter: dict[str, str] = {}
+    for s in slices:
+        if not _is_text(s.slice_id):
+            raise ValueError(f"slice_id must be a non-empty string, got {s.slice_id!r}")
+        if s.slice_id in by_id:
+            raise ValueError(f"duplicate slice_id: {s.slice_id!r}")
+        identity = _filter_identity(s.clip_filter)
+        if identity in by_filter:
+            raise ValueError(
+                f"slices {by_filter[identity]!r} and {s.slice_id!r} have the same filter"
+            )
+        by_id[s.slice_id] = identity
+        by_filter[identity] = s.slice_id
+    if primary_slice not in by_id:
+        raise ValueError(f"primary_slice must name one of the tag slices, got {primary_slice!r}")
+
+
+def _check_tag_record(record: FreezeRecord) -> None:
+    """Check a loaded ``evaluation-v2`` record as strictly as one being built."""
+
+    if not _is_sha256(record.clip_tags_sha256):
+        raise ValueError("an evaluation-v2 record needs the 64-character clip_tags_sha256")
+    for s in record.slices:
+        where = f"slice {s.slice_id!r}"
+        if s.partition != "evaluation" or s.bonafide_pool != "same_partition":
+            raise ValueError(f"{where}: tag slices read the evaluation partition with no pool")
+        unknown = sorted(set(s.clip_filter) - {*_TAG_FILTER_KEYS, "attack_ids"})
+        if unknown:
+            raise ValueError(f"{where}: unknown filter key(s) {unknown}")
+        for key, value in s.clip_filter.items():
+            if key == "attack_ids":
+                valid = _is_text_list(value)
+            else:
+                valid = (
+                    isinstance(value, dict)
+                    and bool(value)
+                    and not set(value) - set(FILTER_FIELDS)
+                    and all(_is_text_list(v) for v in value.values())
+                )
+            if not valid:
+                raise ValueError(f"{where}: {key} is empty or malformed")
+    _check_tag_slice_set(record.slices, record.primary_slice)
+
+
+def _build_tag_slices(config: dict[str, Any]) -> list[SliceDefinition]:
+    """Slices that select on clip tags, checked against the declared values.
+
+    ``where`` restricts both classes; ``spoof_where`` and ``attack_ids`` restrict
+    spoof clips only. Every slice is read on the evaluation partition with no added
+    bona fide pool, which would ignore ``where``.
+    """
+
+    mixed = [key for key in ("attack_groups", "duration_bins") if config.get(key)]
+    if mixed:
+        raise ValueError(
+            f"a tag-slice spec declares its slices in tag_slices only, not {mixed}: "
+            "other slices would pool the datasets of a combined manifest"
+        )
+    unknown = sorted(set(config) - _TAG_SPEC_KEYS)
+    if unknown:
+        raise ValueError(f"unknown setting(s) in a tag-slice spec: {unknown}")
+    if config.get("version") != TAG_SLICE_SCHEMA_VERSION:
+        raise ValueError(f"a tag-slice spec must say version: {TAG_SLICE_SCHEMA_VERSION}")
+    if not config.get("conditions"):
+        raise ValueError("a tag-slice spec must list its conditions")
+
+    clip_tags = config.get("clip_tags")
+    if not isinstance(clip_tags, dict) or not _is_sha256(clip_tags.get("sha256")):
+        raise ValueError("clip_tags.sha256 must be the 64-character hash of the clip tags")
+    allowed = clip_tags.get("values")
+    if not isinstance(allowed, dict):
+        raise ValueError("clip_tags.values must map each field to its values")
+    unknown = sorted(set(allowed) - {*FILTER_FIELDS, "attack_id"})
+    if unknown:
+        raise ValueError(f"unknown clip_tags.values field(s): {unknown}")
+    for field, values in allowed.items():
+        if not _is_text_list(values):
+            raise ValueError(
+                f"clip_tags.values.{field} must be a list of non-empty strings; "
+                "quote values such as no, null or 07"
+            )
+    if not isinstance(config["tag_slices"], list) or not config["tag_slices"]:
+        raise ValueError("tag_slices must be a non-empty list")
+
+    def check_values(slice_id: str, field: str, values: Any) -> list[str]:
+        if not isinstance(values, list) or not values:
+            raise ValueError(f"slice {slice_id!r}: {field} needs a non-empty list")
+        undeclared = [v for v in values if v not in allowed.get(field, [])]
+        if undeclared:
+            raise ValueError(
+                f"slice {slice_id!r}: {field} value(s) {undeclared} are not in clip_tags.values"
+            )
+        return list(values)
+
+    slices: list[SliceDefinition] = []
+    for entry in config["tag_slices"]:
+        slice_id = entry["slice_id"]
+        unknown = sorted(set(entry) - _TAG_SLICE_KEYS)
+        if unknown:
+            raise ValueError(f"slice {slice_id!r}: unknown key(s) {unknown}")
+
+        clip_filter: dict[str, Any] = {}
+        for key in _TAG_FILTER_KEYS:
+            if key not in entry:
+                continue
+            wanted = entry[key]
+            if not isinstance(wanted, dict) or not wanted:
+                raise ValueError(f"slice {slice_id!r}: {key} needs a field-to-values mapping")
+            unknown = sorted(set(wanted) - set(FILTER_FIELDS))
+            if unknown:
+                raise ValueError(f"slice {slice_id!r}: unknown {key} field(s) {unknown}")
+            clip_filter[key] = {
+                field: check_values(slice_id, field, values) for field, values in wanted.items()
+            }
+        if "attack_ids" in entry:
+            clip_filter["attack_ids"] = check_values(slice_id, "attack_id", entry["attack_ids"])
+
+        slices.append(SliceDefinition(
+            slice_id=slice_id,
+            description=entry.get("description", slice_id),
+            clip_filter=clip_filter,
+            bonafide_pool="same_partition",
+            partition="evaluation",
+        ))
+
+    _check_tag_slice_set(slices, config.get("primary_slice"))
+    return slices
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """``safe_load`` keeps the last of two equal keys; this refuses them."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        seen: set[Any] = set()
+        for key_node, _value in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = self.construct_object(key_node, deep=True)
+            if key in seen:
+                raise ValueError(
+                    f"duplicate key {key!r} at line {key_node.start_mark.line + 1}"
+                )
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 def load_evaluation_spec(path: Path) -> dict[str, Any]:
     with open(path) as fh:
-        return yaml.safe_load(fh)
+        return yaml.load(fh, Loader=_UniqueKeyLoader)
 
 
 def compute_config_hashes(config_dir: Path) -> dict[str, str]:
@@ -241,11 +451,24 @@ def create_draft(
         method=bootstrap_raw["method"],
     )
 
-    slices = _build_slices_from_config(evaluation_spec)
+    tag_only = [key for key in ("clip_tags", "primary_slice") if key in evaluation_spec]
+    clip_tags_sha256 = primary_slice = None
+    if "tag_slices" in evaluation_spec:
+        schema_version = TAG_SLICE_SCHEMA_VERSION
+        slices = _build_tag_slices(evaluation_spec)
+        clip_tags_sha256 = evaluation_spec["clip_tags"]["sha256"]
+        primary_slice = evaluation_spec["primary_slice"]
+    elif tag_only or evaluation_spec.get("version") == TAG_SLICE_SCHEMA_VERSION:
+        raise ValueError("this spec is for tag slices but has no tag_slices list")
+    else:
+        schema_version = EVALUATION_SCHEMA_VERSION
+        slices = _build_slices_from_config(evaluation_spec)
+        if not slices:
+            raise ValueError("the spec declares no slices")
     conditions = list(evaluation_spec.get("conditions", ["clean"]))
 
     record = FreezeRecord(
-        schema_version=EVALUATION_SCHEMA_VERSION,
+        schema_version=schema_version,
         state=FreezeState.DRAFT.value,
         created_utc=_now_utc(),
         frozen_utc=None,
@@ -262,6 +485,8 @@ def create_draft(
         decision_rule=DECISION_RULE,
         git_commit=git_commit(),
         package_version=package_version(),
+        clip_tags_sha256=clip_tags_sha256,
+        primary_slice=primary_slice,
     )
 
     _validate_conventions(record)
@@ -327,11 +552,25 @@ def mark_reported(record: FreezeRecord, report_hash: str) -> FreezeRecord:
     )
 
 
-def validate_freeze_record(raw: Mapping[str, Any]) -> FreezeRecord:
-    if raw.get("schema_version") != EVALUATION_SCHEMA_VERSION:
+def validate_freeze_record(
+    raw: Mapping[str, Any], *, allow_tag_slices: bool = False
+) -> FreezeRecord:
+    """Rebuild a record, refusing one this code or this caller cannot handle.
+
+    An ``evaluation-v2`` record is loaded only with ``allow_tag_slices``, which a
+    caller passes once it reads and checks the clip tags. Without that, a command
+    would change the record's state and only then fail.
+    """
+
+    if raw.get("schema_version") not in _SUPPORTED_SCHEMA_VERSIONS:
         raise ValueError(
             f"unsupported schema_version: {raw.get('schema_version')!r}, "
-            f"expected {EVALUATION_SCHEMA_VERSION!r}"
+            f"expected one of {_SUPPORTED_SCHEMA_VERSIONS}"
+        )
+    if raw["schema_version"] == TAG_SLICE_SCHEMA_VERSION and not allow_tag_slices:
+        raise ValueError(
+            f"this command cannot handle {TAG_SLICE_SCHEMA_VERSION} records yet: "
+            "their report needs the clip tags"
         )
     try:
         state = FreezeState(raw["state"])
@@ -345,6 +584,13 @@ def validate_freeze_record(raw: Mapping[str, Any]) -> FreezeRecord:
         SliceDefinition(**s) for s in raw.get("slices", [])
     ]
     bootstrap = BootstrapSpec(**raw["bootstrap"])
+    if raw["schema_version"] == EVALUATION_SCHEMA_VERSION:
+        tagged = [s.slice_id for s in slices if set(_TAG_FILTER_KEYS) & set(s.clip_filter)]
+        if tagged or "clip_tags_sha256" in raw or "primary_slice" in raw:
+            raise ValueError(
+                "tag slices and tag fields need schema_version "
+                f"{TAG_SLICE_SCHEMA_VERSION!r} (slices selecting on tags: {tagged})"
+            )
 
     record = FreezeRecord(
         schema_version=raw["schema_version"],
@@ -366,7 +612,11 @@ def validate_freeze_record(raw: Mapping[str, Any]) -> FreezeRecord:
         package_version=raw.get("package_version", "unknown"),
         predictions_hash=raw.get("predictions_hash"),
         report_hash=raw.get("report_hash"),
+        clip_tags_sha256=raw.get("clip_tags_sha256"),
+        primary_slice=raw.get("primary_slice"),
     )
+    if record.schema_version == TAG_SLICE_SCHEMA_VERSION:
+        _check_tag_record(record)
     _validate_conventions(record)
     return record
 
@@ -453,7 +703,7 @@ def save_freeze_record(record: FreezeRecord, path: Path) -> Path:
     return path
 
 
-def load_freeze_record(path: Path) -> FreezeRecord:
+def load_freeze_record(path: Path, *, allow_tag_slices: bool = False) -> FreezeRecord:
     with open(path) as fh:
         raw = json.load(fh)
-    return validate_freeze_record(raw)
+    return validate_freeze_record(raw, allow_tag_slices=allow_tag_slices)

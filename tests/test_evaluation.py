@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import itertools
+import json
 from pathlib import Path
 
 import pytest
 from conftest import manifest_row
 
+from voice_detector.eval_report import _add_bonafide_pool, _filter_by_slice
 from voice_detector.evaluation import (
     EVALUATION_SCHEMA_VERSION,
+    TAG_SLICE_SCHEMA_VERSION,
     BootstrapSpec,
     CandidateDeclaration,
     FreezeRecord,
     FreezeState,
     SliceDefinition,
+    create_draft,
+    freeze_identity_hash,
     freeze_record,
+    load_evaluation_spec,
     load_freeze_record,
     mark_reported,
     mark_scored,
@@ -23,6 +32,7 @@ from voice_detector.evaluation import (
     verify_freeze_against_artifacts,
 )
 from voice_detector.metrics import METRICS_VERSION
+from voice_detector.prediction_store import PredictionRow
 from voice_detector.scoring import DECISION_RULE, SCORE_DIRECTION
 
 
@@ -271,3 +281,204 @@ class TestSliceDefinitions:
             assert bins[i]["upper"] == bins[i + 1]["lower"], (
                 f"gap between bin {bins[i]['bin_id']} and {bins[i + 1]['bin_id']}"
             )
+
+
+def _tag_spec() -> dict:
+    return {
+        "version": "evaluation-v2",
+        "bootstrap": _bootstrap().as_dict(),
+        "conditions": ["clean"],
+        "primary_slice": "vcc",
+        "clip_tags": {
+            "sha256": "a" * 64,
+            "values": {
+                "source": ["asvspoof", "vcc2018"],
+                "codec": ["nocodec", "mp3_low"],
+                "vocoder": ["neural"],
+                "attack_id": ["A07", "A16"],
+            },
+        },
+        "tag_slices": [
+            {"slice_id": "vcc", "where": {"source": ["vcc2018"]}},
+            {"slice_id": "pooled", "description": "Everything"},
+            {
+                "slice_id": "unseen_neural",
+                "where": {"source": ["asvspoof"]},
+                "spoof_where": {"vocoder": ["neural"]},
+                "attack_ids": ["A07"],
+            },
+        ],
+    }
+
+
+def _draft_from(spec: dict, tmp_path: Path) -> FreezeRecord:
+    rows = [manifest_row("clip1", speaker_id="SPK1", official_split="evaluation")]
+    return create_draft([_candidate()], rows, tmp_path, evaluation_spec=spec)
+
+
+class TestTagSliceRecord:
+    def test_tag_slices_make_a_v2_record_that_round_trips(self, tmp_path: Path):
+        frozen = freeze_record(_draft_from(_tag_spec(), tmp_path))
+
+        assert frozen.schema_version == TAG_SLICE_SCHEMA_VERSION == "evaluation-v2"
+        assert [s.slice_id for s in frozen.slices] == ["vcc", "pooled", "unseen_neural"]
+        assert {(s.partition, s.bonafide_pool) for s in frozen.slices} == {
+            ("evaluation", "same_partition")
+        }
+        assert frozen.slices[1].clip_filter == {}
+        assert frozen.slices[2].clip_filter == {
+            "where": {"source": ["asvspoof"]},
+            "spoof_where": {"vocoder": ["neural"]},
+            "attack_ids": ["A07"],
+        }
+
+        assert (frozen.clip_tags_sha256, frozen.primary_slice) == ("a" * 64, "vcc")
+
+        path = save_freeze_record(frozen, tmp_path / "freeze.json")
+        assert load_freeze_record(path, allow_tag_slices=True) == frozen
+
+    def test_a_caller_that_cannot_read_tags_does_not_load_the_record(self, tmp_path: Path):
+        """The commands must fail before they can change the record's state."""
+
+        frozen = freeze_record(_draft_from(_tag_spec(), tmp_path))
+        path = save_freeze_record(frozen, tmp_path / "freeze.json")
+        with pytest.raises(ValueError, match="cannot handle evaluation-v2"):
+            load_freeze_record(path)
+
+    def test_a_spec_without_tag_slices_stays_v1(self, tmp_path: Path):
+        spec = {
+            "bootstrap": _bootstrap().as_dict(),
+            "duration_bins": [{"bin_id": "all", "lower": 0, "upper": None,
+                               "upper_inclusive": False}],
+        }
+        draft = _draft_from(spec, tmp_path)
+        assert draft.schema_version == "evaluation-v1"
+        assert "clip_tags_sha256" not in draft.as_dict()
+
+    @pytest.mark.parametrize(
+        ("extra", "message"),
+        [
+            ({}, "no slices"),
+            ({"primary_slice": "vcc"}, "no tag_slices"),
+            ({"clip_tags": {}}, "no tag_slices"),
+            ({"version": "evaluation-v2"}, "no tag_slices"),
+        ],
+    )
+    def test_a_spec_that_would_freeze_no_slices_is_refused(
+        self, tmp_path: Path, extra: dict, message: str
+    ):
+        spec = {"bootstrap": _bootstrap().as_dict(), **extra}
+        with pytest.raises(ValueError, match=message):
+            _draft_from(spec, tmp_path)
+
+    def test_a_repeated_setting_is_refused(self, tmp_path: Path):
+        path = tmp_path / "spec.yaml"
+        path.write_text(
+            "tag_slices:\n- slice_id: a\n  where: {source: [x]}\n  where: {codec: [y]}\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="duplicate key 'where' at line 4"):
+            load_evaluation_spec(path)
+
+    @pytest.mark.parametrize(
+        ("change", "message"),
+        [
+            (lambda s: s.update(duration_bins=[{"bin_id": "x"}]), "tag_slices only"),
+            (lambda s: s.update(attack_groups={"g": {}}), "tag_slices only"),
+            (lambda s: s["clip_tags"].update(sha256="A" * 64), "sha256"),
+            (lambda s: s.pop("clip_tags"), "sha256"),
+            (lambda s: s["clip_tags"]["values"].update(speaker=["x"]), "clip_tags.values"),
+            (lambda s: s.update(primary_slice="nope"), "primary_slice"),
+            (lambda s: s["tag_slices"].append({"slice_id": "vcc"}), "duplicate"),
+            (lambda s: s["tag_slices"][0].update(spoof_were={}), "unknown key"),
+            (lambda s: s["tag_slices"][0].update(where={"speaker": ["x"]}), "where field"),
+            (lambda s: s["tag_slices"][0].update(where={"source": ["vcc2019"]}), "vcc2019"),
+            (lambda s: s["tag_slices"][0].update(where={"source": "vcc2018"}), "non-empty list"),
+            (lambda s: s["tag_slices"][0].update(spoof_where={}), "mapping"),
+            (lambda s: s["tag_slices"][2].update(attack_ids=["A99"]), "A99"),
+            (lambda s: s["tag_slices"][2].update(spoof_where={"vocoder": ["x"]}), "clip_tags"),
+            (lambda s: s.update(tag_slice=s.pop("tag_slices")), "no tag_slices"),
+            (lambda s: s.update(condtions=s.pop("conditions")), "unknown setting"),
+            (lambda s: s.pop("conditions"), "conditions"),
+            (lambda s: s.update(version="evaluation-v1"), "version"),
+            (lambda s: s.update(tag_slices=[]), "non-empty list"),
+            (lambda s: s["tag_slices"][1].update(slice_id=None), "slice_id"),
+            (lambda s: s["clip_tags"]["values"].update(codec="nocodec mp3_low"), "codec must"),
+            (lambda s: s["clip_tags"]["values"].update(vocoder=[False]), "vocoder must"),
+            (lambda s: s["clip_tags"]["values"].update(attack_id=[None]), "attack_id must"),
+            (lambda s: s["tag_slices"].append({"slice_id": "forgot_where"}), "same filter"),
+            (
+                lambda s: s["tag_slices"].append(
+                    {"slice_id": "copied", "where": {"source": ["vcc2018", "vcc2018"]}}
+                ),
+                "same filter",
+            ),
+        ],
+    )
+    def test_a_faulty_spec_is_refused(self, tmp_path: Path, change, message: str):
+        spec = copy.deepcopy(_tag_spec())
+        change(spec)
+        with pytest.raises(ValueError, match=message):
+            _draft_from(spec, tmp_path)
+
+    def test_a_v1_record_may_not_select_on_tags(self, tmp_path: Path):
+        raw = _draft_from(_tag_spec(), tmp_path).as_dict()
+        raw["schema_version"] = "evaluation-v1"
+        with pytest.raises(ValueError, match="evaluation-v2"):
+            validate_freeze_record(raw)
+
+    @pytest.mark.parametrize(
+        ("change", "message"),
+        [
+            (lambda r: r.pop("clip_tags_sha256"), "clip_tags_sha256"),
+            (lambda r: r.update(primary_slice="nope"), "primary_slice"),
+            (lambda r: r.update(slices=[]), "at least one"),
+            (lambda r: r["slices"][0].update(bonafide_pool="evaluation_all"), "no pool"),
+            (lambda r: r["slices"][0].update(partition="all"), "no pool"),
+            (lambda r: r["slices"][0]["clip_filter"].update(where={}), "empty or malformed"),
+            (lambda r: r["slices"][0]["clip_filter"].update(codec="x"), "unknown filter key"),
+            (lambda r: r["slices"][1].update(clip_filter=r["slices"][0]["clip_filter"]),
+             "same filter"),
+        ],
+    )
+    def test_a_loaded_v2_record_is_checked_too(self, tmp_path: Path, change, message: str):
+        raw = copy.deepcopy(_draft_from(_tag_spec(), tmp_path).as_dict())
+        change(raw)
+        with pytest.raises(ValueError, match=message):
+            validate_freeze_record(raw, allow_tag_slices=True)
+
+
+class TestPhase1RecordUnchanged:
+    """The locked Phase 1 record must keep its identity and its slice membership."""
+
+    def test_identity_and_the_clips_each_slice_selects(self):
+        record = load_freeze_record(Path("reports/evaluation_freeze_g2.json"))
+        assert record.schema_version == "evaluation-v1"
+        assert freeze_identity_hash(record) == (
+            "9f3ee9c2f1c185a5cbf2b62933ccacd57e48cb9c3b170e27ab476b6390ba5204"
+        )
+
+        attacks = [None] + [f"A{i:02d}" for i in range(1, 20)]
+        rows = [
+            PredictionRow(
+                clip_id=f"c{i:04d}", candidate_id="m", condition="clean", clip_score=0.5,
+                label="bonafide" if attack is None else "spoof", speaker_id="s",
+                attack_id=attack, official_split=split, duration_seconds=duration,
+                n_windows=1, threshold=0.5, decision=True,
+            )
+            for i, (split, attack, duration) in enumerate(itertools.product(
+                ["development", "evaluation"], attacks, [0.5, 1.0, 2.0, 4.0, 10.0, 12.0]
+            ))
+        ]
+        selected = {}
+        for s in record.slices:
+            got = _filter_by_slice(rows, s.clip_filter, s.partition)
+            if s.bonafide_pool != "same_partition":
+                got = _add_bonafide_pool(got, rows, s.bonafide_pool, s.partition)
+            selected[s.slice_id] = sorted(p.clip_id for p in got)
+
+        assert len(selected) == 27
+        digest = hashlib.sha256(json.dumps(selected, sort_keys=True).encode()).hexdigest()
+        assert digest == (
+            "a2118fec6f9930a5f47492f99424325e0c2ebed86ef95efce7c94f80437bc1ae"
+        )
