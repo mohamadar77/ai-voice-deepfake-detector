@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from test_bootstrap import _reference_eer_ci
 
+from voice_detector.bootstrap import grouped_eer_bootstrap
 from voice_detector.eval_report import (
     compute_report_hash,
     compute_slice_metrics,
@@ -17,6 +18,7 @@ from voice_detector.eval_report import (
 )
 from voice_detector.evaluation import (
     EVALUATION_SCHEMA_VERSION,
+    TAG_SLICE_SCHEMA_VERSION,
     BootstrapSpec,
     CandidateDeclaration,
     FreezeRecord,
@@ -26,6 +28,7 @@ from voice_detector.evaluation import (
 from voice_detector.metrics import METRICS_VERSION
 from voice_detector.prediction_store import PredictionRow
 from voice_detector.scoring import DECISION_RULE, SCORE_DIRECTION
+from voice_detector.tags import ClipTags, clip_tags_sha256
 
 
 def _pred(
@@ -332,3 +335,182 @@ def test_slice_interval_resamples_the_speakers_of_that_slice():
     )
     assert 0 < got["ci_lower"] < got["ci_upper"]
     assert got == expected.as_dict()
+
+
+def _tagged_predictions() -> tuple[list[PredictionRow], dict[str, ClipTags]]:
+    """VCC clips that link to a recording, and 2019 clips whose spoof does not.
+
+    Speakers and recordings are different groupings, so the two intervals differ.
+    There are two attacks, and development rows that have no tags.
+    """
+
+    rng = np.random.default_rng(11)
+    preds, tags = [], {}
+    for i in range(240):
+        vcc = i % 2 == 0
+        spoof = i % 4 >= 2
+        clip_id = f"DF_{i:03d}"
+        speaker = f"SPK{i // 2 % 6}"
+        recording = f"rec_{i // 4 % 9}" if vcc or not spoof else None
+        attack = ("A07" if i % 16 < 8 else "A16") if spoof else None
+        preds.append(_pred(
+            clip_id,
+            "spoof" if spoof else "bonafide",
+            float(rng.normal(0.8 if spoof else 0.2, 0.5) + (0.3 if i // 4 % 9 < 3 else 0.0)),
+            speaker_id=speaker,
+            attack_id=attack,
+        ))
+        tags[clip_id] = ClipTags(
+            speaker, attack, "vcc2018" if vcc else "asvspoof",
+            "mp3" if i % 3 else "nocodec", "neural" if spoof and i % 5 else None, recording,
+        )
+    for i in range(8):
+        preds.append(_pred(
+            f"DEV_{i}", "spoof" if i % 2 else "bonafide", 0.5, speaker_id="DEV",
+            attack_id="A01" if i % 2 else None, official_split="development",
+        ))
+    return preds, tags
+
+
+def _tag_record(filters: dict[str, dict], tags: dict[str, ClipTags]) -> FreezeRecord:
+    return dataclasses.replace(
+        _freeze(),
+        schema_version=TAG_SLICE_SCHEMA_VERSION,
+        clip_tags_sha256=clip_tags_sha256(tags),
+        primary_slice=next(iter(filters)),
+        slices=[
+            SliceDefinition(name, name, clip_filter, "same_partition", "evaluation")
+            for name, clip_filter in filters.items()
+        ],
+    )
+
+
+class TestTagSlices:
+    def test_where_restricts_both_classes_and_spoof_where_only_spoof(self):
+        preds, tags = _tagged_predictions()
+
+        def clips(clip_filter):
+            got = compute_slice_metrics(
+                preds, preds, "s", clip_filter, "same_partition", "evaluation",
+                threshold=0.5, score_direction=SCORE_DIRECTION, tags=tags,
+            )["metrics"]
+            return got["n_bonafide"], got["n_spoof"]
+
+        def count(keep):
+            chosen = [p for p in preds if p.clip_id in tags and keep(p, tags[p.clip_id])]
+            spoof = sum(p.label == "spoof" for p in chosen)
+            return len(chosen) - spoof, spoof
+
+        assert clips({"where": {"source": ["vcc2018"]}}) == count(
+            lambda p, t: t.source == "vcc2018"
+        )
+        assert clips({"spoof_where": {"vocoder": ["neural"]}}) == count(
+            lambda p, t: p.label == "bonafide" or t.vocoder == "neural"
+        )
+        assert clips(
+            {"where": {"source": ["vcc2018"], "codec": ["mp3"]}, "attack_ids": ["A07"]}
+        ) == count(
+            lambda p, t: t.source == "vcc2018"
+            and t.codec == "mp3"
+            and (p.label == "bonafide" or p.attack_id == "A07")
+        )
+
+    def test_an_unknown_filter_key_or_a_missing_tag_is_refused(self):
+        preds, tags = _tagged_predictions()
+        del tags["DF_000"]
+        kwargs = {"threshold": 0.5, "score_direction": SCORE_DIRECTION}
+        for clip_filter, given, message in [
+            ({"codec": "mp3"}, tags, "unknown slice filter"),
+            ({"where": {"codec": ["mp3"]}}, None, "none were given"),
+            ({"where": {"codec": ["mp3"]}}, tags, "DF_000"),
+            ({}, tags, "DF_000"),
+        ]:
+            with pytest.raises(ValueError, match=message):
+                compute_slice_metrics(
+                    preds, preds, "s", clip_filter, "same_partition", "evaluation",
+                    tags=given, **kwargs,
+                )
+
+    def test_report_gives_speaker_and_source_recording_intervals(self, tmp_path: Path):
+        preds, tags = _tagged_predictions()
+        record = _tag_record({
+            "vcc": {"where": {"source": ["vcc2018"]}},
+            "pooled": {},
+            "none": {"where": {"codec": ["absent"]}},
+        }, tags)
+
+        report = generate_report(
+            record, preds, output_dir=tmp_path, bootstrap_spec=record.bootstrap,
+            primary_partition="evaluation", tags=tags,
+        )
+        vcc, pooled, empty = report["results"][0]["slices"]
+
+        rows = [p for p in preds if p.clip_id in tags and tags[p.clip_id].source == "vcc2018"]
+        for key, groups in (
+            ("bootstrap_ci", [p.speaker_id for p in rows]),
+            ("bootstrap_ci_source_recording", [tags[p.clip_id].source_recording for p in rows]),
+        ):
+            # test_bootstrap checks this function against the slow way.
+            expected = grouped_eer_bootstrap(
+                [p.label for p in rows], [p.clip_score for p in rows], groups,
+                spec=record.bootstrap, finite_draws=True,
+            ).as_dict()
+            assert vcc[key] == expected, key
+            assert 0 < vcc[key]["ci_lower"] < vcc[key]["ci_upper"], key
+        # Each VCC speaker here holds one class, so some speaker draws are blank.
+        assert vcc["bootstrap_ci"]["n_valid_resamples"] < 100
+        assert vcc["bootstrap_ci_source_recording"]["n_valid_resamples"] == 100
+        # 2019 spoof clips link to no recording, so the pooled slice has no such interval.
+        assert pooled["bootstrap_ci"] is not None
+        assert pooled["bootstrap_ci_source_recording"] is None
+        assert vcc["n_clips_without_source_recording"] == 0
+        assert pooled["n_clips_without_source_recording"] == 60
+        assert empty["n_clips"] == 0 and empty["bootstrap_ci_source_recording"] is None
+        assert report["schema_version"] == "evaluation-v2"
+        assert report["clip_tags_sha256"] == clip_tags_sha256(tags)
+        assert report["primary_slice"] == "vcc"
+
+    def test_tags_go_with_v2_records_only(self, tmp_path: Path):
+        preds, tags = _tagged_predictions()
+        out = tmp_path / "out"
+        with pytest.raises(ValueError, match="needs the clip tags"):
+            generate_report(_tag_record({"pooled": {}}, tags), preds, output_dir=out)
+        with pytest.raises(ValueError, match="only used with"):
+            generate_report(_freeze(), preds, output_dir=out, tags=tags)
+        assert not out.exists()
+
+    def test_wrong_tags_are_refused_before_anything_is_written(self, tmp_path: Path):
+        preds, tags = _tagged_predictions()
+        first = tags["DF_002"]
+        out = tmp_path / "out"
+
+        def refused(given, message, frozen=None):
+            record = _tag_record({"pooled": {}}, given if frozen is None else frozen)
+            with pytest.raises(ValueError, match=message):
+                generate_report(record, preds, output_dir=out, tags=given)
+
+        other = {**tags, "DF_002": dataclasses.replace(first, codec="ogg")}
+        refused(other, "not the ones the record was frozen with", frozen=tags)
+        for field, value in (("speaker_id", "other"), ("attack_id", "A19")):
+            changed = {**tags, "DF_002": dataclasses.replace(first, **{field: value})}
+            refused(changed, "disagree with its prediction")
+        refused({k: v for k, v in tags.items() if k != "DF_002"}, "no clip tags for 'DF_002'")
+        assert not out.exists()
+
+    def test_worker_processes_give_the_same_report(self, tmp_path: Path):
+        preds, tags = _tagged_predictions()
+        record = dataclasses.replace(
+            _tag_record({"vcc": {"where": {"source": ["vcc2018"]}}}, tags),
+            conditions=["clean", "silence_trim"],
+        )
+        preds += [dataclasses.replace(p, condition="silence_trim") for p in preds]
+
+        hashes = []
+        for workers in (1, 2):
+            out = tmp_path / str(workers)
+            generate_report(
+                record, preds, output_dir=out, bootstrap_spec=record.bootstrap,
+                primary_partition="evaluation", tags=tags, workers=workers,
+            )
+            hashes.append(compute_report_hash(out / "evaluation_report.json"))
+        assert hashes[0] == hashes[1]

@@ -1,8 +1,9 @@
-"""Speaker-grouped bootstrap for locked evaluation (issue #35).
+"""Grouped bootstrap for locked evaluation (issue #35).
 
-Resampling unit is ``speaker_id`` (67 evaluation speakers in ASVspoof 2019 LA,
-no source recording mapping available). Each resample draws speakers with
-replacement; all clips of each drawn speaker are included.
+The resampling unit is ``speaker_id`` for ASVspoof 2019 LA (67 evaluation
+speakers, no source recording mapping available). A test set that links clips to
+source recordings is also resampled by recording. Each resample draws groups with
+replacement; all clips of each drawn group are included.
 
 Paired differences use the same speaker resamples so confidence intervals on
 differences between candidates or conditions are valid paired comparisons.
@@ -47,9 +48,14 @@ class BootstrapCI:
     ci_upper: float
     confidence_level: float
     n_resamples: int
+    # Draws the percentiles were taken over, when degenerate ones were left out.
+    n_valid_resamples: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        values = asdict(self)
+        if self.n_valid_resamples is None:
+            del values["n_valid_resamples"]
+        return values
 
 
 @dataclass(frozen=True)
@@ -291,6 +297,7 @@ def grouped_eer_bootstrap(
     speaker_ids: Sequence[str],
     *,
     spec: BootstrapSpec,
+    finite_draws: bool = False,
 ) -> BootstrapCI:
     """Speaker-grouped percentile interval for EER.
 
@@ -298,6 +305,11 @@ def grouped_eer_bootstrap(
     function: the same speaker draws from the same seed, and the same value for
     each draw. It sorts the scores once instead of once per resample. Scores must
     follow ``scoring.SCORE_DIRECTION``.
+
+    A draw that holds only one class has no EER. By default it makes both bounds
+    NaN. With ``finite_draws`` the percentiles are taken over the other draws and
+    their number is returned in ``n_valid_resamples``. ``speaker_ids`` may hold
+    any group to resample, such as source recordings.
     """
 
     scores_arr = np.asarray(scores, dtype=np.float64)
@@ -331,7 +343,14 @@ def grouped_eer_bootstrap(
         chosen = rng.choice(len(speakers), size=len(speakers), replace=True)
         boot_values[b] = weighted_eer(plan, np.bincount(chosen, minlength=len(speakers)))
 
-    ci_lower, ci_upper = _percentile_ci(boot_values, spec.confidence_level)
+    n_valid: int | None = None
+    if finite_draws:
+        boot_values = boot_values[np.isfinite(boot_values)]
+        n_valid = int(boot_values.size)
+    if boot_values.size:
+        ci_lower, ci_upper = _percentile_ci(boot_values, spec.confidence_level)
+    else:
+        ci_lower = ci_upper = float("nan")
     return BootstrapCI(
         metric="eer",
         point_estimate=point_estimate,
@@ -339,4 +358,5 @@ def grouped_eer_bootstrap(
         ci_upper=ci_upper,
         confidence_level=spec.confidence_level,
         n_resamples=spec.n_resamples,
+        n_valid_resamples=n_valid,
     )
