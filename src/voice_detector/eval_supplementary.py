@@ -36,6 +36,8 @@ from typing import Any
 import numpy as np
 import yaml
 
+from voice_detector.bootstrap import eer_plan as _eer_plan
+from voice_detector.bootstrap import weighted_eer
 from voice_detector.eval_report import _add_bonafide_pool, _filter_by_slice
 from voice_detector.eval_scoring import pinned_thread_env
 from voice_detector.evaluation import FreezeRecord
@@ -132,55 +134,6 @@ def resample_weights(n_speakers: int, n_resamples: int, seed: int) -> np.ndarray
         chosen = rng.choice(n_speakers, size=n_speakers, replace=True)
         weights[b] = np.bincount(chosen, minlength=n_speakers)
     return weights
-
-
-@dataclass(frozen=True)
-class _EerPlan:
-    """Score ordering reused across resamples (it does not depend on the weights)."""
-
-    group_end: np.ndarray
-    is_spoof: np.ndarray
-    speaker: np.ndarray
-
-
-def _eer_plan(scores: np.ndarray, is_spoof: np.ndarray, speaker_idx: np.ndarray) -> _EerPlan:
-    order = np.argsort(-scores, kind="mergesort")
-    sorted_scores = scores[order]
-    group_end = np.append(np.flatnonzero(np.diff(sorted_scores)), scores.size - 1)
-    return _EerPlan(
-        group_end=group_end,
-        is_spoof=is_spoof[order].astype(np.int64),
-        speaker=speaker_idx[order],
-    )
-
-
-def weighted_eer(plan: _EerPlan, speaker_weights: np.ndarray) -> float:
-    """EER of the clips weighted by their speaker's draw count.
-
-    The same construction as ``metrics.compute_eer`` on integer counts, so for
-    integer weights it equals ``compute_eer`` on the clips repeated by weight.
-    Returns NaN when either class has zero weight.
-    """
-
-    weight = speaker_weights[plan.speaker]
-    spoof_cum = np.cumsum(weight * plan.is_spoof)[plan.group_end]
-    all_cum = np.cumsum(weight)[plan.group_end]
-    tp = np.concatenate(([0], spoof_cum))
-    fp = np.concatenate(([0], all_cum - spoof_cum))
-    n_spoof = int(tp[-1])
-    n_bonafide = int(fp[-1])
-    if n_spoof == 0 or n_bonafide == 0:
-        return float("nan")
-
-    gap = (n_spoof - tp) * n_bonafide - fp * n_spoof
-    k = int(np.argmax(gap <= 0))
-    fpr = fp / n_bonafide
-    if gap[k] == 0:
-        return float(fpr[k])
-    fnr = (n_spoof - tp) / n_spoof
-    before, after = fnr[k - 1] - fpr[k - 1], fnr[k] - fpr[k]
-    weight_k = before / (before - after)
-    return float(fpr[k - 1] + weight_k * (fpr[k] - fpr[k - 1]))
 
 
 def _safe_ratio(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:

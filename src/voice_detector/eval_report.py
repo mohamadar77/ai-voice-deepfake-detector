@@ -23,13 +23,12 @@ from typing import Any
 
 import numpy as np
 
-from voice_detector.bootstrap import BootstrapSpec, speaker_grouped_bootstrap
+from voice_detector.bootstrap import BootstrapSpec, grouped_eer_bootstrap
 from voice_detector.eval_scoring import pinned_thread_env
 from voice_detector.evaluation import FreezeRecord, SliceDefinition
 from voice_detector.manifest import git_commit, package_version
 from voice_detector.metrics import (
     METRICS_VERSION,
-    compute_eer,
     evaluate_clip_scores,
 )
 from voice_detector.prediction_store import PredictionRow
@@ -106,21 +105,6 @@ def _add_bonafide_pool(
     return combined
 
 
-def _eer_metric_fn(
-    clip_ids: list[str],
-    labels: list[str],
-    scores: np.ndarray,
-    *,
-    score_direction: str,
-    threshold: float | None = None,
-) -> float:
-    bonafide_scores = scores[np.array([lab == "bonafide" for lab in labels])]
-    spoof_scores = scores[np.array([lab == "spoof" for lab in labels])]
-    if len(bonafide_scores) == 0 or len(spoof_scores) == 0:
-        return float("nan")
-    return compute_eer(bonafide_scores, spoof_scores).eer
-
-
 def compute_slice_metrics(
     predictions: Sequence[PredictionRow],
     all_predictions: Sequence[PredictionRow],
@@ -161,12 +145,8 @@ def compute_slice_metrics(
         unique_speakers = set(speaker_ids)
         if len(unique_speakers) >= 2:
             try:
-                ci = speaker_grouped_bootstrap(
-                    clip_ids, labels, scores, speaker_ids,
-                    metric_fn=_eer_metric_fn,
-                    metric_name="eer",
-                    spec=bootstrap_spec,
-                    score_direction=score_direction,
+                ci = grouped_eer_bootstrap(
+                    labels, scores, speaker_ids, spec=bootstrap_spec
                 )
                 bootstrap_ci = ci.as_dict()
             except ValueError:

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from test_bootstrap import _reference_eer_ci
 
 from voice_detector.eval_report import (
     compute_report_hash,
@@ -284,3 +285,50 @@ class TestParallelReport:
         generate_report(record, preds, output_dir=tmp_path, workers=2, progress=lines.append)
         assert len(lines) == 4
         assert lines[-1].endswith("4/4 pairs done")
+
+
+def test_slice_interval_resamples_the_speakers_of_that_slice():
+    """The report's interval, value for value, against repeating each speaker's clips.
+
+    Speakers hold both classes, so the interval is finite. SPK7 and SPK8 have only
+    clips of another attack, so they must not be drawn for this slice.
+    """
+
+    rng = np.random.default_rng(3)
+    preds = []
+    for i in range(140):
+        attack = (None, "A07", None, "A08")[i % 4]
+        speaker = f"SPK{7 + i % 8 // 4}" if attack == "A08" else f"SPK{i // 2 % 7}"
+        score = float(rng.normal(0.8 if attack else 0.2, 0.5))
+        preds.append(
+            _pred(
+                f"c{i:03d}",
+                "spoof" if attack else "bonafide",
+                score,
+                speaker_id=speaker,
+                attack_id=attack,
+            )
+        )
+    spec = _freeze().bootstrap
+
+    got = compute_slice_metrics(
+        preds,
+        preds,
+        "attack_A07",
+        {"attack_id": "A07"},
+        "evaluation_all",
+        "evaluation",
+        threshold=0.5,
+        score_direction=SCORE_DIRECTION,
+        bootstrap_spec=spec,
+    )["bootstrap_ci"]
+
+    rows = [p for p in preds if p.attack_id != "A08"]
+    expected = _reference_eer_ci(
+        [p.label for p in rows],
+        [p.clip_score for p in rows],
+        [p.speaker_id for p in rows],
+        spec,
+    )
+    assert 0 < got["ci_lower"] < got["ci_upper"]
+    assert got == expected.as_dict()

@@ -10,6 +10,7 @@ import pytest
 from voice_detector.bootstrap import (
     BootstrapSpec,
     PairedDifference,
+    grouped_eer_bootstrap,
     paired_bootstrap,
     speaker_grouped_bootstrap,
 )
@@ -257,3 +258,84 @@ class TestResamplingUnitIsTheSpeaker:
         assert resamples_a == resamples_b
         for ids in resamples_a:
             assert sum(_speaker_draw_counts(ids).values()) == len(_SPEAKER_SIZES)
+
+
+def _random_slice(seed: int) -> tuple[list[str], np.ndarray, list[str]]:
+    """Clips with tied scores, unequal unsorted speakers and either class."""
+
+    rng = np.random.default_rng(seed)
+    n = int(rng.integers(4, 80))
+    n_speakers = int(rng.integers(2, 9))
+    names = [f"spk_{i}" for i in rng.permutation(n_speakers * 3)[:n_speakers]]
+    speaker_ids = [names[i] for i in rng.integers(0, n_speakers, size=n)]
+    speaker_ids[:2] = names[:2]
+    labels = ["spoof" if x else "bonafide" for x in rng.random(n) < rng.uniform(0.2, 0.8)]
+    scores = np.round(rng.normal(size=n), int(rng.integers(0, 3)))
+    return labels, scores, speaker_ids
+
+
+def _reference_eer_ci(labels, scores, speaker_ids, spec):
+    """The interval computed the slow way: repeat the clips, then ``compute_eer``."""
+
+    return speaker_grouped_bootstrap(
+        [f"clip_{i}" for i in range(len(labels))],
+        labels,
+        scores,
+        speaker_ids,
+        metric_fn=_eer_metric,
+        metric_name="eer",
+        spec=spec,
+        score_direction=SCORE_DIRECTION,
+    )
+
+
+class TestGroupedEerBootstrap:
+    def test_equals_the_repeated_clip_bootstrap_exactly(self):
+        outcomes = set()
+        for seed in range(60):
+            labels, scores, speaker_ids = _random_slice(seed)
+            spec = _spec(n_resamples=100, seed=seed)
+            got = grouped_eer_bootstrap(labels, scores, speaker_ids, spec=spec).as_dict()
+            expected = _reference_eer_ci(labels, scores, speaker_ids, spec).as_dict()
+            assert got.keys() == expected.keys()
+            for key, value in expected.items():
+                if isinstance(value, float) and np.isnan(value):
+                    assert np.isnan(got[key]), (seed, key)
+                else:
+                    assert got[key] == value, (seed, key)
+            outcomes.add(bool(np.isnan(expected["ci_lower"])))
+        assert outcomes == {True, False}, "the cases must cover NaN and finite intervals"
+
+    def test_scores_that_differ_only_in_float64_are_not_tied(self):
+        rng = np.random.default_rng(0)
+        is_spoof = rng.random(200) < 0.5
+        labels = ["spoof" if x else "bonafide" for x in is_spoof]
+        scores = 1.0 + (rng.normal(size=200) + is_spoof) * 1e-9
+        speaker_ids = [f"spk_{i}" for i in rng.integers(0, 10, size=200)]
+        spec = _spec(n_resamples=100)
+
+        got = grouped_eer_bootstrap(labels, scores, speaker_ids, spec=spec)
+
+        assert got == _reference_eer_ci(labels, scores, speaker_ids, spec)
+
+    def test_a_resample_without_one_class_gives_no_finite_interval(self):
+        labels = ["bonafide", "bonafide", "spoof", "spoof"]
+        ci = grouped_eer_bootstrap(
+            labels, [0.1, 0.2, 0.8, 0.9], ["a", "a", "b", "b"], spec=_spec(n_resamples=200)
+        )
+        assert ci.point_estimate == 0.0
+        assert np.isnan(ci.ci_lower) and np.isnan(ci.ci_upper)
+
+    @pytest.mark.parametrize(
+        ("labels", "scores", "speakers", "message"),
+        [
+            (["spoof", "bonafide"], [0.1], ["a", "b"], "equal length"),
+            ([], [], [], "zero clips"),
+            (["spoof", "human"], [0.1, 0.2], ["a", "b"], "labels must be"),
+            (["spoof", "bonafide"], [0.1, 0.2], ["a", "a"], "at least 2 speakers"),
+            (["spoof", "bonafide"], [float("nan"), 0.2], ["a", "b"], "finite"),
+        ],
+    )
+    def test_bad_input_is_refused(self, labels, scores, speakers, message):
+        with pytest.raises(ValueError, match=message):
+            grouped_eer_bootstrap(labels, scores, speakers, spec=_spec(n_resamples=10))

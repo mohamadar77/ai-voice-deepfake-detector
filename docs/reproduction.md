@@ -222,8 +222,9 @@ uv run voice-detector eval-score \
 ```
 
 `--resume` continues a partial store; `--max-clips N` is a development-only smoke
-option. Then the report (the bootstrap is slow; issue #78 measured about 5.5 h on
-the development store):
+option. Then the report. At the Phase 1 commit the bootstrap is slow (issue #78
+measured about 5.5 h on the development store). Later code computes the same values
+much faster; it has not been timed on that store.
 
 ```bash
 uv run voice-detector eval-report \

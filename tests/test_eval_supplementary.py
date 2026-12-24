@@ -81,6 +81,27 @@ class TestWeights:
             resample_weights(1, 10, seed=1)
 
 
+class TestPinnedNumbers:
+    def test_draws_and_metrics_keep_their_values_for_a_seed(self):
+        """Other analyses import these two; their numbers must not move."""
+
+        weights = resample_weights(4, 3, seed=20261015)
+        assert weights.tolist() == [[0, 2, 1, 1], [1, 2, 1, 0], [1, 1, 1, 1]]
+
+        scores = np.array([0.9, 0.2, 0.6, 0.6, 0.4, 0.8, 0.1, 0.7])
+        is_spoof = np.array([True, False, True, False, False, True, False, False])
+        speaker_idx = np.array([0, 0, 1, 1, 2, 2, 3, 3], dtype=np.intp)
+        got = resampled_metrics(scores, is_spoof, speaker_idx, 0.5, weights, ALL_METRICS)
+
+        assert {name: values.tolist() for name, values in got.items()} == {
+            "eer": [0.375, 0.25, 0.25],
+            "human_false_positive_rate": [0.6, 0.5, 0.4],
+            "synthetic_detection_rate": [1.0, 1.0, 1.0],
+            "balanced_accuracy": [0.7, 0.75, 0.8],
+            "macro_f1": [0.6190476190476191, 0.7333333333333334, 0.75],
+        }
+
+
 class TestWeightedEer:
     def test_equals_compute_eer_on_repeated_clips(self):
         rng = np.random.default_rng(11)
