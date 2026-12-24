@@ -40,10 +40,11 @@ G3 are complete in substance. G4 is partly delivered and G5 is waived:
 | G5 rehearsal and backup | **Waived 16 Dec (W3).** No rehearsal, backup recording or fallback check is recorded | Decisions table in [`../TODO-Plan.md`](../TODO-Plan.md); [#111](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/111) closed with the release |
 | Presentation | **Delivered 5 Nov 2026** | Owner statement, recorded 2026-11-06; not corroborated by a repository artifact |
 
-Two items planned for G2 were not delivered: the EDA / exclusion report with the
-shortcut-only baseline (#6, waiver W1) and the training-fitted PCA / K-means diagnostics
-(#36, deviation D1). Locked results are final; nothing in the remaining work may change a
-threshold, checkpoint or locked number
+Two items planned for G2 were not delivered in `v0.1.0`: the EDA / exclusion report with
+the shortcut-only baseline (#6, waiver W1) and the training-fitted PCA / K-means
+diagnostics (#36, deviation D1). The first was added after the release, on 24 December
+2026 ([results](data.md#data-exploration-24-december-2026)). Locked results are final;
+nothing in the remaining work may change a threshold, checkpoint or locked number
 ([`evaluation-protocol.md`](evaluation-protocol.md) section 8).
 
 ## Open after the release
@@ -71,8 +72,6 @@ a correction goes into a new version.
 Documentation or analysis of existing results only, never new model work. None of
 these is a release blocker; each is either disclosed as undelivered or left open:
 
-- EDA figures, exclusion report and the shortcut-only baseline (#6), which would
-  strengthen the silence-shortcut finding (#84) with a development-only control.
 - PCA / K-means diagnostics (#36). The frozen proposal commits to training-fitted
   PCA and clustering views. They were not run in this release (deviation D1).
 - CI hardening (#15 to #29), parked until the core work finishes.
