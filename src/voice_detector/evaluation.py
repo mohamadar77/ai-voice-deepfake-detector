@@ -40,6 +40,21 @@ TAG_SLICE_SCHEMA_VERSION = "evaluation-v2"
 _SUPPORTED_SCHEMA_VERSIONS = (EVALUATION_SCHEMA_VERSION, TAG_SLICE_SCHEMA_VERSION)
 
 _TAG_FILTER_KEYS = ("where", "spoof_where")
+# ``where`` restricts both classes and ``spoof_where`` only spoof clips. A field
+# under the wrong one would silently keep bona fide clips from every dataset.
+_FIELDS_BY_FILTER_KEY = {"where": ("source", "codec"), "spoof_where": ("vocoder",)}
+# Every key a slice filter may hold. An unknown one is refused: skipping it would
+# report the pooled numbers under the slice's name. ``partition`` is informational;
+# the slice definition carries the partition that is applied.
+SLICE_FILTER_KEYS = frozenset({
+    "partition",
+    "attack_id",
+    "attack_ids",
+    "duration_lower",
+    "duration_upper",
+    "duration_upper_inclusive",
+    *_TAG_FILTER_KEYS,
+})
 _TAG_SLICE_KEYS = {"slice_id", "description", "where", "spoof_where", "attack_ids"}
 # Every top-level key of a tag-slice spec, so that a misspelt one is not skipped.
 _TAG_SPEC_KEYS = {
@@ -307,11 +322,13 @@ def _check_tag_record(record: FreezeRecord) -> None:
                 valid = (
                     isinstance(value, dict)
                     and bool(value)
-                    and not set(value) - set(FILTER_FIELDS)
+                    and not set(value) - set(_FIELDS_BY_FILTER_KEY[key])
                     and all(_is_text_list(v) for v in value.values())
                 )
             if not valid:
                 raise ValueError(f"{where}: {key} is empty or malformed")
+        if "attack_ids" in s.clip_filter and "where" not in s.clip_filter:
+            raise ValueError(f"{where}: attack_ids needs a where that names the dataset")
     _check_tag_slice_set(record.slices, record.primary_slice)
 
 
@@ -334,8 +351,8 @@ def _build_tag_slices(config: dict[str, Any]) -> list[SliceDefinition]:
         raise ValueError(f"unknown setting(s) in a tag-slice spec: {unknown}")
     if config.get("version") != TAG_SLICE_SCHEMA_VERSION:
         raise ValueError(f"a tag-slice spec must say version: {TAG_SLICE_SCHEMA_VERSION}")
-    if not config.get("conditions"):
-        raise ValueError("a tag-slice spec must list its conditions")
+    if not _is_text_list(config.get("conditions")):
+        raise ValueError("a tag-slice spec must list its conditions, such as [clean]")
 
     clip_tags = config.get("clip_tags")
     if not isinstance(clip_tags, dict) or not _is_sha256(clip_tags.get("sha256")):
@@ -379,13 +396,20 @@ def _build_tag_slices(config: dict[str, Any]) -> list[SliceDefinition]:
             wanted = entry[key]
             if not isinstance(wanted, dict) or not wanted:
                 raise ValueError(f"slice {slice_id!r}: {key} needs a field-to-values mapping")
-            unknown = sorted(set(wanted) - set(FILTER_FIELDS))
+            unknown = sorted(set(wanted) - set(_FIELDS_BY_FILTER_KEY[key]))
             if unknown:
-                raise ValueError(f"slice {slice_id!r}: unknown {key} field(s) {unknown}")
+                raise ValueError(
+                    f"slice {slice_id!r}: {key} takes only the fields "
+                    f"{_FIELDS_BY_FILTER_KEY[key]}, not {unknown}"
+                )
             clip_filter[key] = {
                 field: check_values(slice_id, field, values) for field, values in wanted.items()
             }
         if "attack_ids" in entry:
+            if "where" not in clip_filter:
+                raise ValueError(
+                    f"slice {slice_id!r}: attack_ids needs a where that names the dataset"
+                )
             clip_filter["attack_ids"] = check_values(slice_id, "attack_id", entry["attack_ids"])
 
         slices.append(SliceDefinition(
@@ -577,6 +601,11 @@ def validate_freeze_record(
     except (KeyError, ValueError) as exc:
         raise ValueError(f"invalid state: {raw.get('state')!r}") from exc
 
+    if raw["schema_version"] == TAG_SLICE_SCHEMA_VERSION and not _is_text_list(
+        raw.get("conditions")
+    ):
+        raise ValueError("an evaluation-v2 record needs a list of conditions")
+
     candidates = [
         CandidateDeclaration(**c) for c in raw.get("candidates", [])
     ]
@@ -591,6 +620,9 @@ def validate_freeze_record(
                 "tag slices and tag fields need schema_version "
                 f"{TAG_SLICE_SCHEMA_VERSION!r} (slices selecting on tags: {tagged})"
             )
+        unknown = sorted({key for s in slices for key in s.clip_filter} - SLICE_FILTER_KEYS)
+        if unknown:
+            raise ValueError(f"unknown slice filter key(s): {unknown}")
 
     record = FreezeRecord(
         schema_version=raw["schema_version"],

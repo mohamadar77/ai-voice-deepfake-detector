@@ -20,6 +20,7 @@ from voice_detector.evaluation import (
     freeze_identity_hash,
     load_freeze_record,
     mark_scored,
+    validate_freeze_record,
 )
 from voice_detector.manifest import (
     build_catalog_meta,
@@ -384,3 +385,53 @@ def test_report_with_invalid_worker_count_is_refused(tmp_path: Path, capsys):
     )
     assert code == 1
     assert json.loads(capsys.readouterr().out)["reason"] == "invalid_workers"
+
+
+class TestTagSliceRecordIsNotTouched:
+    """A command that cannot read clip tags must fail before it changes anything."""
+
+    @pytest.fixture
+    def v2_record(self, tmp_path: Path, artifacts_root: Path, capsys) -> Path:
+        path = _freeze(tmp_path, artifacts_root)
+        capsys.readouterr()
+        raw = json.loads(path.read_text())
+        raw.update(
+            schema_version="evaluation-v2",
+            clip_tags_sha256="a" * 64,
+            primary_slice="vcc",
+            slices=[{
+                "slice_id": "vcc", "description": "vcc", "partition": "evaluation",
+                "bonafide_pool": "same_partition",
+                "clip_filter": {"where": {"source": ["vcc2018"]}},
+            }],
+        )
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        return path
+
+    def test_eval_report_leaves_it_frozen(self, tmp_path: Path, v2_record: Path):
+        record = validate_freeze_record(
+            json.loads(v2_record.read_text()), allow_tag_slices=True
+        )
+        evaluation = _full_store(tmp_path, record, "evaluation")
+        dev = _full_store(tmp_path, record, "development")
+        before = v2_record.read_text()
+
+        with pytest.raises(ValueError, match="evaluation-v2"):
+            main([
+                "eval-report", "--freeze-record", str(v2_record),
+                "--store", str(evaluation), "--dev-store", str(dev),
+                "--out-dir", str(tmp_path / "out"),
+            ])
+
+        assert v2_record.read_text() == before
+        assert not (tmp_path / "out").exists()
+
+    def test_eval_score_writes_no_store(self, tmp_path: Path, v2_record: Path):
+        with pytest.raises(ValueError, match="evaluation-v2"):
+            main([
+                "eval-score", "--freeze-record", str(v2_record),
+                "--manifest-dir", str(tmp_path / "manifest"),
+                "--config", str(PROJECT_CONFIG),
+                "--store", str(tmp_path / "p.db"), "--partition", "development",
+            ])
+        assert not (tmp_path / "p.db").exists()

@@ -391,7 +391,14 @@ class TestTagSliceRecord:
             (lambda s: s.update(primary_slice="nope"), "primary_slice"),
             (lambda s: s["tag_slices"].append({"slice_id": "vcc"}), "duplicate"),
             (lambda s: s["tag_slices"][0].update(spoof_were={}), "unknown key"),
-            (lambda s: s["tag_slices"][0].update(where={"speaker": ["x"]}), "where field"),
+            (lambda s: s["tag_slices"][0].update(where={"speaker": ["x"]}), "where takes only"),
+            (lambda s: s["tag_slices"][0].update(where={"vocoder": ["neural"]}), "takes only"),
+            (
+                lambda s: s["tag_slices"][0].update(spoof_where={"source": ["vcc2018"]}),
+                "spoof_where takes only",
+            ),
+            (lambda s: s["tag_slices"][2].pop("where"), "attack_ids needs a where"),
+            (lambda s: s.update(conditions="clean"), "conditions"),
             (lambda s: s["tag_slices"][0].update(where={"source": ["vcc2019"]}), "vcc2019"),
             (lambda s: s["tag_slices"][0].update(where={"source": "vcc2018"}), "non-empty list"),
             (lambda s: s["tag_slices"][0].update(spoof_where={}), "mapping"),
@@ -424,8 +431,79 @@ class TestTagSliceRecord:
     def test_a_v1_record_may_not_select_on_tags(self, tmp_path: Path):
         raw = _draft_from(_tag_spec(), tmp_path).as_dict()
         raw["schema_version"] = "evaluation-v1"
+        del raw["clip_tags_sha256"], raw["primary_slice"]
         with pytest.raises(ValueError, match="evaluation-v2"):
             validate_freeze_record(raw)
+
+    @pytest.mark.parametrize("field", ["clip_tags_sha256", "primary_slice"])
+    def test_a_v1_record_may_not_carry_tag_fields(self, field: str):
+        raw = {**_draft_record().as_dict(), field: "a" * 64}
+        with pytest.raises(ValueError, match="evaluation-v2"):
+            validate_freeze_record(raw)
+
+    def test_a_v1_record_with_an_unknown_filter_is_refused_on_load(self):
+        raw = _draft_record().as_dict()
+        raw["slices"][0]["clip_filter"] = {"codec": "mp3"}
+        with pytest.raises(ValueError, match="unknown slice filter"):
+            validate_freeze_record(raw)
+
+    def test_the_planned_slices_build_and_reload(self, tmp_path: Path):
+        """The 35 DF slices of the design, with the value names of the DF keys."""
+
+        codecs = ["nocodec", "low_mp3", "high_mp3", "low_m4a", "high_m4a", "low_ogg",
+                  "high_ogg", "mp3m4a", "oggm4a"]
+        vocoders = ["neural_vocoder_autoregressive", "neural_vocoder_nonautoregressive",
+                    "traditional_vocoder", "waveform_concatenation", "unknown"]
+        attacks = [f"A{i:02d}" for i in range(7, 20)]
+        vcc = {"source": ["vcc2018", "vcc2020"]}
+        la = {"source": ["asvspoof"]}
+        slices = [
+            {"slice_id": "vcc", "where": vcc},
+            {"slice_id": "vcc2018", "where": {"source": ["vcc2018"]}},
+            {"slice_id": "vcc2020", "where": {"source": ["vcc2020"]}},
+            {"slice_id": "la2019", "where": la},
+            {"slice_id": "la2019_unseen", "where": la,
+             "attack_ids": [a for a in attacks if a not in ("A16", "A19")]},
+            {"slice_id": "la2019_known", "where": la, "attack_ids": ["A16", "A19"]},
+            {"slice_id": "la2019_nocodec", "where": {**la, "codec": ["nocodec"]}},
+            {"slice_id": "pooled"},
+            *({"slice_id": f"codec_{c}", "where": {"codec": [c]}} for c in codecs),
+            *({"slice_id": f"vcc_{c}", "where": {**vcc, "codec": [c]}} for c in codecs),
+            *({"slice_id": v, "spoof_where": {"vocoder": [v]}} for v in vocoders),
+            *(
+                {"slice_id": f"vcc_{v}", "where": vcc, "spoof_where": {"vocoder": [v]}}
+                for v in vocoders
+                if v != "waveform_concatenation"
+            ),
+        ]
+        spec = _tag_spec()
+        spec["clip_tags"]["values"] = {
+            "source": ["asvspoof", "vcc2018", "vcc2020"], "codec": codecs,
+            "vocoder": ["bonafide", *vocoders], "attack_id": attacks,
+        }
+        spec["tag_slices"] = slices
+
+        frozen = freeze_record(_draft_from(spec, tmp_path))
+
+        assert len(frozen.slices) == 35
+        path = save_freeze_record(frozen, tmp_path / "freeze.json")
+        assert load_freeze_record(path, allow_tag_slices=True) == frozen
+
+    def test_filters_that_differ_only_in_attacks_are_different_slices(self, tmp_path: Path):
+        spec = _tag_spec()
+        where = {"source": ["asvspoof"]}
+        spec["tag_slices"] = [
+            {"slice_id": "vcc", "where": where, "attack_ids": ["A07"]},
+            {"slice_id": "other", "where": where, "attack_ids": ["A16"]},
+        ]
+        assert len(_draft_from(spec, tmp_path).slices) == 2
+
+        spec["tag_slices"] = [
+            {"slice_id": "vcc", "where": where, "attack_ids": ["A07", "A16"]},
+            {"slice_id": "other", "where": where, "attack_ids": ["A16", "A07"]},
+        ]
+        with pytest.raises(ValueError, match="same filter"):
+            _draft_from(spec, tmp_path)
 
     @pytest.mark.parametrize(
         ("change", "message"),
@@ -437,6 +515,17 @@ class TestTagSliceRecord:
             (lambda r: r["slices"][0].update(partition="all"), "no pool"),
             (lambda r: r["slices"][0]["clip_filter"].update(where={}), "empty or malformed"),
             (lambda r: r["slices"][0]["clip_filter"].update(codec="x"), "unknown filter key"),
+            (lambda r: r["slices"][0]["clip_filter"].update(where={"speaker": ["x"]}),
+             "empty or malformed"),
+            (lambda r: r["slices"][0]["clip_filter"].update(where={"source": "vcc2018"}),
+             "empty or malformed"),
+            (lambda r: r["slices"][2]["clip_filter"].update(spoof_where={"source": ["x"]}),
+             "empty or malformed"),
+            (lambda r: r["slices"][2]["clip_filter"].update(attack_ids=[]),
+             "empty or malformed"),
+            (lambda r: r["slices"][2]["clip_filter"].pop("where"), "attack_ids needs a where"),
+            (lambda r: r.update(conditions="clean"), "conditions"),
+            (lambda r: r.pop("conditions"), "conditions"),
             (lambda r: r["slices"][1].update(clip_filter=r["slices"][0]["clip_filter"]),
              "same filter"),
         ],

@@ -1,8 +1,9 @@
 """Evaluation report generation for locked evaluation (issue #35).
 
-Computes per-slice metrics from the prediction store, optionally with
-speaker-grouped bootstrap confidence intervals. Produces a JSON report
-covering every candidate x condition x slice combination.
+Computes per-slice metrics from the prediction store, optionally with grouped
+bootstrap confidence intervals: by speaker, and for ``evaluation-v2`` records
+also by source recording. Produces a JSON report covering every candidate x
+condition x slice combination.
 
 The actual scoring of clips (loading bundles, applying conditions, extracting
 features) is wired in the CLI or rehearsal command. This module consumes
@@ -26,6 +27,7 @@ import numpy as np
 from voice_detector.bootstrap import BootstrapSpec, grouped_eer_bootstrap
 from voice_detector.eval_scoring import pinned_thread_env
 from voice_detector.evaluation import (
+    SLICE_FILTER_KEYS,
     TAG_SLICE_SCHEMA_VERSION,
     FreezeRecord,
     SliceDefinition,
@@ -40,20 +42,6 @@ from voice_detector.scoring import SCORE_DIRECTION
 from voice_detector.tags import ClipTags, clip_tags_sha256
 
 REPORT_VERSION = "report-v1"
-
-# Every key a slice filter may hold. An unknown one is refused: skipping it would
-# report the pooled numbers under the slice's name. ``partition`` is informational;
-# the slice definition carries the partition that is applied.
-_FILTER_KEYS = frozenset({
-    "partition",
-    "attack_id",
-    "attack_ids",
-    "duration_lower",
-    "duration_upper",
-    "duration_upper_inclusive",
-    "where",
-    "spoof_where",
-})
 
 
 def _tags_of(tags: Mapping[str, ClipTags], clip_id: str) -> ClipTags:
@@ -96,7 +84,7 @@ def _filter_by_slice(
     partition: str,
     tags: Mapping[str, ClipTags] | None = None,
 ) -> list[PredictionRow]:
-    unknown = sorted(set(clip_filter) - _FILTER_KEYS)
+    unknown = sorted(set(clip_filter) - SLICE_FILTER_KEYS)
     if unknown:
         raise ValueError(f"unknown slice filter key(s): {unknown}")
     where = clip_filter.get("where")
