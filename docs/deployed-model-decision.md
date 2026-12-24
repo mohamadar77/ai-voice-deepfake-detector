@@ -4,12 +4,23 @@ Decision date: 2026-10-20. Decided from **development results only**, as require
 by `docs/evaluation-protocol.md` section 7. No evaluation-partition number enters the
 rule or the inputs below.
 
-**Disclosure.** The locked report (R7) had already been read when this rule was
-fixed. The rule was written down and accepted by the owner before the development
-robustness numbers were computed, and it was applied mechanically. The reader should
-still treat the choice as made with knowledge of the evaluation results; that is why
-the evaluation outcome for the chosen model is stated in the caveats instead of
+**Disclosure.** The locked report (R7) had already been read when this rule was fixed.
+The rule was written down and accepted by the owner on 19 October, before it was applied
+to the development robustness numbers, and it was applied mechanically. The reader
+should still treat the choice as made with knowledge of the evaluation results; that is
+why the evaluation outcome for the chosen model is stated in the caveats instead of
 being hidden.
+
+*Corrected 2026-12-24:* this page used to say the rule was accepted before the development
+robustness numbers were computed. The development report that holds them was finished on
+18 October. Whether anyone had read those numbers by 19 October is not recorded.
+
+**Second disclosure (2026-12-24).** The inputs below cover all 20 development speakers,
+including the 5 reserved for the threshold. `configs/dev_reservation.yaml` keeps those
+speakers out of the deployment choice, so this broke the project's own rule. The rule has
+not been recomputed on the 15 `select` speakers, so it is unknown whether the choice would
+differ. No evaluation number is affected. See the deviation register in
+[`architecture-and-delivery-plan.md`](architecture-and-delivery-plan.md).
 
 ## Rule (accepted by the owner, 2026-10-19)
 
