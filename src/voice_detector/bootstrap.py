@@ -6,6 +6,9 @@ replacement; all clips of each drawn speaker are included.
 
 Paired differences use the same speaker resamples so confidence intervals on
 differences between candidates or conditions are valid paired comparisons.
+
+The EER interval sorts the scores once and weights each clip by how often its
+speaker was drawn, which gives the same values as repeating the clips.
 """
 
 from __future__ import annotations
@@ -17,6 +20,9 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike
+
+from voice_detector.manifest import VALID_LABELS
+from voice_detector.metrics import compute_eer
 
 BOOTSTRAP_VERSION = "bootstrap-v1"
 
@@ -221,6 +227,114 @@ def paired_bootstrap(
         candidate_a=candidate_a,
         candidate_b=candidate_b,
         point_difference=point_diff,
+        ci_lower=ci_lower,
+        ci_upper=ci_upper,
+        confidence_level=spec.confidence_level,
+        n_resamples=spec.n_resamples,
+    )
+
+
+@dataclass(frozen=True)
+class EerPlan:
+    """Score ordering reused across resamples (it does not depend on the weights)."""
+
+    group_end: np.ndarray
+    is_spoof: np.ndarray
+    speaker: np.ndarray
+
+
+def eer_plan(scores: np.ndarray, is_spoof: np.ndarray, speaker_idx: np.ndarray) -> EerPlan:
+    """Sort the clips by score once, keeping each clip's class and speaker."""
+
+    order = np.argsort(-scores, kind="mergesort")
+    sorted_scores = scores[order]
+    group_end = np.append(np.flatnonzero(np.diff(sorted_scores)), scores.size - 1)
+    return EerPlan(
+        group_end=group_end,
+        is_spoof=is_spoof[order].astype(np.int64),
+        speaker=speaker_idx[order],
+    )
+
+
+def weighted_eer(plan: EerPlan, speaker_weights: np.ndarray) -> float:
+    """EER of the clips weighted by their speaker's draw count.
+
+    The same construction as ``metrics.compute_eer`` on integer counts, so for
+    integer weights it equals ``compute_eer`` on the clips repeated by weight.
+    Returns NaN when either class has zero weight.
+    """
+
+    weight = speaker_weights[plan.speaker]
+    spoof_cum = np.cumsum(weight * plan.is_spoof)[plan.group_end]
+    all_cum = np.cumsum(weight)[plan.group_end]
+    tp = np.concatenate(([0], spoof_cum))
+    fp = np.concatenate(([0], all_cum - spoof_cum))
+    n_spoof = int(tp[-1])
+    n_bonafide = int(fp[-1])
+    if n_spoof == 0 or n_bonafide == 0:
+        return float("nan")
+
+    gap = (n_spoof - tp) * n_bonafide - fp * n_spoof
+    k = int(np.argmax(gap <= 0))
+    fpr = fp / n_bonafide
+    if gap[k] == 0:
+        return float(fpr[k])
+    fnr = (n_spoof - tp) / n_spoof
+    before, after = fnr[k - 1] - fpr[k - 1], fnr[k] - fpr[k]
+    weight_k = before / (before - after)
+    return float(fpr[k - 1] + weight_k * (fpr[k] - fpr[k - 1]))
+
+
+def grouped_eer_bootstrap(
+    labels: Sequence[str],
+    scores: ArrayLike,
+    speaker_ids: Sequence[str],
+    *,
+    spec: BootstrapSpec,
+) -> BootstrapCI:
+    """Speaker-grouped percentile interval for EER.
+
+    Gives the same result as ``speaker_grouped_bootstrap`` with an EER metric
+    function: the same speaker draws from the same seed, and the same value for
+    each draw. It sorts the scores once instead of once per resample. Scores must
+    follow ``scoring.SCORE_DIRECTION``.
+    """
+
+    scores_arr = np.asarray(scores, dtype=np.float64)
+    if not len(labels) == len(scores_arr) == len(speaker_ids):
+        raise ValueError(
+            f"labels, scores and speaker_ids must have equal length, got "
+            f"{len(labels)}, {len(scores_arr)} and {len(speaker_ids)}"
+        )
+    if len(labels) == 0:
+        raise ValueError("cannot bootstrap with zero clips")
+    unknown = sorted(set(labels) - set(VALID_LABELS))
+    if unknown:
+        raise ValueError(f"labels must be one of {sorted(VALID_LABELS)}, got {unknown}")
+    speakers = sorted(set(speaker_ids))
+    if len(speakers) < 2:
+        raise ValueError(f"bootstrap needs at least 2 speakers, got {len(speakers)}")
+
+    speaker_index = {speaker: i for i, speaker in enumerate(speakers)}
+    speaker_idx = np.array([speaker_index[s] for s in speaker_ids], dtype=np.intp)
+    is_spoof = np.array([label == "spoof" for label in labels], dtype=bool)
+
+    if is_spoof.all() or not is_spoof.any():
+        point_estimate = float("nan")
+    else:
+        point_estimate = compute_eer(scores_arr[~is_spoof], scores_arr[is_spoof]).eer
+
+    plan = eer_plan(scores_arr, is_spoof, speaker_idx)
+    rng = np.random.default_rng(spec.seed)
+    boot_values = np.empty(spec.n_resamples, dtype=np.float64)
+    for b in range(spec.n_resamples):
+        chosen = rng.choice(len(speakers), size=len(speakers), replace=True)
+        boot_values[b] = weighted_eer(plan, np.bincount(chosen, minlength=len(speakers)))
+
+    ci_lower, ci_upper = _percentile_ci(boot_values, spec.confidence_level)
+    return BootstrapCI(
+        metric="eer",
+        point_estimate=point_estimate,
         ci_lower=ci_lower,
         ci_upper=ci_upper,
         confidence_level=spec.confidence_level,

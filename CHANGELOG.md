@@ -79,6 +79,12 @@ was retrained, and no published bundle, hash or result changed.
   layer, pluggable heads, calibrated fusion) with the scope decisions of 24 December 2026.
   Design record only; no code implements it.
 
+### Evaluation tooling
+
+- The report's EER intervals sort the scores once and weight clips by their speaker's
+  draw count, instead of repeating the clips for every resample. The values are the same;
+  the step is much faster on large test sets.
+
 ## 0.1.0 - 2026-12-16
 
 Phase 1, the graduation release:
