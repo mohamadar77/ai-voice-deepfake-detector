@@ -39,9 +39,10 @@ speaker-grouped development reservation, MFCC preprocessing and feature cache, c
 metrics, LR baseline, compact log-Mel CNN training with augmentation, the
 `DRAFT -> FROZEN -> SCORED -> REPORTED` evaluation harness with prediction store and
 speaker-grouped bootstrap, the shared scorer, FastAPI service, Streamlit UI and Docker
-packaging. Not implemented: training-fitted PCA / K-means diagnostics, the
-shortcut-only baseline and EDA report, calibration, and the evidence assistant. The
-completion state of each item is in the TODO plan.
+packaging. The shortcut-only baseline and EDA report were added after `v0.1.0`
+([results](data.md#data-exploration-24-december-2026)). Not implemented:
+training-fitted PCA / K-means diagnostics, calibration, and the evidence assistant.
+The completion state of each item is in the TODO plan.
 
 ## Architecture decisions
 
@@ -159,7 +160,7 @@ The 11 October sign-off deferred these items "with rationale" but did not record
 | RAG evidence assistant and MCP interface ("optional extension") | RAG: **no-go**, owner decision 2026-10-13 (#37). MCP: deferred. | Optional in the proposal | Architecture agreement, 2026-10-06 | None. Course coverage stays conceptual. |
 | Deployed-model selection order (evaluation protocol section 7: choose the deployed bundle from development results before and independently of the locked report) | Deviation, disclosed | The development-only selection rule was written and accepted on 2026-10-19 after the locked report (R7) had been read; it was applied mechanically to development numbers (`docs/deployed-model-decision.md`, #86). Swapping the model afterwards would be selection on test data. | Owner, 2026-10-20: keep `cnn_augmented_seed1` | Described everywhere as a "development-only rule", never "pre-declared" or "blind". The chosen model has the highest clean unseen-attack EER of the four CNNs (11.77%), reported as a finding. |
 | Supplementary eval-report analysis tool (PR #82, `eval-supplement`) not run on evaluation data | Dropped from Phase 1 | Code merged but never reviewed (#87) or authorized for execution on locked evaluation predictions. Architect recommendation (2026-10-20): drop if not reviewed and authorized by 2026-10-24. Deadline passed without review. | Agent, 2026-10-25: drop per architect deadline; owner approved "go with your recommendations" on 2026-10-20 | No supplementary per-attack or failure-mode tables beyond what the locked report already contains. The tool remains in the codebase for Phase 2 use after review. Only slice EER has confidence intervals, and no paired differences between models exist. |
-| EDA report ("Data preparation", "Final deliverables") | Not delivered (#6). The exact-duplicate check was done on 2026-12-16 and found none | See waiver W1 in `TODO-Plan.md` | Owner, 2026-12-16: accepted (W1) | The share of the clean result that comes from silence cues is unknown (#84) |
+| EDA report ("Data preparation", "Final deliverables") | Not delivered in `v0.1.0` (#6). Added after the release, on 2026-12-24 ([results](data.md#data-exploration-24-december-2026)). The exact-duplicate check was done on 2026-12-16 and found none | See waiver W1 in `TODO-Plan.md` | Owner, 2026-12-16: accepted (W1) | The share of the clean result that comes from silence cues is unknown (#84) |
 | Fresh-checkout reproduction ("What completion means") | Partly run (#107): data preparation and the LR baseline on 2026-12-16 ([`reproduction.md`](reproduction.md)) | See waiver W2 in `TODO-Plan.md` | Owner, 2026-12-16: accepted (W2) | No reproduction claim for the CNNs or the locked results |
 | Rehearsal within 12 minutes and a backup recording ("Rehearsal and backup") | Not recorded (#111) | See waiver W3 in `TODO-Plan.md` | Owner, 2026-12-16: accepted (W3) | No evidence for the time limit or a working fallback |
 | Training-fitted PCA and clustering views ("Error diagnosis") | Not run (#36) | Off the critical path; no PCA or K-means code exists | Owner, 2026-12-16: accepted (D1) | Final materials say so. Failure analysis rests on the per-attack and per-condition slices and the silence-trim diagnostic |

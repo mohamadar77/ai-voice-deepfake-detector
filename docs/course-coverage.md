@@ -24,7 +24,7 @@ or deferred.
 | --- | --- | --- |
 | Python environment, structures, functional design, engineering (1-6) | Python 3.12, uv lockfile, typed modules under `src/voice_detector/`, YAML configuration, focused tests (`tests/`) | Implemented |
 | Data lifecycle, data as a resource (7) | Provenance, licence, checksums and exclusions in [`data.md`](data.md); manifest builder | Implemented |
-| NumPy, Pandas, EDA, SQL (9) | NumPy features; CSV and SQLite manifest catalog (`clips`, `catalog_meta`) and a SQLite prediction store. The EDA report, figures and SQL query set are not done (#6) | Partial |
+| NumPy, Pandas, EDA, SQL (9) | NumPy features; CSV and SQLite manifest catalog (`clips`, `catalog_meta`) and a SQLite prediction store. The EDA report, exclusion report and SQL queries were added after `v0.1.0` (#6; [results](data.md#data-exploration-24-december-2026), `src/voice_detector/exploration.py`, `sql/catalog_counts.sql`). Pandas is a dependency, but the project code does no analysis with it | Partial |
 | Regression systems (10) | Logistic Regression is used as a classifier only. No continuous-target regression | Design only |
 | Classification and evaluation (12) | MFCC + Logistic Regression; EER, ROC AUC, macro F1, balanced accuracy, confusion matrices, per-class precision/recall (`metrics.py`, [`evaluation-results-g2.md`](evaluation-results-g2.md)) | Implemented |
 | Generalization (13) | Official partitions, speaker-grouped development reservation, locked evaluation, unseen-attack slices, noise/codec conditions | Implemented |
