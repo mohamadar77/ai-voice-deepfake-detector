@@ -150,8 +150,9 @@ def test_folded_tail_is_dropped_like_training(bundle):
     assert scorer.score_waveform(wave) == scorer.score_waveform(wave[:_WINDOW])
 
 
-def test_score_direction_is_spoof_minus_bonafide(bundle):
-    directory, model, (mean, std) = bundle
+def test_score_direction_is_spoof_minus_bonafide(bundle, tmp_path: Path):
+    _, model, (mean, std) = bundle
+    directory = tmp_path / "cnn_direction"  # a saved bundle cannot be overwritten
     with torch.no_grad():
         for p in model.classifier.parameters():
             p.zero_()
