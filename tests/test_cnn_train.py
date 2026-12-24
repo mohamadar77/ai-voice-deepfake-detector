@@ -7,13 +7,18 @@ train → select → threshold → save path runs in seconds without real data.
 from __future__ import annotations
 
 import json
+import os
+import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
+import pytest
 import soundfile as sf
 import torch
 
+from voice_detector import cnn_train as cnn_train_module
 from voice_detector.cnn_dataset import MelSpec
 from voice_detector.cnn_train import (
     CNN_STUDY_VERSION,
@@ -23,9 +28,11 @@ from voice_detector.cnn_train import (
     train_and_save_cnn,
     train_cnn,
 )
+from voice_detector.hashing import hash_directory, hash_file
 from voice_detector.reservation import (
     RESERVATION_SCHEMA_VERSION,
     _assign_roles,
+    record_assignment,
 )
 
 
@@ -182,6 +189,33 @@ def test_train_cnn_run_record_fields() -> None:
 
         assert run_record["score_direction"] == "higher_more_spoof"
         assert run_record["threshold"]["target_fpr"] == 0.05
+        # LA_T004 and LA_T005 pick the checkpoint; only LA_T003 sets the threshold.
+        assert run_record["dev_select_metrics"]["n_clips"] == 8
+        assert run_record["dev_threshold_metrics"]["n_clips"] == 4
+        assert run_record["threshold"]["n_bonafide"] == 2
+
+
+def test_the_recorded_commit_is_the_one_training_started_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = {"commit": "before"}
+    real = cnn_train_module.compute_norm_stats
+
+    def move_head(*args: object, **kwargs: object) -> object:
+        head["commit"] = "after"  # as if someone pulled during the run
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cnn_train_module, "git_commit", lambda: head["commit"])
+    monkeypatch.setattr(cnn_train_module, "compute_norm_stats", move_head)
+    rows = _make_rows(tmp_path, _SPEAKERS)
+    run_record, _, _ = train_cnn(
+        [r for r in rows if r["official_split"] == "train"],
+        [r for r in rows if r["official_split"] == "development"],
+        _build_frozen_record(), _STUDY_CONFIG, seed=42,
+    )
+
+    assert head["commit"] == "after"
+    assert run_record["git_commit"] == "before"
 
 
 def test_save_cnn_bundle() -> None:
@@ -200,10 +234,123 @@ def test_save_cnn_bundle() -> None:
         assert outputs["record"].exists()
         assert outputs["norm"].exists()
         loaded_record = json.loads(outputs["record"].read_text())
-        assert loaded_record == {"test": True}
+        assert loaded_record == {
+            "test": True,
+            "artifacts": {
+                "cnn_checkpoint.pt": hash_file(outputs["model"]),
+                "cnn_norm_stats.pt": hash_file(outputs["norm"]),
+            },
+        }
         loaded_norm = torch.load(outputs["norm"], weights_only=True)
         torch.testing.assert_close(loaded_norm["mean"], mean)
         torch.testing.assert_close(loaded_norm["std"], std)
+
+
+def _tiny_bundle_parts() -> tuple:
+    from voice_detector.cnn_pilot import CompactMelCNN
+
+    spec = MelSpec(n_mels=32, window_seconds=1.0)
+    model = CompactMelCNN(n_mels=32, n_frames=spec.n_frames)
+    return model, {"test": True}, (torch.zeros(32), torch.ones(32))
+
+
+def _disk_full(*args: object, **kwargs: object) -> None:
+    raise OSError("No space left on device")
+
+
+def _fail_writing_weights(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(torch, "save", _disk_full)
+
+
+def _fail_with_runtime_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A real short write inside torch.save raises RuntimeError, not OSError.
+    def short_write(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("No space left on device")
+
+    monkeypatch.setattr(torch, "save", short_write)
+
+
+def _fail_writing_norm(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = torch.save
+    calls: list[int] = []
+
+    def second_fails(*args: object, **kwargs: object) -> None:
+        calls.append(1)
+        if len(calls) == 2:
+            _disk_full()
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "save", second_fails)
+
+
+def _fail_writing_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Path, "write_text", _disk_full)
+
+
+def _fail_renaming(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "rename", _disk_full)
+
+
+@pytest.mark.parametrize(
+    "inject",
+    [
+        _fail_writing_weights,
+        _fail_with_runtime_error,
+        _fail_writing_norm,
+        _fail_writing_record,
+        _fail_renaming,
+    ],
+)
+def test_a_failed_save_leaves_only_the_previous_bundle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inject: Callable[[pytest.MonkeyPatch], None],
+) -> None:
+    model, record, norm = _tiny_bundle_parts()
+    previous = tmp_path / "study" / "previous"
+    save_cnn_bundle(model, record, norm, previous)
+    before = hash_directory(previous)
+    inject(monkeypatch)
+
+    with pytest.raises((OSError, RuntimeError), match="No space left"):
+        save_cnn_bundle(model, record, norm, previous.parent / "bundle")
+
+    # Neither the target nor a temporary folder, and the old bundle is untouched.
+    assert list(previous.parent.iterdir()) == [previous]
+    assert hash_directory(previous) == before
+
+
+def test_saving_over_a_bundle_is_refused(tmp_path: Path) -> None:
+    model, record, norm = _tiny_bundle_parts()
+    bundle = tmp_path / "bundle"
+    save_cnn_bundle(model, record, norm, bundle)
+    before = hash_directory(bundle)
+
+    with pytest.raises(FileExistsError):
+        save_cnn_bundle(model, {"test": False}, norm, bundle)
+
+    assert hash_directory(bundle) == before
+    assert list(tmp_path.iterdir()) == [bundle]
+
+
+def test_saving_through_a_link_fills_the_linked_folder(tmp_path: Path) -> None:
+    model, record, norm = _tiny_bundle_parts()
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(folder)
+
+    save_cnn_bundle(model, record, norm, link)
+
+    assert link.is_symlink()
+    assert (folder / "cnn_run_record.json").is_file()
+
+
+def test_published_folder_has_ordinary_permissions(tmp_path: Path) -> None:
+    model, record, norm = _tiny_bundle_parts()
+    (tmp_path / "ordinary").mkdir()
+    save_cnn_bundle(model, record, norm, tmp_path / "bundle")
+    assert (tmp_path / "bundle").stat().st_mode == (tmp_path / "ordinary").stat().st_mode
 
 
 def test_train_and_save_cnn() -> None:
@@ -214,10 +361,16 @@ def test_train_and_save_cnn() -> None:
         train_rows = [r for r in rows if r["official_split"] == "train"]
         dev_rows = [r for r in rows if r["official_split"] == "development"]
         out_dir = tmpdir / "output"
+        # A real catalog carries the roles; matching ones must be accepted.
+        assignment = record_assignment(frozen)
+        for row in dev_rows:
+            row["development_role"] = assignment[row["speaker_id"]]
 
         run_record, outputs = train_and_save_cnn(
             train_rows, dev_rows, frozen, _STUDY_CONFIG,
             seed=42, run_label="test", out_dir=out_dir,
+            manifest_hash="a" * 64, reservation_record_sha256="b" * 64,
+            environment={"cpu_count": 2},
         )
 
         assert run_record["schema_version"] == CNN_STUDY_VERSION
@@ -227,6 +380,75 @@ def test_train_and_save_cnn() -> None:
 
         saved_record = json.loads(outputs["record"].read_text())
         assert saved_record["run_label"] == "test"
+        assert saved_record["manifest_hash"] == "a" * 64
+        assert saved_record["reservation_record_sha256"] == "b" * 64
+        assert saved_record["environment"] == {
+            "cpu_count": 2,
+            "torch_threads": torch.get_num_threads(),
+        }
+
+
+def _unknown_speaker(train: list[dict], dev: list[dict]) -> None:
+    for row in dev:
+        if row["speaker_id"] == "LA_T004":
+            row["speaker_id"] = "LA_T999"
+
+
+def _repeated_clip(train: list[dict], dev: list[dict]) -> None:
+    dev.append(dict(dev[0]))
+
+
+def _train_row_in_development(train: list[dict], dev: list[dict]) -> None:
+    dev.append({**train[0], "clip_id": "extra", "speaker_id": "LA_T004"})
+
+
+def _development_row_in_train(train: list[dict], dev: list[dict]) -> None:
+    train.append({**dev[0], "clip_id": "extra"})
+
+
+def _wrong_role(train: list[dict], dev: list[dict]) -> None:
+    dev[0]["development_role"] = "select"  # LA_T003 is the threshold speaker
+
+
+def _role_on_train_row(train: list[dict], dev: list[dict]) -> None:
+    train[0]["development_role"] = "select"
+
+
+def _no_threshold_clips(train: list[dict], dev: list[dict]) -> None:
+    dev[:] = [row for row in dev if row["speaker_id"] != "LA_T003"]
+
+
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    [
+        (_unknown_speaker, "4 development clip(s) belong to a speaker with no role"),
+        (_repeated_clip, "2 row(s) share a clip_id"),
+        (_train_row_in_development, "1 development row(s) are not from"),
+        (_development_row_in_train, "1 training row(s) are not from"),
+        (_wrong_role, "1 row(s) carry a development_role that disagrees"),
+        (_role_on_train_row, "1 row(s) carry a development_role that disagrees"),
+        (_no_threshold_clips, "no development clips for role(s) ['threshold']"),
+    ],
+)
+def test_train_cnn_refuses_rows_it_cannot_place(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: Callable[[list[dict], list[dict]], None],
+    message: str,
+) -> None:
+    def reached(*args: object, **kwargs: object) -> None:
+        pytest.fail("training started")
+
+    monkeypatch.setattr("voice_detector.cnn_train.compute_norm_stats", reached)
+    rows = _make_rows(tmp_path, _SPEAKERS)
+    train_rows = [r for r in rows if r["official_split"] == "train"]
+    dev_rows = [r for r in rows if r["official_split"] == "development"]
+    tamper(train_rows, dev_rows)
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        train_cnn(
+            train_rows, dev_rows, _build_frozen_record(), _STUDY_CONFIG, seed=42,
+        )
 
 
 _ROBUSTNESS_CONFIG = {
