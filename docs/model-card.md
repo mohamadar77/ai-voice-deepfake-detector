@@ -37,11 +37,11 @@ uncalibrated, and no calibration was fitted or evaluated.
 | Model id / version | `cnn_augmented_seed1` / `cnn:augmented_seed1` |
 | Bundle hash (pinned, checked at startup) | `999bd10a831fcdff43829fbc197c3d4991491153fcead7cf594c1a971e3fe8a0` |
 | Architecture | 3 conv blocks (16, 32, 64 channels; 3x3; batch norm; ReLU), 2x2 max pool after blocks 1 and 2 only, adaptive average pool, linear head to 2 classes. About 23.7 thousand trainable parameters (computed from the layer definitions in `cnn_pilot.py`) |
-| Input | 4-second windows at 16 kHz mono; 64-bin log-Mel (`mel-v1`: n_fft 400, hop 160, 20-8000 Hz); per-bin standardization fitted on training data only |
+| Input | 4-second windows at 16 kHz mono; 64-bin log-Mel (`mel-v1`: n_fft 400, hop 160, 20-8000 Hz); per-bin standardization fitted on training data only (the first 4 s of 2,000 clips, without augmentation) |
 | Clip score | Mean of the per-window logits (`mean_window_logit`); higher means more spoof-like |
 | Operating threshold | -1.2519543 (float64 `-1.251954287290573`), fixed on clean development audio from 5 reserved development speakers (574 bona fide clips; achieved false-positive rate 4.88% against a 5% target) |
 | Decision | `flagged_spoof_like` if score >= threshold, else `not_flagged`. The API never returns "real", "fake", a probability or a confidence |
-| Training | Cross-entropy, balanced class weights, Adam (lr 0.001, weight decay 0.0001), batch 32, at most 20 epochs, early stopping (patience 5) on development clip EER. Declared seeds 20261004 and 20261005; see `configs/cnn_study.yaml` |
+| Training | Cross-entropy, balanced class weights, Adam (lr 0.001, weight decay 0.0001), batch 32, at most 20 epochs, early stopping (patience 5) on development clip EER. Declared seeds 20261004 and 20261005; see `configs/cnn_study.yaml`. **The training crop was not random across epochs:** each clip longer than 4 s (about 27%) gave the same 4 s every time (found 2026-12-24) |
 | Augmentation (this model) | Specified in `configs/robustness_spec.yaml` under `training_augmentation`. Per clip with probability 0.5: Opus 24 kbps codec (probability 0.5) and white noise at 10-30 dB SNR (probability 0.5), applied before the random crop. The probabilities are nested and redrawn each epoch, so each transform reaches about 25% of clips per epoch and about 62.5% of clips are left clean. The clean model family was trained without it |
 
 ## 2. Intended use
@@ -70,7 +70,7 @@ ODC-By 1.0; required attribution and citation are recorded there.
 | Partition | Bona fide | Spoof | Attacks | Speakers | Used for |
 | --- | --- | --- | --- | --- | --- |
 | Train | 2,580 | 22,800 | A01-A06 | 20 | fitting, scaler statistics |
-| Development | 2,548 | 22,296 | A01-A06 | 20 | checkpoint and model selection; 5 speakers reserved for the threshold |
+| Development | 2,548 | 22,296 | A01-A06 | 20 | checkpoint and model selection; 5 speakers reserved for the threshold, although the deployed-model choice also used them (section 4) |
 | Evaluation | 7,355 | 63,882 | A07-A19 | 67 | locked final test only |
 
 The evaluation partition was not used for fitting, tuning, checkpoint selection or the
@@ -105,6 +105,8 @@ development EER over clean, codec, noise 20 dB and noise 10 dB: 13.44 against 15
 the runner-up). The locked report had already been read when that rule was written down,
 so the selection was not blind and the rule was not pre-registered: read the choice as
 made with knowledge of the evaluation (disclosed in `docs/deployed-model-decision.md`).
+The rule also used the 5 speakers reserved for the threshold, which the project's own
+reservation does not allow (found 2026-12-24, same document).
 
 Known-algorithm group (A16, A19; 7,355 bona fide, 9,828 spoof): EER 3.70 [2.76, 4.82].
 
@@ -125,8 +127,8 @@ A10 27.09, A11 7.90, A12 2.71, A13 16.26, A14 6.06, A15 14.47, A16 (known) 2.98,
 A17 19.47, A18 2.71, A19 (known) 4.26. The hardest unseen attacks are A10, A13, A15 and
 A17.
 
-Seed variance is large: the two augmented seeds differ by 4.4 points on the primary
-endpoint with non-overlapping intervals. The deployed model is a single-seed pick.
+The two augmented seeds differ by 4.4 points on the primary endpoint with
+non-overlapping intervals. Two runs do not measure seed variance. The deployed model is a single-seed pick.
 
 ## 5. Known failures
 
@@ -139,11 +141,12 @@ endpoint with non-overlapping intervals. The deployed model is a single-seed pic
 | noise 20 dB SNR | 19.73 | 26.15 | 84.36 |
 | noise 10 dB SNR | 20.64 | 25.33 | 81.61 |
 
-The ranking (EER) degrades gradually, but the **frozen threshold does not transfer**:
-about a quarter to a third of human speech is flagged under codec or noise. On
-development audio the same model flags 21-27% of bona fide clips under these conditions.
-The training augmentation overlaps the codec and noise test conditions, so these are
-matched-condition numbers, not evidence of general robustness.
+EER rises by 1.3 points under the codec and by 8 to 9 points under noise, and the
+**frozen threshold does not transfer**: about a quarter to a third of human speech is
+flagged under codec or noise. On development audio the same model flags 21-27% of bona
+fide clips under these conditions. The training augmentation overlaps the codec and
+noise test conditions, so these are matched-condition numbers, not evidence of general
+robustness.
 
 **Silence shortcut (issue #84).** Removing leading and trailing silence raises this
 model's EER from 11.77% to 23.29% (all CNNs: from 6.7-11.8% to 20.1-23.3%). This is

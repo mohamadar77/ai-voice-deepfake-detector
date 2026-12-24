@@ -2,10 +2,12 @@
 
 Status: written before any evaluation-partition prediction was inspected. It is
 committed to git before the locked report (R7) is generated, so its commit time
-precedes `scored_utc` in the freeze record. It adds interpretation rules to the
-machine-readable protocol in `configs/evaluation_protocol.yaml`; where the two
-differ, the YAML and the freeze record define what was computed, and this
-document defines how it is read and reported.
+precedes `scored_utc` in the freeze record (annotation, 2026-12-24: that commit
+is `26586d8`, 18 October 2026 18:15 UTC, in PR #81; `scored_utc` is 18:22 UTC).
+It adds interpretation rules to the machine-readable protocol in
+`configs/evaluation_protocol.yaml`; where the two differ, the YAML and the
+freeze record define what was computed, and this document defines how it is
+read and reported.
 
 Freeze record: `reports/evaluation_freeze_g2.json`, FROZEN, sha256
 `cfd1406ca977362207228aa2af8a494c45c0f3cbe1216ef9509aa3ea1d8cb4d2`, git commit

@@ -2,7 +2,7 @@
 
 Descriptive record of the locked ASVspoof 2019 LA evaluation. Read in the order
 fixed in `docs/evaluation-protocol.md` (committed before the report was
-generated). This is a project evaluation, not an official leaderboard result;
+generated, as `26586d8` in PR #81). This is a project evaluation, not an official leaderboard result;
 scores are not calibrated probabilities. Nothing here changes a threshold,
 checkpoint or analysis choice. Intervals are 95% speaker-grouped percentile
 bootstrap intervals (10,000 resamples, seed 20261015, 67 evaluation speakers) and
@@ -155,37 +155,50 @@ evaluation-only duration table is pre-declared and produced by `eval-supplement`
 
 ## Findings
 
-1. **The CNNs outperform LR on the clean unseen, known-algorithm and pooled
-   sets** (unseen attacks 6.7-11.8% vs 19.9% EER). Per attack there are two
-   exceptions: LR is marginally better than cnn_clean_seed1 on A15 (13.39 vs 13.88)
-   and clearly better than cnn_augmented_seed1 on A10 (17.24 vs 27.09). Known
-   algorithms are far easier for the CNNs than unseen ones (0.7-5.1% vs
-   6.7-11.8%).
-2. **Seed variance is large.** Augmented seeds differ by 4.4 points on the primary
-   endpoint with non-overlapping intervals; the clean seeds differ by 1.6 points
-   with overlapping intervals. No clean-versus-augmented claim is made from point
-   estimates.
+*Corrected 2026-12-24:* findings 1, 2, 5 and 7 and the answers to RQ1 and RQ2 said more than
+the tables above support. The wording is corrected below. No number changed.
+
+1. **The CNNs outperform LR on the clean unseen, known-algorithm and pooled sets**
+   (unseen attacks 6.7-11.8% vs 19.9% EER). Per attack there are three exceptions: on
+   A15 LR is marginally better than cnn_clean_seed1 (13.39 vs 13.88) and
+   cnn_augmented_seed1 (13.39 vs 14.47), and on A10 it is clearly better than
+   cnn_augmented_seed1 (17.24 vs 27.09). Known algorithms are far easier for the CNNs
+   than unseen ones (0.7-5.1% vs 6.7-11.8%).
+2. **Two runs of the same model can differ a lot.** Augmented seeds differ by 4.4 points
+   on the primary endpoint with non-overlapping intervals; the clean seeds differ by 1.6
+   points with overlapping intervals. Two runs per family do not measure seed variance.
+   No clean-versus-augmented claim is made from point estimates.
 3. **The frozen clean-dev thresholds do not transfer under codec or noise** while
    ranking largely survives for the augmented models (AUC 85-97%): bona fide
    flagged as spoof up to 92% (codec) and 86% (noise_10db). The clean CNNs and LR
    under noise flag almost nothing. Issue #83.
 4. **Negative result:** `cnn_clean_seed1` under noise_10db has EER 61.4% and AUC
    34% (below chance); seed 2 of the same family is 30.1%. Issue #83.
-5. **Augmentation helps robustness more than clean accuracy:** under noise_10db the
-   augmented CNNs have EER 20.6-22.1% against 30.1-61.4% for the clean CNNs. On
-   the clean condition augmented seed 1 is higher (11.77%) than both clean seeds,
-   while augmented seed 2 (7.35%) is not clearly different from them.
+5. **Both augmented CNNs beat both clean CNNs only under noise_10db:** EER 20.6-22.1%
+   against 30.1-61.4%. Under noise_20db clean seed 2 (17.75%) is
+   level with or better than both augmented seeds (17.77% and 19.73%), and under the
+   codec it is better than augmented seed 1 (11.75% vs 13.06%). The training
+   augmentation overlaps these codec and noise conditions, so this is not evidence of
+   general robustness. On the clean condition augmented seed 1 is higher (11.77%) than
+   both clean seeds, while augmented seed 2 (7.35%) is not clearly different from them.
 6. **`silence_trim` raises CNN EER from 6.7-11.8% to 20.1-23.3%.** This is a
    shortcut diagnostic, consistent with partial reliance on silence cues, not
    proof, and not a robustness claim. Issue #84.
-7. **LR's development numbers are optimistic** (15.97% on dev known vs 23.10 and
-   32.74% on A16/A19).
+7. **LR is about 3.5 points worse on evaluation than on development for the same
+   algorithms:** 19.48% to 23.10% (A04 and A16) and 29.44% to 32.74% (A06 and A19). This
+   is the fairer control named in the protocol. The pooled development figure (15.97%)
+   covers a different mix of attacks.
 
 ## Deviations and caveats
 
 - R6 used `--workers 30` (planned 12) and the R6 log lost its final JSON because the
   log file was replaced mid-run (inferred from file timestamps); completion rests
   on the run sidecar and the pre-R7 metadata checks (tracker log).
+- **Fixed training crop** (found 2026-12-24). The "random" 4 s crop used the same position in
+  every epoch, so for the roughly 27% of training clips longer than 4 s the rest was never
+  seen. It applies to all four CNNs. The scores above are still the scores of these models.
+  Both augmented runs also used one augmentation seed. See the
+  [deviation register](architecture-and-delivery-plan.md).
 - A pytest run overlapped R6 on the same host; scores are independent of load.
 - The report gives an interval only for slice EER. The other metrics, paired
   differences and the evaluation-only duration table are in PR #82 and have not been
@@ -211,22 +224,23 @@ evidence produced by the locked evaluation, or to an explicit "not run".
 baseline and a compact CNN on log-Mel spectrograms detect spoofed speech on
 ASVspoof 2019 LA unseen attacks?*
 
-Answered. Five candidates (LR baseline, 2 clean CNN seeds, 2 augmented CNN
-seeds) were evaluated under the locked protocol. Primary endpoint (clean EER on
-unseen attacks A07–A15, A17, A18): LR 19.93% [17.18, 22.80]; CNN range
-6.68–11.77% (§1). Per-attack results in §2. Pooled threshold-dependent metrics
-in §3. Seed variance is large: the two augmented seeds differ by 4.4 points
-with non-overlapping intervals.
+Answered. Five candidates (LR baseline, 2 clean CNN seeds, 2 augmented CNN seeds) were
+evaluated under the locked protocol. Primary endpoint (clean EER on unseen attacks
+A07–A15, A17, A18): LR 19.93% [17.18, 22.80]; CNN range 6.68–11.77% (§1). Per-attack
+results in §2. Pooled threshold-dependent metrics in §3. The two augmented seeds differ
+by 4.4 points with non-overlapping intervals; two runs do not measure seed variance.
 
 **RQ2 — Robustness and transfer.** *Does the detector survive degraded
 conditions (noise, compression) and transfer to a second evaluation domain
 (ASVspoof 2021 DF)?*
 
-Partly answered. Noise and codec robustness are reported in §4 for all five
-candidates on the unseen-attack group: EER degrades gradually, but the frozen
-clean-audio threshold does not transfer (human false-positive rates rise to
-25–33% under codec or noise for the deployed model; up to 92% for other
-candidates). Silence trimming (#84) raises CNN EER from 7–12% to 20–23%.
+Partly answered. Noise and codec robustness are reported in §4 for all five candidates
+on the unseen-attack group. Under the codec, CNN EER rises by 0.3 to 5.1 points and LR's
+falls by 2.4. Under noise_20db it rises by 5.7 to 19.6 points for all five. Under
+noise_10db one clean CNN is worse than chance (61.43%). The frozen clean-audio threshold
+does not transfer (human false-positive rates rise to 25–33% under codec or noise for
+the deployed model; up to 92% for other candidates). Silence trimming (#84) raises CNN
+EER from 7–12% to 20–23%.
 
 **Not run:** the second-domain part (ASVspoof 2021 DF transfer) was deferred at
 the 2026-10-11 sign-off due to the CPU-only host and the schedule. The
