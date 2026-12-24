@@ -180,7 +180,7 @@ An earlier draft of this PDR proposed adding WavLM candidates as new ids in the 
 
 **Test set (decided 24 December 2026).** The Gate 1 transfer test and stage C both use ASVspoof 2021 DF.
 
-- DF reuses recordings from the 2019 LA evaluation partition, so that part is not independent evidence. Any claim about new data rests on the VCC part only. That part holds voice conversion attacks, not text-to-speech, and has 26 speakers ([overview paper](https://arxiv.org/html/2210.02437v3), read 24 December 2026).
+- DF reuses recordings from the 2019 LA evaluation partition, so that part is not independent evidence. Any claim about new data rests on the VCC part only. That part comes from voice conversion systems and has 26 speakers ([overview paper](https://arxiv.org/html/2210.02437v3), read 24 December 2026). Some of those systems still generate speech with text-to-speech: five in VCC 2020, one of them a baseline, chain speech recognition with it ([VCC 2020 overview](https://arxiv.org/abs/2008.12527), Table 2, read 24 December 2026).
 - By stage C, DF has been scored once by the transfer test. Stage C is therefore a second look at it, and its protocol must say so.
 - What the transfer test scores and reports is declared in its own protocol and is still open.
 - Choosing DF does not approve downloading it.
