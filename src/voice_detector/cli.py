@@ -18,7 +18,7 @@ from typing import Any
 
 from voice_detector import __version__
 from voice_detector.config import load_config
-from voice_detector.hashing import is_occupied
+from voice_detector.hashing import is_occupied, make_staging_dir
 from voice_detector.manifest import (
     VALID_SPLITS,
     build_catalog_meta,
@@ -1469,6 +1469,7 @@ def _train_cnn(
             "unreadable_frozen_record",
             record=str(frozen_record_path),
             error=str(error),
+            hint="pass the committed reports/dev_reservation_frozen.json, unedited",
         )
     # All rows, before filtering: the recorded hash covers the whole catalog.
     try:
@@ -1479,6 +1480,19 @@ def _train_cnn(
             catalog=str(catalog_path),
             record=str(frozen_record_path),
             error=str(error),
+            hint="after rebuilding the manifest, run reserve-development to restore the roles",
+        )
+
+    # Create and remove the folder the save will stage in, so that a place it
+    # cannot write to is found now and not after training.
+    try:
+        make_staging_dir(out_dir).rmdir()
+    except OSError as error:
+        return _refuse(
+            "bundle_unwritable",
+            out_dir=str(out_dir),
+            error=str(error),
+            hint="choose an --out-dir whose parent folder can be written to",
         )
 
     # Imported only now so every refusal above works without torch.

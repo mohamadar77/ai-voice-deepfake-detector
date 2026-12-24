@@ -14,7 +14,6 @@ import json
 import os
 import shutil
 import time
-import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -34,7 +33,7 @@ from voice_detector.cnn_dataset import (
     compute_norm_stats,
 )
 from voice_detector.cnn_pilot import CompactMelCNN
-from voice_detector.hashing import hash_file, is_occupied
+from voice_detector.hashing import hash_file, is_occupied, make_staging_dir
 from voice_detector.manifest import git_commit, package_version
 from voice_detector.metrics import (
     METRICS_VERSION,
@@ -192,6 +191,8 @@ def train_cnn(
 
     assignment = validate_frozen_record(frozen_record)
     select_rows, threshold_rows = _split_development_rows(train_rows, dev_rows, assignment)
+    # Read now, not when the record is built: HEAD can move during hours of training.
+    commit = git_commit()
 
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -360,7 +361,7 @@ def train_cnn(
         "schema_version": CNN_STUDY_VERSION,
         "run_label": run_label,
         "created_utc": datetime.now(UTC).isoformat(timespec="seconds"),
-        "git_commit": git_commit(),
+        "git_commit": commit,
         "package_version": package_version(),
         "seed": seed,
         "mel_config": {
@@ -441,7 +442,7 @@ def train_and_save_cnn(
     out_dir: Path | str,
     manifest_hash: str,
     reservation_record_sha256: str,
-    environment: Mapping[str, Any] | None = None,
+    environment: Mapping[str, Any],
     robustness_config: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Path]]:
     """Train, select, threshold, save — returns (run_record, output_paths).
@@ -459,7 +460,7 @@ def train_and_save_cnn(
     run_record["manifest_hash"] = manifest_hash
     run_record["reservation_record_sha256"] = reservation_record_sha256
     run_record["environment"] = {
-        **(environment or {}),
+        **environment,
         "torch_threads": torch.get_num_threads(),
     }
 
@@ -490,11 +491,7 @@ def save_cnn_bundle(
     if is_occupied(target):
         raise FileExistsError(f"refusing to overwrite {out_dir}: not an empty folder")
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    # mkdir rather than mkdtemp: the published folder must keep the usual
-    # permissions, not owner-only ones.
-    staging = target.parent / f".{target.name}.tmp-{uuid.uuid4().hex}"
-    staging.mkdir()
+    staging = make_staging_dir(target)
     try:
         torch.save(model.state_dict(), staging / "cnn_checkpoint.pt")
         mean, std = norm_stats

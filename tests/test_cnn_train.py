@@ -18,6 +18,7 @@ import pytest
 import soundfile as sf
 import torch
 
+from voice_detector import cnn_train as cnn_train_module
 from voice_detector.cnn_dataset import MelSpec
 from voice_detector.cnn_train import (
     CNN_STUDY_VERSION,
@@ -188,6 +189,33 @@ def test_train_cnn_run_record_fields() -> None:
 
         assert run_record["score_direction"] == "higher_more_spoof"
         assert run_record["threshold"]["target_fpr"] == 0.05
+        # LA_T004 and LA_T005 pick the checkpoint; only LA_T003 sets the threshold.
+        assert run_record["dev_select_metrics"]["n_clips"] == 8
+        assert run_record["dev_threshold_metrics"]["n_clips"] == 4
+        assert run_record["threshold"]["n_bonafide"] == 2
+
+
+def test_the_recorded_commit_is_the_one_training_started_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = {"commit": "before"}
+    real = cnn_train_module.compute_norm_stats
+
+    def move_head(*args: object, **kwargs: object) -> object:
+        head["commit"] = "after"  # as if someone pulled during the run
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cnn_train_module, "git_commit", lambda: head["commit"])
+    monkeypatch.setattr(cnn_train_module, "compute_norm_stats", move_head)
+    rows = _make_rows(tmp_path, _SPEAKERS)
+    run_record, _, _ = train_cnn(
+        [r for r in rows if r["official_split"] == "train"],
+        [r for r in rows if r["official_split"] == "development"],
+        _build_frozen_record(), _STUDY_CONFIG, seed=42,
+    )
+
+    assert head["commit"] == "after"
+    assert run_record["git_commit"] == "before"
 
 
 def test_save_cnn_bundle() -> None:
@@ -234,6 +262,14 @@ def _fail_writing_weights(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(torch, "save", _disk_full)
 
 
+def _fail_with_runtime_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A real short write inside torch.save raises RuntimeError, not OSError.
+    def short_write(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("No space left on device")
+
+    monkeypatch.setattr(torch, "save", short_write)
+
+
 def _fail_writing_norm(monkeypatch: pytest.MonkeyPatch) -> None:
     real = torch.save
     calls: list[int] = []
@@ -257,7 +293,13 @@ def _fail_renaming(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize(
     "inject",
-    [_fail_writing_weights, _fail_writing_norm, _fail_writing_record, _fail_renaming],
+    [
+        _fail_writing_weights,
+        _fail_with_runtime_error,
+        _fail_writing_norm,
+        _fail_writing_record,
+        _fail_renaming,
+    ],
 )
 def test_a_failed_save_leaves_only_the_previous_bundle(
     tmp_path: Path,
@@ -270,7 +312,7 @@ def test_a_failed_save_leaves_only_the_previous_bundle(
     before = hash_directory(previous)
     inject(monkeypatch)
 
-    with pytest.raises(OSError, match="No space left"):
+    with pytest.raises((OSError, RuntimeError), match="No space left"):
         save_cnn_bundle(model, record, norm, previous.parent / "bundle")
 
     # Neither the target nor a temporary folder, and the old bundle is untouched.
@@ -289,6 +331,19 @@ def test_saving_over_a_bundle_is_refused(tmp_path: Path) -> None:
 
     assert hash_directory(bundle) == before
     assert list(tmp_path.iterdir()) == [bundle]
+
+
+def test_saving_through_a_link_fills_the_linked_folder(tmp_path: Path) -> None:
+    model, record, norm = _tiny_bundle_parts()
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(folder)
+
+    save_cnn_bundle(model, record, norm, link)
+
+    assert link.is_symlink()
+    assert (folder / "cnn_run_record.json").is_file()
 
 
 def test_published_folder_has_ordinary_permissions(tmp_path: Path) -> None:

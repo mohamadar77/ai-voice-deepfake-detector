@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import uuid
 from pathlib import Path
 
 
@@ -18,10 +19,26 @@ def is_occupied(path: Path) -> bool:
     renamed over, even when it is empty.
     """
 
-    path = Path(path)
+    path = Path(path).resolve()  # a link to a mount point is not itself a mount
     if not path.exists():
         return False
     return not path.is_dir() or os.path.ismount(path) or any(path.iterdir())
+
+
+def make_staging_dir(target: Path) -> Path:
+    """Create an empty folder beside ``target``, to be filled and renamed onto it.
+
+    ``train-cnn`` also calls this before training, so that a place which cannot
+    be written to is found before hours of work rather than after.
+    """
+
+    target = Path(target).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # mkdir rather than mkdtemp: the published folder must keep the usual
+    # permissions, not owner-only ones.
+    staging = target.parent / f".{target.name}.tmp-{uuid.uuid4().hex}"
+    staging.mkdir()
+    return staging
 
 
 def hash_file(path: Path) -> str:

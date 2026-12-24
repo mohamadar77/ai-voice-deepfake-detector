@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
 import sys
 import types
 from collections.abc import Callable
@@ -18,8 +20,8 @@ from typing import Any
 import pytest
 
 from voice_detector import reservation as r
-from voice_detector.cli import main
-from voice_detector.hashing import hash_directory, is_occupied
+from voice_detector.cli import _tracked_files_clean, main
+from voice_detector.hashing import hash_directory, hash_file, is_occupied
 from voice_detector.manifest import compute_manifest_hash, write_manifest_sqlite
 
 Rows = Callable[..., list[dict[str, Any]]]
@@ -84,7 +86,12 @@ def frozen(make_rows: Rows, reservation_spec: r.ReservationSpec, tmp_path: Path)
     return [dict(row) for row in plan.rows], record_path
 
 
-def _train(tmp_path: Path, rows: list[dict[str, Any]], record_path: Path) -> int:
+def _train(
+    tmp_path: Path,
+    rows: list[dict[str, Any]],
+    record_path: Path,
+    out_dir: Path | None = None,
+) -> int:
     write_manifest_sqlite(rows, tmp_path / "manifest" / "manifest.sqlite")
     return main(
         [
@@ -94,7 +101,7 @@ def _train(tmp_path: Path, rows: list[dict[str, Any]], record_path: Path) -> int
             "--frozen-record",
             str(record_path),
             "--out-dir",
-            str(tmp_path / "bundle"),
+            str(out_dir or tmp_path / "bundle"),
         ]
     )
 
@@ -110,10 +117,16 @@ def _dev_row(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def test_a_matching_catalog_reaches_training_with_both_hashes(
-    tmp_path: Path, frozen: tuple, training_calls: list[dict[str, Any]]
+    tmp_path: Path,
+    frozen: tuple,
+    training_calls: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("platform.node", lambda: "sentinel-host")
+    monkeypatch.setattr("socket.gethostname", lambda: "sentinel-host")
     rows, record_path = frozen
     assert _train(tmp_path, rows, record_path) == 0
+    assert not list(tmp_path.glob(".*.tmp-*"))  # the write probe is removed
 
     (call,) = training_calls
     assert call["manifest_hash"] == compute_manifest_hash(rows)
@@ -130,6 +143,7 @@ def test_a_matching_catalog_reaches_training_with_both_hashes(
         "tracked_files_clean",
     }
     assert "torch" in call["environment"]["dependency_versions"]
+    assert "sentinel-host" not in json.dumps(call["environment"])
 
 
 def _change_one_role(rows: list[dict[str, Any]]) -> None:
@@ -241,6 +255,84 @@ def test_only_a_missing_path_or_empty_folder_is_free(
     assert is_occupied(file)
     monkeypatch.setattr("os.path.ismount", lambda path: True)
     assert is_occupied(empty)
+
+
+def test_a_missing_reservation_file_is_refused(
+    tmp_path: Path, frozen: tuple, no_training: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows, _ = frozen
+    assert _train(tmp_path, rows, tmp_path / "missing.json") == 1
+    assert _refusal(capsys) == "unreadable_frozen_record"
+
+
+def test_an_output_folder_under_a_file_is_refused_before_training(
+    tmp_path: Path, frozen: tuple, no_training: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows, record_path = frozen
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    assert _train(tmp_path, rows, record_path, tmp_path / "file" / "bundle") == 1
+    assert _refusal(capsys) == "bundle_unwritable"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+def test_an_empty_folder_in_a_read_only_parent_is_refused_before_training(
+    tmp_path: Path, frozen: tuple, no_training: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows, record_path = frozen
+    parent = tmp_path / "locked"
+    (parent / "bundle").mkdir(parents=True)
+    parent.chmod(0o500)
+    try:
+        assert _train(tmp_path, rows, record_path, parent / "bundle") == 1
+    finally:
+        parent.chmod(0o700)
+    assert _refusal(capsys) == "bundle_unwritable"
+
+
+def test_a_link_to_a_mount_point_is_occupied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(mount)
+    real = mount.resolve()
+    monkeypatch.setattr("os.path.ismount", lambda path: Path(path) == real)
+    assert is_occupied(link)
+
+
+def test_hash_file_is_sha256_over_every_byte(tmp_path: Path) -> None:
+    data = bytes(range(256)) * 1024  # several read chunks
+    path = tmp_path / "file"
+    path.write_bytes(data)
+    assert hash_file(path) == hashlib.sha256(data).hexdigest()
+
+
+def test_tracked_files_clean_follows_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+
+    def git(*args: str) -> None:
+        options = (
+            "user.name=test",
+            "user.email=test@example.invalid",
+            "commit.gpgsign=false",
+            f"core.hooksPath={os.devnull}",
+        )
+        command = ["git", *(part for option in options for part in ("-c", option)), *args]
+        subprocess.run(command, check=True, capture_output=True)
+
+    assert _tracked_files_clean() is None  # not a repository
+    git("init", "-q")
+    Path("tracked").write_text("a", encoding="utf-8")
+    git("add", "tracked")
+    git("commit", "-q", "-m", "first")
+    Path("untracked").write_text("b", encoding="utf-8")
+    assert _tracked_files_clean() is True
+    Path("tracked").write_text("changed", encoding="utf-8")
+    assert _tracked_files_clean() is False
 
 
 def test_refusing_does_not_import_the_training_module(
