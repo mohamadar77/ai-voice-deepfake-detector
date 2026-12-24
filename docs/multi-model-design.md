@@ -1,7 +1,7 @@
 # Multi-model voice deepfake detection PDR
 
-Status: draft for review. Proposed design for future work; no code in this
-repository implements it.
+Status: scope decided by the owner on 24 December 2026, see [Decisions and risks](#decisions-and-risks).
+Design for future work; no code in this repository implements it, and nothing here approves building it.
 
 ## Summary
 
@@ -9,11 +9,11 @@ This PDR proposes extending the detector from two branches to a modular multi-mo
 
 The research question is narrow: does combining pretrained speech representations with classical and deep classifiers detect unseen synthetic speech better than a 23.7K-parameter CNN trained directly on log-Mel spectrograms?
 
-**Proposed decision.** Approve stage A only: the extractor, head and aggregator contracts, the content-addressed embedding cache, its configuration schema and dataset-free tests. That is Gate 0 foundation work — no weights, no dataset, no evaluation access, nothing that can touch a frozen artifact. WavLM extraction and the five-head comparison follow once the two blocking decisions below are settled: which test set the comparison scores against, and whether Gate 2 keeps its Gate 1 prerequisite.
+**Decided (24 December 2026).** The first scope is stage A only: the extractor, head and aggregator contracts, the content-addressed embedding cache, its configuration schema and dataset-free tests. No weights, no dataset, no evaluation access, nothing that can touch a frozen artifact. It is built after the Gate 1 transfer test on ASVspoof 2021 DF is reported, and building it needs a separate go-ahead. WavLM extraction and the five-head comparison follow it.
 
 **Why staged, not broad.** The deployed model scores 11.77% EER on unseen attacks; another augmented seed of the same configuration scored 7.35% on the same endpoint — 4.42 percentage points apart. Two runs do not estimate variance, they only prove it is not negligible. Any comparison worth running therefore needs several seeds, a paired test on the same clips, and correction across the classifier grid, before anyone claims an improvement.
 
-**And it runs on new evidence, not old.** The 2019 LA evaluation is REPORTED and immutable. Every experiment here is scored under a new Phase 2 freeze record with its own declared protocol. The Phase 1 numbers are a historical reference point, never extended and never recomputed.
+**And it is judged on new evidence.** The 2019 LA evaluation is REPORTED and immutable. Every experiment here is scored under a new Phase 2 freeze record with its own declared protocol. The test set is ASVspoof 2021 DF, which is only partly new: it reuses 2019 LA evaluation recordings, so any claim about new data rests on its Voice Conversion Challenge (VCC) part only. The Phase 1 numbers are a historical reference point, never extended and never recomputed.
 
 ## What exists today
 
@@ -150,7 +150,7 @@ Extraction is the expensive step on CPU, so it is cached and the cache is conten
 - **Path.** `artifacts/embeddings/<encoder>/<key>/<split>.npz` — the array, the per-window clip index and a sidecar `meta.json` holding every fingerprint input in full, plus the manifest hash, git commit, dependency versions, torch version, device and the wall-clock cost of extraction.
 - **Loading refuses on mismatch.** A reader recomputes the fingerprint from the config it was handed and raises if it differs from `meta.json`, in the style of the `expected_bundle_hash` tripwire in `configs/serving.yaml`. A silently stale shard is the one failure mode that would corrupt every downstream number without any test going red.
 - **Reproducibility is defined at three levels**, because byte-identity of an `.npz` is not a sound requirement — it is a ZIP container whose bytes depend on container metadata and runtime details. Same runtime: exact array equality. Across runs: a canonical content hash over the normalised array buffer and the metadata, which is what the sidecar records and what tests assert. Across hosts: an explicit numerical tolerance, declared in the config, since CPU kernel differences and not the code are the likely source of drift.
-- **Frame-level shards** are written only when `retain_frames: true`, and are off by default. The size ratio is the frame count divided by the pooling expansion — about 398x for mean pooling at the 4-second window, about 199x for `mean+std`, which doubles the pooled dimension. It is not a fixed 400x.
+- **Frame-level shards** are written only when `retain_frames: true`, and are off by default. The size ratio is the frame count divided by the pooling expansion. The frame count is the encoder’s, not the log-Mel front-end’s: WavLM Base steps every 320 samples, so a 4-second window gives 199 frames, about 199x for mean pooling and about 100x for `mean+std`, which doubles the pooled dimension.
 - **Ignored by git**, as `AGENTS.md` requires for feature caches.
 
 ### CLI
@@ -158,10 +158,17 @@ Extraction is the expensive step on CPU, so it is cached and the cache is conten
 Three subcommands, named like the existing ones (`extract`, `train-lr`, `train-cnn`, `eval-freeze`, `eval-score`):
 
 1. `embed-extract --config configs/embeddings.yaml --encoder wavlm_base --split train` — writes a cache shard and prints its key.
-2. `train-head --config configs/embeddings.yaml --head linear_lr --seed N` — fits one head on a cached shard, selects on development data, writes a bundle with the same reproducibility record every existing bundle carries.
+2. `train-head --config configs/embeddings.yaml --head linear_lr --seed N` — fits one head on a cached shard, selects on development data, writes a bundle whose run record holds what `AGENTS.md` requires (see artifact versioning below).
 3. `fuse-fit --config configs/ensemble.yaml` — fits calibration and fusion weights on reserved development data, emits a frozen ensemble artifact.
 
-Evaluation reuses `eval-freeze`, `eval-score`, `eval-report` unchanged. A new branch is a new candidate id in the freeze record, not a new evaluation path.
+Evaluation keeps the `eval-freeze`, `eval-score`, `eval-report` workflow, but not unchanged. A new branch needs its own bundle type and scorer: `eval_scoring.py` knows only the MFCC baseline and the CNN. A second dataset needs more, and the Gate 1 transfer test needs it first:
+
+- a loader that writes a manifest for the new dataset; today’s builder reads only 2019 LA;
+- slices by source database, codec and vocoder; the prediction store and report filter only by attack, partition and duration;
+- a way through the parity gate: an evaluation run needs a development store under the same freeze record, which pins one manifest, and DF has no development clips;
+- its own settings folder, because the 2019 LA settings are frozen.
+
+The contracts proposed in [`architecture-and-delivery-plan.md`](architecture-and-delivery-plan.md) would also put the dataset into the freeze record and every prediction row. They are not adopted.
 
 ## Evaluation and leakage controls
 
@@ -170,6 +177,13 @@ The Phase 1 evaluation is closed, and nothing here reopens it.
 **The Phase 1 boundary.** `docs/research-backlog.md` states it without qualification: the locked 2019 LA evaluation stays REPORTED and immutable, no Phase 2 experiment may tune, select, threshold or re-inspect against it, and a new test set is a new declared protocol with its own freeze record, never an extension of the Phase 1 one. `docs/evaluation-protocol.md` §8 adds that inspecting evaluation predictions beyond the report needs separate explicit owner authorisation with a declared specification.
 
 An earlier draft of this PDR proposed adding WavLM candidates as new ids in the existing freeze record. That was wrong and is withdrawn. Every experiment below runs under a **new Phase 2 freeze record**, in the same `DRAFT → FROZEN → SCORED → REPORTED` workflow the harness already implements, against a test set declared in that record. The Phase 1 numbers are read as a historical reference point, never recomputed and never extended.
+
+**Test set (decided 24 December 2026).** The Gate 1 transfer test and stage C both use ASVspoof 2021 DF.
+
+- DF reuses recordings from the 2019 LA evaluation partition, so that part is not independent evidence. Any claim about new data rests on the VCC part only. That part holds voice conversion attacks, not text-to-speech, and has 26 speakers ([overview paper](https://arxiv.org/html/2210.02437v3), read 24 December 2026).
+- By stage C, DF has been scored once by the transfer test. Stage C is therefore a second look at it, and its protocol must say so.
+- What the transfer test scores and reports is declared in its own protocol and is still open.
+- Choosing DF does not approve downloading it.
 
 **Partition discipline, by reservation role.** The project splits development data deliberately and this PDR must name which role it uses where. `select` holds 15 development speakers and drives features, model settings and checkpoint selection. `threshold` holds 5 and is opened only after candidate bundles are fixed, to set the operating point. Every clip of a speaker carries one role, so no voice informs both a model choice and its operating point.
 
@@ -181,7 +195,7 @@ The data flow for a new branch is therefore:
 4. Open **`dev_threshold`** only then, and only to choose the operating threshold.
 5. Score once against the new Phase 2 test set named in its freeze record.
 
-Calibration is not fitted in stage C at all: that stage compares raw scores and EER, which needs none, and fitting a calibrator on the same speakers that selected the head would flatter it. Calibration arrives in stage G, on speaker-grouped out-of-fold predictions or another independent procedure declared before any fitting. No split does double duty: `dev_select` is never used for both selection and calibration, and \`dev\_threshold\` stays reserved for the operating point alone.
+Calibration is not fitted in stage C at all: that stage compares raw scores and EER, which needs none, and fitting a calibrator on the same speakers that selected the head would flatter it. Calibration arrives in stage G, fitted on reserved development data, as `AGENTS.md` requires. No split does double duty: `dev_select` is never used for both selection and calibration, and `dev_threshold` stays reserved for the operating point alone. Those two roles already hold all 20 development speakers (15 and 5), so stage G needs a further speaker-grouped reservation, declared before any fitting. How to make it is open.
 
 An encoder is a pretrained artifact, not a fitted one, so loading it is not a partition violation. Any layer weighting or pooling learned from data is, and is fitted on training data only.
 
@@ -191,9 +205,9 @@ An encoder is a pretrained artifact, not a fitted one, so loading it is not a pa
 
 **Test-sampling uncertainty.** Branches are compared paired on the same clips: for each bootstrap resample, drawn by speaker group, compute both branches’ metric on that resample and take the difference, then report the median paired difference with its 95% interval. This captures which clips and speakers happened to be in the test set. It captures nothing about training-seed variability — a paired interval can exclude zero for two configurations whose seed spreads overlap completely.
 
-**One primary comparison, declared in advance.** Five heads across several conditions is a multiple-comparison problem, and an unadjusted interval that excludes zero will do so by chance somewhere in that grid. The protocol therefore declares, before scoring, a single primary comparison: the head selected on `dev_select` against the deployed CNN, on the endpoint the new dataset’s own protocol defines. “Clean unseen attacks” is 2019 LA’s grouping and does not carry over to a transfer set. Every other cell is secondary and reported descriptively, or carries a Holm correction across the declared family. Which it is goes in the freeze record, not in the write-up afterwards.
+**One primary comparison, declared in advance.** Five heads across several conditions is a multiple-comparison problem, and an unadjusted interval that excludes zero will do so by chance somewhere in that grid. The protocol therefore declares, before scoring, a single primary comparison: the head selected on `dev_select` against the deployed CNN, on the new test set’s main endpoint, which for DF is EER on the VCC part. The CNN side is one fixed model, `cnn_augmented_seed1`, so every head seed is paired against that same model; this shows the head’s seed spread, not the CNN’s. “Clean unseen attacks” is 2019 LA’s grouping and does not carry over to a transfer set. Every other cell is secondary and reported descriptively, or carries a Holm correction across the declared family. Which it is goes in the freeze record, not in the write-up afterwards.
 
-**What counts as better.** A branch is promoted when the primary paired interval excludes zero after correction *and* no individual seed contradicts its direction. “Larger than the seed spread” was not a decision rule — standard deviation, range and the gap between medians are not interchangeable — so the rule is stated concretely: the paired difference is computed within each seed, every one of them is reported, and promotion needs the corrected primary interval to exclude zero with all per-seed differences sharing its sign. Where a hierarchical bootstrap over both seeds and speaker groups is affordable, the protocol declares that instead and promotes on its interval. Where the seeds disagree in sign, the result is inconclusive and nothing is promoted.
+**What counts as better.** A branch is promoted when the primary paired interval excludes zero after correction *and* no individual seed contradicts its direction. “Larger than the seed spread” was not a decision rule — standard deviation, range and the gap between medians are not interchangeable — so the rule is stated concretely: the paired difference is computed for each head seed, every one of them is reported, and promotion needs the corrected primary interval to exclude zero with all per-seed differences sharing its sign. Where a hierarchical bootstrap over both seeds and speaker groups is affordable, the protocol declares that instead and promotes on its interval. Where the seeds disagree in sign, the result is inconclusive and nothing is promoted.
 
 No branch is described as statistically superior on the strength of an unadjusted interval. Phase 1 treats between-candidate comparisons as descriptive, and nothing here upgrades those earlier numbers retroactively.
 
@@ -201,9 +215,9 @@ No branch is described as statistically superior on the strength of an unadjuste
 
 **Metrics.** Unchanged from the current protocol: EER, ROC AUC, balanced accuracy, macro F1, human false-positive rate, synthetic detection rate, class counts and confusion matrices, with 95% speaker-grouped bootstrap intervals and unseen attacks reported separately from known algorithms.
 
-**Conditions.** The existing protocol declares five, and the new one keeps all five with the same meanings: `clean`, `codec_opus_24k`, `noise_20db`, `noise_10db` and `silence_trim`. The first four are robustness conditions. `silence_trim` is a shortcut diagnostic, not a robustness claim, and must stay labelled that way — it is the condition that exposed the deployed model’s sensitivity to silence removal, so it is exactly the one a new front-end has to be measured on.
+**Conditions.** The existing protocol declares five, and the stage C protocol keeps all five with the same meanings: `clean`, `codec_opus_24k`, `noise_20db`, `noise_10db` and `silence_trim`. The first four are robustness conditions. `silence_trim` is a shortcut diagnostic, not a robustness claim, and must stay labelled that way — it is the condition that exposed the deployed model’s sensitivity to silence removal, so it is exactly the one a new front-end has to be measured on.
 
-Transformations are applied to both classes and the same underlying clips, with frozen parameters and per-clip seeds derived as `derive_clip_seed` already does. A branch not evaluated under all five is not comparable to the deployed one.
+Transformations are applied to both classes and the same underlying clips, with frozen parameters and per-clip seeds derived as `derive_clip_seed` already does. A branch not evaluated under all five is not comparable to the deployed one. The transfer test declares its own conditions.
 
 ## Serving design
 
@@ -223,13 +237,13 @@ Serving changes last, and only once a second branch has earned a place. The curr
 
 This work is backlog item 3, SSL front-ends, and it sits inside the Phase 2 gate structure that `docs/research-backlog.md` already defines. It does not introduce a parallel numbering of its own. An earlier draft of this PDR did, and that is withdrawn.
 
-**Sequencing consequence, stated plainly.** Item 3 belongs to Gate 2, whose prerequisite is Gate 1 reported — the ASVspoof 2021 DF transfer, so that a transfer baseline exists to compare against. If the gates are approved as drafted, only stage A below can start now, as Gate 0 foundation work. Everything from WavLM extraction onward waits on Gate 1. Approving this PDR does not change that order, and the review should say explicitly if it intends to.
+**Sequencing, as decided.** Item 3 belongs to Gate 2, whose prerequisite is Gate 1 reported: the ASVspoof 2021 DF transfer test, so that a transfer baseline exists to compare against. The owner keeps that prerequisite, and has also placed stage A after the transfer test, although as Gate 0 work it could have started earlier. The gates in [`research-backlog.md`](research-backlog.md) are otherwise still proposed.
 
 | Stage | Gate | Deliverable | Exit |
 | --- | --- | --- | --- |
-| A Interfaces and cache | 0 | Extractor, head and aggregator contracts; content-addressed cache; config schema; dataset-free tests. The calibrator and fusion contracts are deferred to stage G, where they are first used | Tests pass with no weights, no dataset and no network; cache key provably sensitive to each fingerprint input |
+| A Interfaces and cache | 0, built after Gate 1 is reported | Extractor, head and aggregator contracts; content-addressed cache; config schema; dataset-free tests. The calibrator and fusion contracts are deferred to stage G, where they are first used | Tests pass with no weights, no dataset and no network; cache key provably sensitive to each fingerprint input |
 | B WavLM extractor | 2, after Gate 1 is reported | WavLM Base behind the contract, checkpoint and checksum pinned, extraction validated, CPU latency and memory measured | Extraction reproduces to the declared tolerance; per-clip encoder cost is on the record before any head is trained |
-| C Head comparison | 2 | Five heads over identical embeddings, 3 to 5 seeds each, against **both** existing reference points | New Phase 2 freeze record scored once; primary paired comparison reported with correction and seed spread |
+| C Head comparison | 2 | Five heads over identical embeddings, 3 to 5 seeds each, against **both** existing reference points | New Phase 2 freeze record scored once, stated as a second look at DF; primary paired comparison reported with correction and seed spread |
 | D Representation diversity | 2 | wav2vec 2.0 and HuBERT under the same protocol; frame-level shards retained | A paired gain survives correction, or the direction is abandoned on the record |
 | E Temporal models | 2 | BiLSTM, attention pooling, Transformer encoder over frame-level embeddings | Temporal modelling beats pooled embeddings on the same encoder, or is dropped |
 | F Dedicated anti-spoofing | 2 | AASIST as a comparator; RawNet2/3 and LFCC-LCNN if compute allows | AASIST scored under all five conditions against the deployed CNN |
@@ -241,21 +255,21 @@ Stages D and E carry an explicit abandonment clause. The source proposal’s clo
 
 Stage F may run before D if the owner prefers it. AASIST is the strongest published comparator in the set, so an early read on how far the compact CNN sits from a purpose-built detector is arguably worth more than a third self-supervised encoder.
 
-## Risks and open decisions
+## Decisions and risks
 
-Eleven decisions block implementation. Each has a recommendation; the review’s job is to confirm or overrule them. The first two are the ones that block everything else.
+The owner answered all eleven decisions on 24 December 2026. They set the scope and the rules; none of them approves code, a download or a scoring run.
 
-| Decision | Recommendation |
+| Decision | Answer |
 | --- | --- |
-| **Which test set stage C scores against** | A new Phase 2 freeze record, never an extension of the Phase 1 one. It names ASVspoof 2021 DF after Gate 1, or another independently selected external set that passes provenance and licensing checks. The 2019 LA evaluation partition is not among the options: it has already been scored and reported, and a new freeze record does not make it independent again. Whichever set it is, the protocol must name the evaluation manifest and its inclusion rules, the primary metric and its exact subset, how codec and vocoder slices are reported, how the 2019/2021 source-overlap audit bears on interpretation, and which frozen Phase 1 bundles supply the reference predictions. The authorisation clause in `evaluation-protocol.md` §8 covers inspecting predictions beyond the report; it is not permission to score new candidates for a promotion decision. Which external set it is remains the owner’s call, and nothing downstream can be specified until that is made. |
-| **Gate sequencing** | If Gate 2 keeps its Gate 1 prerequisite, stages B onward wait for the 2021 DF transfer to be reported. Confirm that, or waive it explicitly and record the waiver. |
-| Scope of the first stage | Stage A only: interfaces, cache, configuration, tests. No WavLM, no heads, no dataset, no weights. |
-| Labels inside the embedding batch | **Open.** The review proposes keeping labels out of the model-facing batch. That is defensible, but existing `SplitFeatures` carries `labels` beside `features`, so it is a change to house style rather than alignment with it. Either keep the convention, or split model-facing arrays from evaluation metadata and migrate `SplitFeatures` to match — not one rule for new code and another for old. |
-| Primary comparison | One, declared before scoring: the `dev_select`-chosen head against the deployed CNN, on the endpoint the Phase 2 protocol defines for the new test set. Every other cell descriptive, or Holm-corrected across the declared family. |
-| Calibration data | `dev_select` for selection only; `dev_threshold` opened only for the operating point. Calibration is deferred to stage G and fitted on speaker-grouped out-of-fold predictions, never on the speakers that selected the head. |
-| Pooled or frame-level storage | Both, but frame-level behind `retain_frames: true` and off by default. |
-| Artifact versioning | Reuse the existing bundle record — config, seed, dependency versions, git commit, manifest hash, preprocessing version, runtime, hardware. Add encoder checkpoint id, revision, layer, pooling and padding policy. |
-| Compute budget | CPU-only, so Base-size encoders only. Anything beyond roughly 100M parameters is out until a GPU host exists. |
+| **Which test set stage C scores against** | ASVspoof 2021 DF, under a new Phase 2 freeze record, stated as a second look; claims about new data rest on its VCC part. The 2019 LA evaluation partition itself is not an option: it has been scored and reported, and a new freeze record does not make it independent again. The protocol must still name the evaluation manifest and its inclusion rules, the primary metric and its exact subset, how codec and vocoder slices are reported, and which frozen Phase 1 bundles supply the reference predictions. The authorisation clause in `evaluation-protocol.md` §8 covers inspecting predictions beyond the report; it is not permission to score new candidates for a promotion decision. |
+| **Gate sequencing** | Gate 2 keeps its Gate 1 prerequisite: the DF transfer test runs and is reported first. |
+| Scope of the first stage | Stage A only: interfaces, cache, configuration, tests. No WavLM, no heads, no dataset, no weights. Built after the transfer test is reported. |
+| Labels inside the embedding batch | Keep the current convention, labels beside features, as `SplitFeatures` has them. One rule for old and new code, and nothing to migrate. |
+| Primary comparison | One, declared before scoring: the `dev_select`-chosen head against the deployed CNN, on EER on the VCC part of DF. Every other cell is descriptive, or Holm-corrected across the declared family. |
+| Calibration data | Reserved development data, in stage G. `dev_select` is for selection only and `dev_threshold` for the operating point only, so a further reservation is needed; how to make it is open. |
+| Pooled or frame-level storage | Both, with frame level behind `retain_frames: true` and off by default. |
+| Artifact versioning | Reuse the existing bundle record and add encoder checkpoint id, revision, layer, pooling and padding policy. The record does not yet hold all that `AGENTS.md` requires: at commit `8cf97b0` neither the CNN nor the baseline run record has dependency versions or hardware, and the CNN record also has no manifest hash ([#141](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/141)). |
+| Compute budget | CPU only, so Base-size encoders only. Anything beyond roughly 100M parameters is out until a GPU host exists. |
 | Fusion boundary | Calibrated probabilities. Raw scores from different families are not comparable, and learned-representation fusion defers the leakage question rather than answering it. |
 | Branches served | One, until stage G. The demo serves the CNN and nothing else while the comparison runs. |
 
@@ -264,12 +278,12 @@ Eleven decisions block implementation. Each has a recommendation; the review’s
 - **Seed noise masquerading as a result.** Highest risk, and the reason for both the seed floor and the paired comparison. A single-seed table would likely show a “winner” whichever branch ran.
 - **Encoder cost makes the branch unservable.** Measure CPU latency in stage B, not stage G, so the finding arrives before five heads are trained on it.
 - **Speaker embeddings underperform.** ECAPA-TDNN and the rest are optimised for identity, not artifacts. Treat any gain as a hypothesis to test, not an expectation.
-- **Scope creep back to 20 models.** The source document lists over 20 candidate encoders and 13 classifiers. The phase gates, and the abandonment clauses in P3 and P4, exist to hold that back.
+- **Scope creep back to 20 models.** The source document lists over 20 candidate encoders and 13 classifiers. The phase gates, and the abandonment clauses in stages D and E, exist to hold that back.
 - **Evaluation set erosion.** Every extra branch is another chance to peek. The locked partition is touched once per freeze, and a freeze record names every candidate before predictions are inspected.
 
 ## Scope of the first implementation pull request
 
-This document is the design record only; no code implements it. When stage A is approved, the first implementation PR covers that stage and nothing else — contracts, cache, configuration and tests, with no encoder weights, no dataset and no evaluation access — so it stays reviewable in one sitting and runs in CI offline.
+This document is the design record only; no code implements it. When building stage A is approved, the first implementation PR covers that stage and nothing else — contracts, cache, configuration and tests, with no encoder weights, no dataset and no evaluation access — so it stays reviewable in one sitting and runs in CI offline.
 
 **New files**
 
@@ -285,7 +299,6 @@ This document is the design record only; no code implements it. When stage A is 
 **Changed files**
 
 - `src/voice_detector/scoring.py` — add the new aggregation-rule constant beside `LR_AGGREGATION_RULE` and `CNN_AGGREGATION_RULE`. No behaviour change.
-- `.gitignore` — ignore `artifacts/embeddings/`.
 - `docs/research-backlog.md` — link stage A to backlog item 3 and to the Gate 0 foundation work, so the gate structure stays the single source of sequencing.
 - `CHANGELOG.md`.
 
@@ -303,7 +316,7 @@ This document is the design record only; no code implements it. When stage A is 
 3. `uv run voice-detector smoke --config configs/default.yaml`
 4. The deployed-candidate regression test still reproduces its frozen score on a fixed input
 
-This PDR is under review as [pull request #138](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/138), a draft that adds the document and nothing else. The implementation PR described above follows only if stage A is approved.
+This design was reviewed in [pull request #138](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/138), which adds the document, its index row and a changelog entry. The implementation pull request described above needs its own go-ahead.
 
 ## Source
 
