@@ -14,6 +14,7 @@ from voice_detector.bootstrap import (
     paired_bootstrap,
     speaker_grouped_bootstrap,
 )
+from voice_detector.metrics import compute_eer
 from voice_detector.scoring import SCORE_DIRECTION
 
 
@@ -317,6 +318,41 @@ class TestGroupedEerBootstrap:
         got = grouped_eer_bootstrap(labels, scores, speaker_ids, spec=spec)
 
         assert got == _reference_eer_ci(labels, scores, speaker_ids, spec)
+
+    def test_finite_draws_leaves_out_the_one_class_resamples(self):
+        labels = ["bonafide", "spoof", "bonafide", "spoof", "spoof", "spoof"]
+        scores = [0.1, 0.9, 0.6, 0.4, 0.8, 0.3]
+        speaker_ids = ["a", "a", "b", "b", "c", "c"]
+        spec = _spec(n_resamples=400)
+
+        ci = grouped_eer_bootstrap(labels, scores, speaker_ids, spec=spec, finite_draws=True)
+
+        # The same draws the slow way: repeat each drawn speaker's clips.
+        rng = np.random.default_rng(spec.seed)
+        values = []
+        for _ in range(spec.n_resamples):
+            chosen = rng.choice(3, size=3, replace=True)
+            rows = [i for s in chosen for i in (2 * s, 2 * s + 1)]
+            bona = np.array([scores[i] for i in rows if labels[i] == "bonafide"])
+            spoof = np.array([scores[i] for i in rows if labels[i] == "spoof"])
+            if bona.size and spoof.size:
+                values.append(compute_eer(bona, spoof).eer)
+        assert 0 < len(values) < spec.n_resamples
+        assert ci.n_valid_resamples == len(values)
+        assert ci.ci_lower == float(np.percentile(values, 100 * (1 - 0.95) / 2))
+        assert ci.ci_upper == float(np.percentile(values, 100 * (1 - (1 - 0.95) / 2)))
+        assert ci.as_dict()["n_valid_resamples"] == len(values)
+
+        plain = grouped_eer_bootstrap(labels, scores, speaker_ids, spec=spec)
+        assert np.isnan(plain.ci_lower) and "n_valid_resamples" not in plain.as_dict()
+
+    def test_finite_draws_with_no_usable_resample_gives_no_interval(self):
+        ci = grouped_eer_bootstrap(
+            ["spoof", "spoof"], [0.1, 0.2], ["a", "b"],
+            spec=_spec(n_resamples=20), finite_draws=True,
+        )
+        assert ci.n_valid_resamples == 0
+        assert np.isnan(ci.ci_lower) and np.isnan(ci.ci_upper)
 
     def test_a_resample_without_one_class_gives_no_finite_interval(self):
         labels = ["bonafide", "bonafide", "spoof", "spoof"]
