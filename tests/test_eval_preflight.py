@@ -7,21 +7,25 @@ decoder and the codec are stand-ins, so no torch, librosa or soundfile is needed
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import hashlib
 import json
 import shutil
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import test_eval_cli as helpers
 import yaml
 from conftest import manifest_row
 from test_eval_cli import artifacts_root, clean_code  # noqa: F401 - fixtures
 
+from voice_detector import augmentation, eval_preflight, eval_report, eval_scoring, preprocessing
 from voice_detector import manifest as mm
-from voice_detector.cli import main
+from voice_detector.cli import _has_an_interval, main
 from voice_detector.eval_scoring import describe_bundle
 from voice_detector.evaluation import (
     CandidateDeclaration,
@@ -29,6 +33,7 @@ from voice_detector.evaluation import (
     load_freeze_record,
     save_freeze_record,
 )
+from voice_detector.scoring import WaveformScore
 from voice_detector.tags import ClipTags, clip_tags_sha256, write_clip_tags
 
 SOURCES = ("asvspoof", "vcc2018", "vcc2020")
@@ -99,8 +104,22 @@ def _spec(tags: dict[str, ClipTags]) -> dict:
     }
 
 
+class _Scorer:
+    sample_rate_hz = 16000
+
+    def __init__(self, threshold: float) -> None:
+        self.threshold = threshold
+
+    def score_waveform(self, waveform: np.ndarray) -> WaveformScore:
+        return WaveformScore(clip_score=float(waveform.mean()), n_windows=1)
+
+
+def _load_waveform(source, audio) -> np.ndarray:
+    return np.frombuffer(source.read(), dtype=np.uint8).astype(np.float32) / 255
+
+
 @pytest.fixture
-def run(tmp_path: Path, artifacts_root: Path, capsys):  # noqa: F811
+def run(tmp_path: Path, artifacts_root: Path, monkeypatch, capsys):  # noqa: F811
     """The commands on a tag-slice test set; ``build`` writes it, changed if asked."""
 
     configs = tmp_path / "phase2"
@@ -113,6 +132,24 @@ def run(tmp_path: Path, artifacts_root: Path, capsys):  # noqa: F811
     record = tmp_path / "df.json"
     settings = configs / "evaluation_protocol.yaml"
     catalog = manifest_dir / "manifest.sqlite"
+
+    monkeypatch.setattr(preprocessing, "load_waveform", _load_waveform)
+    monkeypatch.setattr(
+        eval_scoring,
+        "load_scorers",
+        lambda rec, root, pre_config: {
+            c.candidate_id: _Scorer(c.threshold) for c in rec.candidates
+        },
+    )
+    monkeypatch.setattr(
+        eval_scoring, "dev_parity", lambda *a: {"lr_baseline": {"within_tolerance": True}}
+    )
+    monkeypatch.setattr("voice_detector.cli._check_codec_tooling", lambda: "ffmpeg 1")
+    monkeypatch.setattr(
+        augmentation,
+        "codec_transform",
+        lambda w, **k: SimpleNamespace(waveform=w / 2, samples_delta=0),
+    )
 
     def build(rows=None, tags=None, spec=None, with_tags=True) -> None:
         clips, good = _evaluation_clips()
@@ -154,10 +191,25 @@ def run(tmp_path: Path, artifacts_root: Path, capsys):  # noqa: F811
             for p in tmp_path.rglob("*") if p.is_file()
         }
 
+    def score(partition: str, *extra):
+        dev = ["--dev-store", tmp_path / "development.db"] if partition == "evaluation" else []
+        return call(
+            "eval-score", *common, "--freeze-record", record, "--partition", partition,
+            "--store", tmp_path / f"{partition}.db", *dev, *extra,
+        )
+
+    def report(*extra, partition="evaluation", inputs=True, out=tmp_path / "report"):
+        given = ["--manifest-dir", manifest_dir, "--evaluation-config", settings] if inputs else []
+        dev = ["--dev-store", tmp_path / "development.db"] if partition == "evaluation" else []
+        return call(
+            "eval-report", "--freeze-record", record, "--store", tmp_path / f"{partition}.db",
+            "--out-dir", out, "--bootstrap", *dev, *given, *extra,
+        )
+
     return SimpleNamespace(
-        build=build, freeze=freeze, call=call, files=files, common=common, record=record,
-        tmp=tmp_path, catalog=catalog, settings=settings, root=artifacts_root,
-        lr_bundle=lr_bundle,
+        build=build, freeze=freeze, score=score, report=report, call=call, files=files,
+        common=common, record=record, tmp=tmp_path, manifest_dir=manifest_dir, catalog=catalog,
+        settings=settings, root=artifacts_root, lr_bundle=lr_bundle,
     )
 
 
@@ -485,3 +537,347 @@ def test_an_unreadable_expected_record_is_refused(run, content, extra):
         run, "expected_record_invalid",
         lambda: run.freeze("--expect-candidates", path, *extra),
     )
+
+
+# eval-score and eval-report ----------------------------------------------------------------
+
+
+def _state(run) -> str:
+    return load_freeze_record(run.record, allow_tag_slices=True).state
+
+
+def _frozen(run, **build) -> None:
+    run.build(**build)
+    code, out = run.freeze()
+    assert code == 0, out
+
+
+def _scored(run) -> None:
+    _frozen(run)
+    for partition in ("development", "evaluation"):
+        code, out = run.score(partition)
+        assert code == 0, out
+
+
+def _report_path(run) -> Path:
+    return run.tmp / "report" / "evaluation_report.json"
+
+
+def test_a_tag_slice_test_set_goes_from_freeze_to_reported(run):
+    _scored(run)
+
+    code, out = run.report()
+
+    assert (code, out["state"]) == (0, "REPORTED"), out
+    report = json.loads(_report_path(run).read_text())
+    first = report["results"][0]["slices"][0]
+    assert first["slice_id"] == report["primary_slice"] == "vcc"
+    assert (first["metrics"]["n_bonafide"], first["metrics"]["n_spoof"]) == (32, 32)
+    assert first["bootstrap_ci"]["n_valid_resamples"] == 200
+    assert first["bootstrap_ci_source_recording"]["n_valid_resamples"] == 200
+    assert not _report_path(run).with_suffix(".tmp").exists()
+
+
+@pytest.mark.parametrize("partition", ["development", "evaluation"])
+@pytest.mark.parametrize("case", ["tags_not_found", "clip_tags_mismatch"])
+def test_scoring_refuses_other_tags_before_it_makes_a_store(run, partition, case):
+    _frozen(run)
+    if case == "tags_not_found":
+        with sqlite3.connect(run.catalog) as conn:
+            conn.execute("DROP TABLE clip_tags")
+    else:
+        write_clip_tags(run.catalog, _changed(_evaluation_clips()[1], CLIP, codec="ogg"))
+
+    _refused(run, case, lambda: run.score(partition))
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (_only_fakes_of_vcc, "slice_one_class"),
+        (_one_vcc_speaker, "primary_slice_degenerate"),
+        (lambda rows, tags: tags.pop(CLIP), "clip_tags_incomplete"),
+        (lambda rows, tags: tags.update(_changed(tags, CLIP, speaker_id="x")),
+         "clip_tags_disagree"),
+    ],
+    ids=["one-class", "degenerate", "incomplete", "disagree"],
+)
+def test_a_record_frozen_without_these_checks_is_refused(run, change, reason):
+    """Step 2a's code could freeze a test set that nobody had compared with its tags."""
+
+    rows, tags = _evaluation_clips()
+    change(rows, tags)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(eval_preflight, "check_tags", lambda *a: None)
+        patch.setattr(eval_preflight, "check_declared_values", lambda *a: None)
+        patch.setattr(eval_preflight, "check_slices", lambda *a: {})
+        _frozen(run, rows=rows, tags=tags)
+
+    _refused(run, reason, lambda: run.score("development"))
+    _refused(run, reason, lambda: run.score("evaluation"))
+    _refused(run, reason, run.report)
+
+
+def test_a_misspelt_value_added_to_a_frozen_record_is_refused(run):
+    _frozen(run)
+    raw = json.loads(run.record.read_text())
+    raw["slices"][0]["clip_filter"]["where"]["source"].append("vcc2O20")
+    run.record.write_text(json.dumps(raw))
+
+    _refused(run, "slice_value_unmatched", lambda: run.score("development"))
+    _refused(run, "slice_value_unmatched", run.report)
+
+
+@pytest.mark.parametrize(
+    "given",
+    [(), ("--manifest-dir",), ("--evaluation-config",)],
+    ids=["neither", "manifest-only", "settings-only"],
+)
+def test_a_report_on_a_tag_slice_record_needs_both_inputs(run, given):
+    _scored(run)
+    values = {"--manifest-dir": run.manifest_dir, "--evaluation-config": run.settings}
+    extra = [x for option in given for x in (option, values[option])]
+
+    _refused(run, "tag_inputs_required", lambda: run.report(*extra, inputs=False))
+
+
+def _append(path: Path) -> None:
+    path.write_text(path.read_text() + "# changed\n")
+
+
+def _sql(path: Path, statement: str) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute(statement)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda run: _append(run.settings), "config_hash_mismatch"),
+        (
+            lambda run: _sql(run.catalog, "UPDATE clips SET duration_seconds = 9"),
+            "analysis_fields_mismatch",
+        ),
+        (
+            lambda run: _sql(
+                run.catalog, "UPDATE clips SET checksum_sha256 = '" + "0" * 64 + "'"
+            ),
+            "manifest_hash_mismatch",
+        ),
+        (
+            lambda run: write_clip_tags(
+                run.catalog, _changed(_evaluation_clips()[1], CLIP, codec="ogg")
+            ),
+            "clip_tags_mismatch",
+        ),
+        (lambda run: _sql(run.catalog, "DROP TABLE clip_tags"), "tags_not_found"),
+        (lambda run: run.catalog.unlink(), "catalog_not_found"),
+        (
+            lambda run: _sql(
+                run.tmp / "evaluation.db",
+                f"UPDATE predictions SET speaker_id = 'x' WHERE clip_id = '{CLIP}'",
+            ),
+            "clip_tags_disagree",
+        ),
+    ],
+    ids=["settings", "analysis", "manifest", "tags", "no-tags", "no-catalog", "store"],
+)
+def test_a_report_on_changed_inputs_leaves_the_record_frozen(run, change, reason):
+    _scored(run)
+    change(run)
+
+    _refused(run, reason, run.report)
+
+    assert _state(run) == "FROZEN"
+
+
+def test_a_report_refuses_settings_under_another_name(run):
+    _scored(run)
+    other = run.settings.with_name("copy.yaml")
+    shutil.copy(run.settings, other)
+
+    _refused(
+        run, "settings_not_pinned",
+        lambda: run.report(
+            "--manifest-dir", run.manifest_dir, "--evaluation-config", other, inputs=False
+        ),
+    )
+
+
+def test_a_missing_record_is_not_reported_as_a_missing_catalog(run):
+    run.build()
+
+    with pytest.raises(FileNotFoundError, match="df.json"):
+        run.report()
+
+
+def test_an_older_record_is_checked_against_the_inputs_it_is_given(run):
+    spec = yaml.safe_load(helpers.EVALUATION_CONFIG.read_text())
+    run.build(spec={**spec, "conditions": ["clean"]})  # silence_trim needs librosa
+    assert run.freeze()[0] == 0
+    run.score("development")
+    _sql(run.catalog, "UPDATE clips SET duration_seconds = 9")
+
+    _refused(
+        run, "analysis_fields_mismatch", lambda: run.report(partition="development")
+    )
+    code, out = run.report(partition="development", inputs=False)  # as before
+    assert (code, out["status"]) == (0, "rehearsal_report"), out
+
+
+# The report folder -------------------------------------------------------------------------
+
+
+def _rewrite(run, **provenance) -> None:
+    report = json.loads(_report_path(run).read_text())
+    report["provenance"].update(provenance)
+    _report_path(run).write_text(json.dumps(report))
+
+
+def _set_state(run, state: str) -> None:
+    raw = json.loads(run.record.read_text())
+    raw["state"] = state
+    if state == "SCORED":
+        raw.update(report_hash=None, reported_utc=None)
+    run.record.write_text(json.dumps(raw))
+
+
+def test_a_rehearsal_report_is_replaced_by_the_same_record(run):
+    _scored(run)
+    assert run.report(partition="development")[0] == 0
+    assert run.report(partition="development")[0] == 0
+
+    code, out = run.report()
+
+    assert (code, out["state"]) == (0, "REPORTED"), out
+
+
+@pytest.mark.parametrize(
+    ("state", "partition"),
+    [
+        ("REPORTED", "evaluation"),
+        ("REPORTED", "development"),
+        ("SCORED", "development"),
+        ("FROZEN", "evaluation"),
+    ],
+)
+def test_a_final_report_is_not_replaced(run, state, partition):
+    _scored(run)
+    assert run.report()[0] == 0
+    _set_state(run, state)
+
+    _refused(run, "report_exists", lambda: run.report(partition=partition))
+
+
+def test_the_same_run_finishes_a_report_left_by_a_crash(run):
+    _scored(run)
+    assert run.report()[0] == 0
+    _set_state(run, "SCORED")
+
+    code, out = run.report()
+
+    assert (code, out["state"]) == (0, "REPORTED"), out
+
+
+@pytest.mark.parametrize("partition", ["development", "evaluation"])
+def test_another_records_report_is_not_replaced(run, partition):
+    """Even a rehearsal, so that only the identity can be what refuses it."""
+
+    _scored(run)
+    assert run.report(partition="development")[0] == 0
+    _rewrite(run, freeze_identity="0" * 64)
+
+    _refused(run, "report_exists", lambda: run.report(partition=partition))
+
+
+@pytest.mark.parametrize("content", ["{", "[]", "{}", '{"provenance": {}}'])
+def test_an_unreadable_report_is_left_alone(run, content):
+    _scored(run)
+    _report_path(run).parent.mkdir()
+    _report_path(run).write_text(content)
+
+    _refused(run, "report_unreadable", run.report)
+
+
+def test_a_report_that_cannot_be_completed_leaves_the_earlier_one(run, monkeypatch):
+    _scored(run)
+    assert run.report(partition="development")[0] == 0
+    before = _report_path(run).read_bytes()
+
+    def fail(self, target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", fail)
+
+    with pytest.raises(OSError, match="disk full"):
+        run.report(partition="development")
+
+    assert _report_path(run).read_bytes() == before
+
+
+# Intervals ---------------------------------------------------------------------------------
+
+
+def test_a_report_without_its_primary_interval_is_not_final(run, monkeypatch):
+    _scored(run)
+    real = eval_report.compute_slice_metrics
+
+    def without(*args, **kwargs):
+        result = real(*args, **kwargs)
+        return {**result, "bootstrap_ci": None} if result["slice_id"] == "vcc" else result
+
+    monkeypatch.setattr(eval_report, "compute_slice_metrics", without)
+
+    code, out = run.report()
+
+    assert (code, out["reason"]) == (1, "no_usable_interval"), out
+    assert _state(run) == "SCORED"
+
+
+def test_a_failing_bootstrap_is_not_written_as_an_empty_interval(run, monkeypatch):
+    _scored(run)
+
+    def fail(*args, **kwargs):
+        raise ValueError("bad setting")
+
+    monkeypatch.setattr(eval_report, "grouped_eer_bootstrap", fail)
+
+    with pytest.raises(ValueError, match="bad setting"):
+        run.report()
+
+    assert not _report_path(run).exists()
+    assert _state(run) == "SCORED"
+
+
+def test_the_primary_slice_needs_an_interval_in_every_result():
+    good, bad = {"ci_lower": 0.1, "ci_upper": 0.2}, {"ci_lower": 0.1, "ci_upper": float("nan")}
+
+    def entry(slice_id, interval):
+        return {"slice_id": slice_id, "bootstrap_ci": interval}
+
+    def report(*results):
+        return {"results": [{"slices": [*found, entry("pooled", good)]} for found in results]}
+
+    slices = [SimpleNamespace(slice_id=s, partition="evaluation") for s in ("vcc", "pooled")]
+    one = [entry("vcc", good)]
+    assert _has_an_interval(report(one, one), slices, "vcc")
+    assert not _has_an_interval(report(one, [entry("vcc", bad)]), slices, "vcc")
+    assert not _has_an_interval(report(one, [entry("vcc", None)]), slices, "vcc")
+    assert not _has_an_interval(report(one, []), slices, "vcc")
+    assert not _has_an_interval(report([*one, *one], []), slices, "vcc")
+    assert not _has_an_interval({"results": []}, slices, "vcc")
+    assert _has_an_interval(report([entry("vcc", bad)]), slices)  # older: any slice will do
+
+
+def test_only_the_preflight_opens_tag_slice_records():
+    source = Path(__file__).parents[1] / "src" / "voice_detector"
+    calls = [
+        path.name
+        for path in sorted(source.rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.keyword)
+        and node.arg == "allow_tag_slices"
+        and isinstance(node.value, ast.Constant)
+        and node.value.value is True
+    ]
+    assert calls == ["eval_preflight.py"]

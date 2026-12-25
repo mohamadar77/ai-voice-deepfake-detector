@@ -14,6 +14,7 @@ FORBIDDEN = (
     "voice_detector.evaluation",
     "voice_detector.eval_scoring",
     "voice_detector.eval_report",
+    "voice_detector.eval_preflight",
     "voice_detector.prediction_store",
     "voice_detector.baseline",
     "voice_detector.pretuning",

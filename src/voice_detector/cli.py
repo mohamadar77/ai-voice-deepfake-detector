@@ -949,6 +949,7 @@ def _eval_score(
     under the same freeze record.
     """
 
+    from voice_detector.eval_preflight import open_record
     from voice_detector.eval_scoring import (
         ParallelConfig,
         ParityFailedError,
@@ -972,9 +973,6 @@ def _eval_score(
         freeze_identity_hash,
         load_evaluation_spec,
         verify_freeze_against_artifacts,
-    )
-    from voice_detector.evaluation import (
-        load_freeze_record as load_eval_record,
     )
     from voice_detector.features import preprocessing_fingerprint
     from voice_detector.manifest import code_state, resolve_local_path
@@ -1006,9 +1004,9 @@ def _eval_score(
         )
 
     try:
-        record = load_eval_record(freeze_record_path)
+        record, _tags = open_record(freeze_record_path, rows, catalog_path)
     except ValueError as exc:
-        return _refuse("record_invalid", detail=str(exc))
+        return _refuse(getattr(exc, "reason", "record_invalid"), detail=str(exc))
     if record.state != "FROZEN":
         return _refuse(
             "not_frozen",
@@ -1327,20 +1325,36 @@ def _scoring_run_info(
     }
 
 
-def _has_an_interval(report: Mapping[str, Any], slices: Sequence[Any]) -> bool:
-    """Whether any evaluation slice of any result has two finite interval bounds.
+def _has_an_interval(
+    report: Mapping[str, Any], slices: Sequence[Any], primary_slice: str | None = None
+) -> bool:
+    """Whether the report has the intervals a locked report needs.
 
-    Development slices do not count: they would hide a locked result without any.
+    With ``primary_slice``, every result must hold that slice once, with two finite
+    bounds. Without it, one evaluation slice of one result is enough; development
+    slices do not count, as they would hide a locked result without any.
     """
 
+    def finite(entry: Mapping[str, Any]) -> bool:
+        interval = entry.get("bootstrap_ci")
+        return interval is not None and all(
+            math.isfinite(interval[bound]) for bound in ("ci_lower", "ci_upper")
+        )
+
+    if primary_slice is not None:
+        primary = [
+            [entry for entry in result["slices"] if entry["slice_id"] == primary_slice]
+            for result in report["results"]
+        ]
+        return bool(primary) and all(len(found) == 1 and finite(found[0]) for found in primary)
     locked = {s.slice_id for s in slices if s.partition == "evaluation"} or {
         s.slice_id for s in slices
     }
     return any(
-        math.isfinite(interval["ci_lower"]) and math.isfinite(interval["ci_upper"])
+        finite(entry)
         for result in report["results"]
         for entry in result["slices"]
-        if entry["slice_id"] in locked and (interval := entry.get("bootstrap_ci")) is not None
+        if entry["slice_id"] in locked
     )
 
 
@@ -1396,6 +1410,8 @@ def _eval_report(
     with_bootstrap: bool,
     dev_store: Path | None = None,
     workers: int = 1,
+    manifest_dir: Path | None = None,
+    evaluation_config_path: Path | None = None,
 ) -> int:
     """Generate the evaluation report from scored predictions (#35).
 
@@ -1406,21 +1422,22 @@ def _eval_report(
     """
 
     from voice_detector.bootstrap import BootstrapSpec as BootSpec
-    from voice_detector.eval_report import compute_report_hash, generate_report
+    from voice_detector.eval_preflight import check_report_target, open_record
+    from voice_detector.eval_report import _check_tags, compute_report_hash, generate_report
     from voice_detector.eval_scoring import (
         StoreStateError,
         check_store_for_report,
         check_store_provenance,
     )
     from voice_detector.evaluation import (
+        FreezeMismatchError,
         check_bootstrap_settings,
         freeze_identity_hash,
         mark_reported,
         mark_scored,
         save_freeze_record,
-    )
-    from voice_detector.evaluation import (
-        load_freeze_record as load_eval_record,
+        verify_manifest,
+        verify_settings,
     )
     from voice_detector.prediction_store import (
         compute_predictions_hash,
@@ -1430,10 +1447,35 @@ def _eval_report(
 
     if workers < 1 or workers > (os.cpu_count() or 1):
         return _refuse("invalid_workers", workers=workers, cpu_count=os.cpu_count())
+    rows = catalog_path = None
+    if manifest_dir is not None:
+        catalog_path = Path(manifest_dir) / "manifest.sqlite"
+        if not catalog_path.is_file():
+            return _refuse(
+                "catalog_not_found",
+                catalog=str(catalog_path),
+                hint="pass the folder that holds the frozen manifest.sqlite",
+            )
+        rows, _meta = read_manifest_sqlite(catalog_path)
     try:
-        record = load_eval_record(freeze_record_path)
+        # A tag-slice record needs both options, whichever one is missing.
+        both = rows is not None and evaluation_config_path is not None
+        record, tags = open_record(
+            freeze_record_path, rows if both else None, catalog_path if both else None
+        )
+        if rows is not None:
+            verify_manifest(record, rows)
+        if evaluation_config_path is not None:
+            settings_path = Path(evaluation_config_path)
+            if settings_path.name != "evaluation_protocol.yaml":
+                raise FreezeMismatchError(
+                    "--evaluation-config must be the frozen evaluation_protocol.yaml",
+                    "settings_not_pinned",
+                )
+            verify_settings(record, settings_path.parent)
     except ValueError as exc:
-        return _refuse("record_invalid", detail=str(exc))
+        return _refuse(getattr(exc, "reason", "record_invalid"), detail=str(exc))
+    rows = None  # large, not used below, and the report may start worker processes
     if not Path(store_path).is_file():
         return _refuse("store_not_found", store=str(store_path))
 
@@ -1484,10 +1526,18 @@ def _eval_report(
                 f"store partition {partition!r} is neither development nor evaluation",
                 reason="store_partition_unknown",
             )
-    except StoreStateError as exc:
+        check_report_target(out_dir, record, rehearsal=rehearsal)
+    except (StoreStateError, FreezeMismatchError) as exc:
         return _refuse(exc.reason, detail=str(exc))
 
+    # Whatever can refuse the input comes before the record is saved as SCORED.
     predictions_hash = compute_predictions_hash(store_path)
+    predictions = read_predictions(store_path)
+    if tags is not None:
+        try:
+            _check_tags(record, predictions, tags)
+        except ValueError as exc:
+            return _refuse("clip_tags_disagree", detail=str(exc))
     if not rehearsal:
         if record.state == "FROZEN":
             record = mark_scored(record, predictions_hash)
@@ -1504,7 +1554,6 @@ def _eval_report(
                 hint="the evaluation record must be SCORED before generating a report",
             )
 
-    predictions = read_predictions(store_path)
     dev_hash = None
     if dev_store is not None:
         predictions += read_predictions(dev_store)
@@ -1535,15 +1584,17 @@ def _eval_report(
             "dev_predictions_hash": dev_hash,
             **scoring,
         },
+        tags=tags,
     )
     report_path = out_dir / "evaluation_report.json"
     report_hash = compute_report_hash(report_path)
-    if not rehearsal and not _has_an_interval(report, record.slices):
+    if not rehearsal and not _has_an_interval(report, record.slices, record.primary_slice):
         return _refuse(
             "no_usable_interval",
             report=str(report_path),
-            hint="no evaluation slice has a finite bootstrap interval, so the report is "
-            "not final; the record stays SCORED",
+            hint="no finite bootstrap interval for the primary slice, or for any evaluation "
+            "slice if the record names none, so the report is not final; the record stays "
+            "SCORED",
         )
     if not rehearsal:
         record = mark_reported(record, report_hash)
@@ -2474,6 +2525,20 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="compute speaker-grouped bootstrap confidence intervals",
     )
+    eval_report.add_argument(
+        "--manifest-dir",
+        type=Path,
+        default=None,
+        help="directory holding the frozen manifest.sqlite; needed for a record with tag "
+        "slices, and checked against the record when given",
+    )
+    eval_report.add_argument(
+        "--evaluation-config",
+        type=Path,
+        default=None,
+        help="the frozen evaluation_protocol.yaml; needed for a record with tag slices, and "
+        "checked against the record when given",
+    )
     eval_supplement = subparsers.add_parser(
         "eval-supplement",
         help="supplementary post-report analysis of a scored store (#35)",
@@ -2681,6 +2746,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             with_bootstrap=args.bootstrap,
             dev_store=args.dev_store,
             workers=args.workers,
+            manifest_dir=args.manifest_dir,
+            evaluation_config_path=args.evaluation_config,
         )
     if args.command == "eval-supplement":
         return _eval_supplement(

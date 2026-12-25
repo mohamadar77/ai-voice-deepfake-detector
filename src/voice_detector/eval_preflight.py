@@ -2,12 +2,14 @@
 
 Freezing, scoring and reporting are one-way. An ``evaluation-v2`` record also depends
 on the clip tags beside the manifest, so those tags and the record's slices are checked
-against the manifest first. All refusals raise ``FreezeMismatchError``; nothing here
-writes a file.
+against the manifest first: ``eval-score`` and ``eval-report`` get such a record only
+from ``open_record``. All refusals raise ``FreezeMismatchError``; nothing here writes a
+file.
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -19,10 +21,15 @@ import numpy as np
 from voice_detector.eval_report import _filter_by_slice
 from voice_detector.eval_supplementary import resample_weights
 from voice_detector.evaluation import (
+    TAG_SLICE_SCHEMA_VERSION,
     BootstrapSpec,
     CandidateDeclaration,
     FreezeMismatchError,
+    FreezeRecord,
+    FreezeState,
     SliceDefinition,
+    freeze_identity_hash,
+    load_freeze_record,
 )
 from voice_detector.tags import FILTER_FIELDS, ClipTags, clip_tags_sha256, read_clip_tags
 
@@ -213,6 +220,31 @@ def check_slices(
     return summary
 
 
+def open_record(
+    path: Path,
+    rows: Sequence[Mapping[str, Any]] | None = None,
+    catalog: Path | None = None,
+) -> tuple[FreezeRecord, dict[str, ClipTags] | None]:
+    """Load a freeze record, and for a tag-slice record check its tags and slices.
+
+    The tags hash and the slices are inside the record, so it has to be read first. This
+    is the only caller that loads a tag-slice record, and it never returns one unchecked.
+    """
+
+    record = load_freeze_record(path, allow_tag_slices=True)
+    if record.schema_version != TAG_SLICE_SCHEMA_VERSION:
+        return record, None
+    if rows is None or catalog is None:
+        raise FreezeMismatchError(
+            f"an {TAG_SLICE_SCHEMA_VERSION} record needs --manifest-dir and --evaluation-config",
+            "tag_inputs_required",
+        )
+    tags = read_tags(catalog)
+    check_tags(rows, tags, str(record.clip_tags_sha256))
+    check_slices(record.slices, record.primary_slice, record.bootstrap, rows, tags)
+    return record, tags
+
+
 def check_expected_candidates(
     candidates: Sequence[CandidateDeclaration], expected: Sequence[CandidateDeclaration]
 ) -> None:
@@ -226,4 +258,32 @@ def check_expected_candidates(
             f"candidates differ from the expected record: missing {missing}, "
             f"not expected {extra}, changed {changed}",
             "candidates_mismatch",
+        )
+
+
+def check_report_target(out_dir: Path, record: FreezeRecord, *, rehearsal: bool) -> None:
+    """Refuse to replace another record's report, or this record's final one.
+
+    A rehearsal report of the same record may be replaced. So may its final report
+    while the record is still SCORED: that is the documented re-run after a crash.
+    """
+
+    path = Path(out_dir) / "evaluation_report.json"
+    if not path.exists():
+        return
+    try:
+        provenance = json.loads(path.read_text(encoding="utf-8"))["provenance"]
+        identity, was_rehearsal = provenance["freeze_identity"], provenance["rehearsal"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise FreezeMismatchError(
+            f"{path} cannot be read as a report ({type(exc).__name__}); move it aside",
+            "report_unreadable",
+        ) from exc
+    if identity != freeze_identity_hash(record):
+        raise FreezeMismatchError(
+            f"{path} belongs to another freeze record; use another --out-dir", "report_exists"
+        )
+    if not was_rehearsal and (rehearsal or record.state != FreezeState.SCORED.value):
+        raise FreezeMismatchError(
+            f"{path} is this record's final report; use another --out-dir", "report_exists"
         )
