@@ -1,13 +1,29 @@
 # Evaluation protocol for the locked ASVspoof 2019 LA evaluation (issue #35)
 
-Status: written before any evaluation-partition prediction was inspected. It is
-committed to git before the locked report (R7) is generated, so its commit time
-precedes `scored_utc` in the freeze record (annotation, 2026-12-24: that commit
-is `26586d8`, 18 October 2026 18:15 UTC, in PR #81; `scored_utc` is 18:22 UTC).
-It adds interpretation rules to the machine-readable protocol in
-`configs/evaluation_protocol.yaml`; where the two differ, the YAML and the
-freeze record define what was computed, and this document defines how it is
-read and reported.
+Status: committed after the evaluation clips had been scored (R6) and before the
+locked report was generated (R7). It adds interpretation rules to the
+machine-readable protocol in `configs/evaluation_protocol.yaml`; where the two
+differ, the YAML and the freeze record define what was computed, and this
+document defines how it is read and reported.
+
+| 18 October 2026, UTC | What happened | Evidence |
+| --- | --- | --- |
+| 11:57 | The frozen record was pushed. It fixes the candidates, thresholds, conditions, slices and bootstrap settings | PR #80, commit `e3e60f6`, [CI run](https://github.com/mohamadar77/ai-voice-deepfake-detector/actions/runs/39125279495) |
+| 13:26 to 14:48 | The evaluation clips were scored (R6) | Run log: finished 14:48:17 after 4,926 s |
+| 18:15 | This document was pushed | PR #81, commit `26586d8`, [CI run](https://github.com/mohamadar77/ai-voice-deepfake-detector/actions/runs/39153338707) |
+| 18:22 | R7 marked the record SCORED (`scored_utc`) and started computing the report | Run log |
+| 20:37 | The report was finished (`reported_utc`) | Run log |
+
+The run log is the archived [tracker](archive/dl120-verification-tracker.md). It
+says that no evaluation predictions had been opened when scoring finished, and that
+the report's results were read on 19 October.
+
+**Corrected 2026-12-25.** The status line used to say "written before any
+evaluation-partition prediction was inspected". The times above cannot show that. The
+predictions were complete at 14:48, before this document was committed, and
+`scored_utc` is when R7 marked the record, not when scoring ended or when predictions
+were first read. The only evidence is the run log's own statement, which was first
+committed together with this document.
 
 Freeze record: `reports/evaluation_freeze_g2.json`, FROZEN, sha256
 `cfd1406ca977362207228aa2af8a494c45c0f3cbe1216ef9509aa3ea1d8cb4d2`, git commit

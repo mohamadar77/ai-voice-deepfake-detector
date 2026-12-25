@@ -106,7 +106,8 @@ the runner-up). The locked report had already been read when that rule was writt
 so the selection was not blind and the rule was not pre-registered: read the choice as
 made with knowledge of the evaluation (disclosed in `docs/deployed-model-decision.md`).
 The rule also used the 5 speakers reserved for the threshold, which the project's own
-reservation does not allow (found 2026-12-24, same document).
+reservation does not allow (found 2026-12-24, same document). It has not been recomputed
+on the 15 `select` speakers, so it is unknown whether the choice would differ.
 
 Known-algorithm group (A16, A19; 7,355 bona fide, 9,828 spoof): EER 3.70 [2.76, 4.82].
 
