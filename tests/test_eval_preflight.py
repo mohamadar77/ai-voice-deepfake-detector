@@ -33,6 +33,7 @@ from voice_detector.evaluation import (
     load_freeze_record,
     save_freeze_record,
 )
+from voice_detector.prediction_store import completed_pairs, get_metadata
 from voice_detector.scoring import WaveformScore
 from voice_detector.tags import ClipTags, clip_tags_sha256, write_clip_tags
 
@@ -100,6 +101,10 @@ def _spec(tags: dict[str, ClipTags]) -> dict:
         "dev_parity": {
             "roc_auc_abs_tolerance": 1.0e-5, "eer_abs_tolerance": 1.0e-4,
             "max_abs_confusion_delta_total": 2,
+        },
+        "wiring_check": {
+            "slice_id": "la2019_nocodec", "condition": "clean",
+            "max_abs_eer_difference": 0.05, "reference_eer": {"lr_baseline": 0.01},
         },
     }
 
@@ -257,6 +262,7 @@ def test_a_good_test_set_passes_and_prints_its_counts(run, extra):
     assert slices["pooled"]["one_class_recording_draws"] is None
     assert (slices["neural"]["n_bonafide"], slices["neural"]["n_spoof"]) == (48, 32)
     assert slices["la2019_unseen"]["n_spoof"] == 8
+    assert out["preflight"]["wiring_check_declared"] is True
 
 
 def test_a_primary_slice_without_any_recording_needs_only_speaker_draws(run):
@@ -473,7 +479,7 @@ def _bare_cnn(run, name="cnn_clean_seed2") -> Path:
 def test_a_published_bundle_is_accepted_only_through_its_record(run, extra):
     cnn = _bare_cnn(run)
     published = _published(run, run.lr_bundle, cnn)
-    run.build()
+    run.build(spec=_wiring(reference_eer={"lr_baseline": 0.01, "cnn_clean_seed2": 0.01}))
     both = [run.lr_bundle, cnn]
 
     _refused(run, "bundle_without_provenance", lambda: run.freeze(*extra, bundles=both))
@@ -881,3 +887,158 @@ def test_only_the_preflight_opens_tag_slice_records():
         and node.value.value is True
     ]
     assert calls == ["eval_preflight.py"]
+
+
+# The wiring check --------------------------------------------------------------------------
+
+
+def _wiring(**block):
+    spec = _spec(_evaluation_clips()[1])
+    spec["wiring_check"].update(block)
+    return spec
+
+
+def _without_key(key):
+    spec = _spec(_evaluation_clips()[1])
+    del spec["wiring_check"][key]
+    return spec
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {**_spec(_evaluation_clips()[1]), "wiring_check": None},
+        {**_spec(_evaluation_clips()[1]), "wiring_check": ["clean"]},
+        _without_key("condition"),
+        _wiring(extra=1),
+        _wiring(slice_id="other"),
+        _wiring(slice_id=["vcc"]),
+        _wiring(condition="codec_opus_24k"),
+        _wiring(reference_eer={}),
+        _wiring(reference_eer={"lr_baseline": 0.01, "other": 0.01}),
+        _wiring(reference_eer=[0.01]),
+        _wiring(reference_eer={"lr_baseline": 0.6}),
+        _wiring(reference_eer={"lr_baseline": 0.0}),
+        _wiring(max_abs_eer_difference=0.5),
+        _wiring(max_abs_eer_difference=5),
+        _wiring(max_abs_eer_difference="1e-2"),
+    ],
+    ids=[
+        "empty", "not-a-mapping", "key-missing", "extra-key", "unknown-slice", "slice-not-text",
+        "later-condition", "no-reference", "extra-candidate", "reference-not-a-mapping",
+        "reference-high", "reference-zero", "tolerance-high", "tolerance-integer",
+        "tolerance-text",
+    ],
+)
+@_freeze_modes()
+def test_a_wrong_wiring_block_is_not_frozen(run, spec, extra):
+    run.build(spec=spec)
+
+    _refused(run, "wiring_check_invalid", lambda: run.freeze(*extra))
+
+
+def test_a_wrong_wiring_block_frozen_by_older_code_stops_scoring_and_report(run):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(eval_preflight, "load_wiring_check", lambda *a: None)
+        _frozen(run, spec=_wiring(slice_id="other"))
+
+    _refused(run, "wiring_check_invalid", lambda: run.score("development"))
+    _refused(run, "wiring_check_invalid", run.report)
+
+
+def test_a_passed_wiring_check_is_marked_and_passes_again_on_resume(run):
+    _frozen(run)
+    code, out = run.score("development")
+    assert (code, out["wiring_check"]) == (0, None)
+    assert "wiring_check" not in get_metadata(run.tmp / "development.db")
+
+    for extra in ([], ["--resume"]):
+        code, out = run.score("evaluation", *extra)
+        assert code == 0, out
+        assert out["wiring_check"] == {
+            "lr_baseline": {
+                "eer": 0.0, "reference_eer": 0.01, "abs_difference": 0.01,
+                "within_tolerance": True,
+            }
+        }
+        assert json.loads(Path(out["run_info"]).read_text())["wiring_check"] == out["wiring_check"]
+    assert get_metadata(run.tmp / "evaluation.db")["wiring_check"] == "passed"
+
+
+def test_a_test_set_without_a_wiring_check_needs_no_mark(run):
+    spec = _spec(_evaluation_clips()[1])
+    del spec["wiring_check"]
+    run.build(spec=spec)
+    assert run.freeze()[1]["preflight"]["wiring_check_declared"] is False
+    assert run.score("development")[0] == 0
+    assert run.score("evaluation")[1]["wiring_check"] is None
+
+    code, out = run.report()
+
+    assert (code, out["state"]) == (0, "REPORTED"), out
+
+
+def _reversed_scores(monkeypatch) -> None:
+    """What the check would see if the loader mixed the two classes up."""
+
+    real = eval_preflight.read_predictions
+
+    def flipped(*args, **kwargs):
+        return [dataclasses.replace(p, clip_score=-p.clip_score) for p in real(*args, **kwargs)]
+
+    monkeypatch.setattr(eval_preflight, "read_predictions", flipped)
+
+
+def test_a_failed_wiring_check_stops_the_run_after_clean(run, monkeypatch):
+    _frozen(run)
+    assert run.score("development")[0] == 0
+    _reversed_scores(monkeypatch)
+    frozen = run.record.read_bytes()
+
+    for extra in ([], ["--resume"]):
+        code, out = run.score("evaluation", *extra)
+        assert (code, out["reason"]) == (1, "wiring_check_failed"), out
+        assert out["wiring_check"]["lr_baseline"]["eer"] == 1.0
+
+    store = run.tmp / "evaluation.db"
+    assert {condition for _c, condition in completed_pairs(store)} == {"clean"}
+    assert "wiring_check" not in get_metadata(store)
+    assert run.record.read_bytes() == frozen
+    assert json.loads(Path(out["run_info"]).read_text())["wiring_check"] == out["wiring_check"]
+    _refused(run, "incomplete_store", run.report)
+
+
+def test_a_report_refuses_a_complete_store_that_failed_the_check(run, monkeypatch):
+    """With one condition the failed store is complete, so only the mark is missing."""
+
+    spec = _spec(_evaluation_clips()[1])
+    _frozen(run, spec={**spec, "conditions": ["clean"]})
+    assert run.score("development")[0] == 0
+    _reversed_scores(monkeypatch)
+    assert run.score("evaluation")[1]["reason"] == "wiring_check_failed"
+
+    _refused(run, "wiring_check_not_passed", run.report)
+
+
+@pytest.mark.parametrize(("reference", "passes"), [(0.05, True), (0.0501, False)])
+def test_the_tolerance_includes_its_edge(run, reference, passes):
+    _frozen(run, spec=_wiring(reference_eer={"lr_baseline": reference}))
+    assert run.score("development")[0] == 0
+
+    code, out = run.score("evaluation")
+
+    assert (code == 0) is passes, out
+
+
+def test_every_candidate_has_to_pass_the_wiring_check(run):
+    bundles = [run.lr_bundle, helpers._cnn_bundle(run.root)]
+    run.build(spec=_wiring(reference_eer={"lr_baseline": 0.01, "cnn_clean_seed1": 0.2}))
+    assert run.freeze(bundles=bundles)[0] == 0
+    assert run.score("development")[0] == 0
+
+    code, out = run.score("evaluation")
+
+    assert (code, out["reason"]) == (1, "wiring_check_failed"), out
+    assert out["wiring_check"]["lr_baseline"]["within_tolerance"] is True
+    assert out["wiring_check"]["cnn_clean_seed1"]["within_tolerance"] is False
+    assert "cnn_clean_seed1" in out["detail"] and "lr_baseline" not in out["detail"]

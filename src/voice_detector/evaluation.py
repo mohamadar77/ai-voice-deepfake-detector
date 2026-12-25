@@ -89,6 +89,7 @@ _TAG_SPEC_KEYS = {
     "conditions",
     "dev_parity",
     "candidates",
+    "wiring_check",
 }
 
 

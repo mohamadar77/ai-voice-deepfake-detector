@@ -734,6 +734,7 @@ def _eval_freeze(
         check_expected_candidates,
         check_slices,
         check_tags,
+        load_wiring_check,
         read_tags,
     )
     from voice_detector.eval_scoring import (
@@ -887,6 +888,7 @@ def _eval_freeze(
                 "slices": check_slices(
                     draft.slices, draft.primary_slice, draft.bootstrap, rows, tags
                 ),
+                "wiring_check_declared": load_wiring_check(evaluation_spec, draft) is not None,
             }
     except FreezeMismatchError as exc:  # before ValueError, its parent class
         return _refuse(exc.reason, detail=str(exc))
@@ -949,7 +951,12 @@ def _eval_score(
     under the same freeze record.
     """
 
-    from voice_detector.eval_preflight import open_record
+    from voice_detector.eval_preflight import (
+        WiringFailedError,
+        load_wiring_check,
+        open_record,
+        run_wiring_check,
+    )
     from voice_detector.eval_scoring import (
         ParallelConfig,
         ParityFailedError,
@@ -1004,7 +1011,7 @@ def _eval_score(
         )
 
     try:
-        record, _tags = open_record(freeze_record_path, rows, catalog_path)
+        record, tags = open_record(freeze_record_path, rows, catalog_path)
     except ValueError as exc:
         return _refuse(getattr(exc, "reason", "record_invalid"), detail=str(exc))
     if record.state != "FROZEN":
@@ -1019,6 +1026,7 @@ def _eval_score(
     candidate_ids = [c.candidate_id for c in record.candidates]
     dev_gate = partition == "development" and max_clips is None
     parity_report: dict[str, Any] | None = None
+    wiring_report: dict[str, Any] | None = None
     summary = None
     error: Exception | None = None
     provenance: dict[str, str] | None = None
@@ -1052,9 +1060,9 @@ def _eval_score(
             dev_meta = check_store_for_report(
                 dev_store, record, partition="development", require_parity=True
             )
-        tolerances = ParityTolerances.from_spec(
-            load_evaluation_spec(config_dir / "evaluation_protocol.yaml")
-        )
+        evaluation_spec = load_evaluation_spec(config_dir / "evaluation_protocol.yaml")
+        tolerances = ParityTolerances.from_spec(evaluation_spec)
+        wiring = None if tags is None else load_wiring_check(evaluation_spec, record)
         spec = load_robustness_spec(
             config_dir / "robustness_spec.yaml", required=record.conditions
         )
@@ -1123,6 +1131,24 @@ def _eval_score(
                 raise ParityFailedError("dev parity failed after the clean condition")
             set_metadata_once(store_path, "dev_parity", "passed")
 
+        def wiring_gate(condition: str) -> None:
+            nonlocal wiring_report
+            if partition != "evaluation" or wiring is None or condition != wiring.condition:
+                return
+            assert tags is not None  # a wiring check is only loaded with tags
+            wiring_report = run_wiring_check(store_path, record, tags, wiring)
+            failed = sorted(c for c, r in wiring_report.items() if not r["within_tolerance"])
+            if failed:
+                raise WiringFailedError(
+                    f"the EER of slice {wiring.slice_id!r} is not near its known value "
+                    f"for {failed}"
+                )
+            set_metadata_once(store_path, "wiring_check", "passed")
+
+        def after_condition(condition: str) -> None:
+            parity_gate(condition)
+            wiring_gate(condition)
+
         summary = score_partition(
             rows,
             candidate_ids,
@@ -1139,7 +1165,7 @@ def _eval_score(
             parallel=parallel,
             provenance=provenance,
             before_commit=check_code_unchanged,
-            after_condition=parity_gate,
+            after_condition=after_condition,
             progress=lambda message: print(message, file=sys.stderr),
         )
     except ParityFailedError as exc:
@@ -1150,14 +1176,21 @@ def _eval_score(
         error = exc
         _write_scoring_sidecar(
             config_path, store_path, torch_threads, resume, max_clips, summary, parity_report, exc,
-            workers, provenance,
+            workers, provenance, wiring_report,
         )
         raise
 
     sidecar = _write_scoring_sidecar(
         config_path, store_path, torch_threads, resume, max_clips, summary, parity_report, error,
-        workers, provenance,
+        workers, provenance, wiring_report,
     )
+    if isinstance(error, WiringFailedError):
+        return _refuse(
+            "wiring_check_failed",
+            detail=str(error),
+            wiring_check=wiring_report,
+            run_info=str(sidecar) if sidecar else None,
+        )
     if isinstance(error, ParityFailedError):
         return _refuse(
             "parity_failed",
@@ -1181,6 +1214,7 @@ def _eval_score(
                 "store": str(store_path),
                 "run_info": str(sidecar) if sidecar else None,
                 "dev_parity": parity_report,
+                "wiring_check": wiring_report,
             },
             indent=2,
             sort_keys=True,
@@ -1200,6 +1234,7 @@ def _write_scoring_sidecar(
     error: Exception | None,
     workers: int = 1,
     provenance: dict[str, str] | None = None,
+    wiring_report: dict[str, Any] | None = None,
 ) -> Path | None:
     """Write the scoring run record next to the store, also after a failed run."""
 
@@ -1211,6 +1246,7 @@ def _write_scoring_sidecar(
         run_info["dependency_versions"] = json.loads(provenance["dependency_versions"])
         run_info["tracked_clean"] = provenance["tracked_clean"]
     run_info["dev_parity"] = parity_report
+    run_info["wiring_check"] = wiring_report
     run_info["error"] = None if error is None else f"{type(error).__name__}: {error}"
     sidecar = Path(store_path).with_name(
         f"{Path(store_path).stem}.scoring-run-{run_info['finished_utc'].replace(':', '')}.json"
@@ -1422,7 +1458,11 @@ def _eval_report(
     """
 
     from voice_detector.bootstrap import BootstrapSpec as BootSpec
-    from voice_detector.eval_preflight import check_report_target, open_record
+    from voice_detector.eval_preflight import (
+        check_report_target,
+        load_wiring_check,
+        open_record,
+    )
     from voice_detector.eval_report import _check_tags, compute_report_hash, generate_report
     from voice_detector.eval_scoring import (
         StoreStateError,
@@ -1433,6 +1473,7 @@ def _eval_report(
         FreezeMismatchError,
         check_bootstrap_settings,
         freeze_identity_hash,
+        load_evaluation_spec,
         mark_reported,
         mark_scored,
         save_freeze_record,
@@ -1457,6 +1498,7 @@ def _eval_report(
                 hint="pass the folder that holds the frozen manifest.sqlite",
             )
         rows, _meta = read_manifest_sqlite(catalog_path)
+    wiring = None
     try:
         # A tag-slice record needs both options, whichever one is missing.
         both = rows is not None and evaluation_config_path is not None
@@ -1473,6 +1515,8 @@ def _eval_report(
                     "settings_not_pinned",
                 )
             verify_settings(record, settings_path.parent)
+            if tags is not None:
+                wiring = load_wiring_check(load_evaluation_spec(settings_path), record)
     except ValueError as exc:
         return _refuse(getattr(exc, "reason", "record_invalid"), detail=str(exc))
     rows = None  # large, not used below, and the report may start worker processes
@@ -1514,6 +1558,11 @@ def _eval_report(
                     reason="provenance_mismatch",
                 )
             scoring = _check_report_code(freeze_record_path, record, eval_meta)
+            if wiring is not None and eval_meta.get("wiring_check") != "passed":
+                raise StoreStateError(
+                    f"{store_path} has no passed wiring check, which the settings declare",
+                    reason="wiring_check_not_passed",
+                )
         elif rehearsal:
             check_store_for_report(store_path, record, partition="development")
             if dev_store is not None:

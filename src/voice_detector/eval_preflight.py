@@ -5,6 +5,9 @@ on the clip tags beside the manifest, so those tags and the record's slices are 
 against the manifest first: ``eval-score`` and ``eval-report`` get such a record only
 from ``open_record``. All refusals raise ``FreezeMismatchError``; nothing here writes a
 file.
+
+The wiring check compares the EER of one slice, whose recordings were evaluated before,
+with that known value. A large difference means the loader or the labels are wrong.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import numpy as np
 
@@ -31,7 +34,16 @@ from voice_detector.evaluation import (
     freeze_identity_hash,
     load_freeze_record,
 )
+from voice_detector.metrics import evaluate_clip_scores
+from voice_detector.prediction_store import read_predictions
+from voice_detector.scoring import SCORE_DIRECTION
 from voice_detector.tags import FILTER_FIELDS, ClipTags, clip_tags_sha256, read_clip_tags
+
+_WIRING_KEYS = {"slice_id", "condition", "max_abs_eer_difference", "reference_eer"}
+
+
+class WiringFailedError(ValueError):
+    """The test set does not behave as the same recordings did before."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,3 +299,80 @@ def check_report_target(out_dir: Path, record: FreezeRecord, *, rehearsal: bool)
         raise FreezeMismatchError(
             f"{path} is this record's final report; use another --out-dir", "report_exists"
         )
+
+
+@dataclass(frozen=True)
+class WiringCheck:
+    """A slice whose EER is known from before, checked ahead of the report."""
+
+    slice_id: str
+    condition: str
+    max_abs_eer_difference: float
+    reference_eer: Mapping[str, float]
+
+
+def load_wiring_check(spec: Mapping[str, Any], record: FreezeRecord) -> WiringCheck | None:
+    """The settings' ``wiring_check`` block, or None when they have no such key."""
+
+    if "wiring_check" not in spec:
+        return None
+    block = spec["wiring_check"]
+
+    def refuse(detail: str) -> NoReturn:
+        raise FreezeMismatchError(f"wiring_check: {detail}", "wiring_check_invalid")
+
+    def rate(value: Any) -> bool:
+        # A float: YAML reads 1e-2 as text, and 1 or True are not rates.
+        return isinstance(value, float) and 0 < value < 0.5
+
+    if not isinstance(block, Mapping) or set(block) != _WIRING_KEYS:
+        refuse(f"needs exactly the keys {sorted(_WIRING_KEYS)}")
+    slice_ids = [s.slice_id for s in record.slices]
+    if block["slice_id"] not in slice_ids:
+        refuse(f"unknown slice {block['slice_id']!r}")
+    if block["condition"] != record.conditions[0]:
+        refuse(f"the condition must be the first one scored, {record.conditions[0]!r}")
+    reference = block["reference_eer"]
+    candidate_ids = {c.candidate_id for c in record.candidates}
+    if not isinstance(reference, Mapping) or set(reference) != candidate_ids:
+        refuse(f"reference_eer must name exactly the frozen candidates {sorted(candidate_ids)}")
+    if not all(rate(v) for v in (block["max_abs_eer_difference"], *reference.values())):
+        refuse("the tolerance and every reference EER are fractions between 0 and 0.5")
+    return WiringCheck(**block)
+
+
+def run_wiring_check(
+    store_path: Path, record: FreezeRecord, tags: Mapping[str, ClipTags], check: WiringCheck
+) -> dict[str, dict[str, Any]]:
+    """EER of the check's slice per candidate, next to the known value.
+
+    Nothing else is computed: this runs before the locked report.
+    """
+
+    definition = next(s for s in record.slices if s.slice_id == check.slice_id)
+    result: dict[str, dict[str, Any]] = {}
+    for candidate in record.candidates:
+        predictions = read_predictions(
+            store_path,
+            candidate_id=candidate.candidate_id,
+            condition=check.condition,
+            official_split="evaluation",
+        )
+        chosen = _filter_by_slice(predictions, definition.clip_filter, definition.partition, tags)
+        eer = evaluate_clip_scores(
+            [p.clip_id for p in chosen],
+            [p.label for p in chosen],
+            np.array([p.clip_score for p in chosen], dtype=np.float64),
+            threshold=None,
+            score_direction=SCORE_DIRECTION,
+        ).eer
+        reference = check.reference_eer[candidate.candidate_id]
+        difference = None if eer is None else abs(eer - reference)
+        result[candidate.candidate_id] = {
+            "eer": eer,
+            "reference_eer": reference,
+            "abs_difference": difference,
+            "within_tolerance": difference is not None
+            and difference <= check.max_abs_eer_difference,
+        }
+    return result
