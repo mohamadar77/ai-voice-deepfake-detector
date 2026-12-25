@@ -8,9 +8,9 @@ import hashlib
 import importlib
 import importlib.metadata
 import json
+import math
 import os
 import platform
-import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -31,6 +31,7 @@ from voice_detector.manifest import (
     write_manifest_csv,
     write_manifest_sqlite,
 )
+from voice_detector.manifest import tracked_files_clean as _tracked_files_clean
 from voice_detector.protocol import parse_protocol_file, summarize_protocol
 from voice_detector.reservation import (
     ReservationPlan,
@@ -699,6 +700,7 @@ def _eval_freeze(
     out_path: Path,
     *,
     dry_run: bool,
+    reservation_record_path: Path,
 ) -> int:
     """Create and freeze an evaluation protocol record (#35).
 
@@ -727,12 +729,53 @@ def _eval_freeze(
         )
 
     from voice_detector.eval_scoring import (
+        BundleProvenanceError,
         ScoringPreflightError,
         UnsupportedModelFamily,
         check_bundle_files,
+        check_bundle_provenance,
         check_mel_matches_study,
+        check_reservation_coverage,
         describe_bundle,
     )
+    from voice_detector.evaluation import REQUIRED_SETTINGS_FILES
+    from voice_detector.features import preprocessing_fingerprint
+    from voice_detector.preprocessing import PREPROCESSING_VERSION, PreprocessingConfig
+    from voice_detector.reservation import extract_role_assignment
+
+    config_dir = Path(evaluation_config_path).parent
+    missing = [name for name in REQUIRED_SETTINGS_FILES if not (config_dir / name).is_file()]
+    if missing or Path(evaluation_config_path).name != "evaluation_protocol.yaml":
+        return _refuse(
+            "settings_not_pinned",
+            missing=missing,
+            evaluation_config=str(evaluation_config_path),
+            hint="--evaluation-config must be the evaluation_protocol.yaml that scoring reads, "
+            "beside its robustness_spec.yaml",
+        )
+
+    if not Path(reservation_record_path).is_file():
+        return _refuse("reservation_record_not_found", record=str(reservation_record_path))
+    reservation_bytes = Path(reservation_record_path).read_bytes()
+    reservation_sha256 = hashlib.sha256(reservation_bytes).hexdigest()
+    try:
+        reservation, assignment = parse_frozen_record(
+            reservation_bytes.decode("utf-8"), source=str(reservation_record_path)
+        )
+        check_reservation_coverage(reservation)
+        catalog_roles = extract_role_assignment(rows)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        return _refuse("reservation_invalid", detail=f"{type(exc).__name__}: {exc}")
+    if catalog_roles != assignment:
+        return _refuse(
+            "reservation_mismatch",
+            speakers=sorted(
+                speaker
+                for speaker in set(assignment) | set(catalog_roles)
+                if assignment.get(speaker) != catalog_roles.get(speaker)
+            ),
+            hint="the catalog's development roles must be the frozen record's",
+        )
 
     study_config: dict[str, Any] = {}
     study_path = Path(evaluation_config_path).parent / "cnn_study.yaml"
@@ -766,6 +809,16 @@ def _eval_freeze(
             )
         if any(c.candidate_id == descriptor.candidate_id for c in candidates):
             return _refuse("duplicate_candidate", candidate=descriptor.candidate_id)
+        try:
+            check_bundle_provenance(
+                descriptor,
+                reservation,
+                reservation_sha256,
+                preprocessing_version=PREPROCESSING_VERSION,
+                bundle_hash=hash_directory(bundle_dir),
+            )
+        except BundleProvenanceError as exc:
+            return _refuse(exc.reason, bundle=str(bundle_dir), detail=str(exc))
         candidates.append(CandidateDeclaration(
             candidate_id=descriptor.candidate_id,
             model_family=descriptor.model_family,
@@ -782,11 +835,19 @@ def _eval_freeze(
             hint="provide at least one --bundle directory",
         )
 
-    config_dir = Path(evaluation_config_path).parent
-    draft = create_draft(
-        candidates, rows, config_dir,
-        evaluation_spec_path=Path(evaluation_config_path),
-    )
+    try:
+        draft = create_draft(
+            candidates,
+            rows,
+            config_dir,
+            preprocessing_fingerprint=preprocessing_fingerprint(
+                PreprocessingConfig.from_mapping(config.raw)
+            ),
+            reservation_record_sha256=reservation_sha256,
+            evaluation_spec_path=Path(evaluation_config_path),
+        )
+    except ValueError as exc:
+        return _refuse("settings_invalid", detail=str(exc))
 
     if dry_run:
         print(json.dumps(draft.as_dict(), indent=2, sort_keys=True))
@@ -844,7 +905,9 @@ def _eval_score(
         StoreStateError,
         UnsupportedModelFamily,
         check_store_for_report,
-        default_decode,
+        check_store_provenance,
+        decode_verified,
+        describe_differences,
         dev_parity,
         load_robustness_spec,
         load_scorers,
@@ -853,6 +916,7 @@ def _eval_score(
         score_partition,
     )
     from voice_detector.evaluation import (
+        FreezeMismatchError,
         freeze_identity_hash,
         load_evaluation_spec,
         verify_freeze_against_artifacts,
@@ -860,7 +924,8 @@ def _eval_score(
     from voice_detector.evaluation import (
         load_freeze_record as load_eval_record,
     )
-    from voice_detector.manifest import resolve_local_path
+    from voice_detector.features import preprocessing_fingerprint
+    from voice_detector.manifest import code_state, resolve_local_path
     from voice_detector.prediction_store import set_metadata_once
     from voice_detector.preprocessing import PreprocessingConfig
 
@@ -888,7 +953,10 @@ def _eval_score(
             hint="rebuild the manifest with build-manifest",
         )
 
-    record = load_eval_record(freeze_record_path)
+    try:
+        record = load_eval_record(freeze_record_path)
+    except ValueError as exc:
+        return _refuse("record_invalid", detail=str(exc))
     if record.state != "FROZEN":
         return _refuse(
             "not_frozen",
@@ -903,9 +971,27 @@ def _eval_score(
     parity_report: dict[str, Any] | None = None
     summary = None
     error: Exception | None = None
+    provenance: dict[str, str] | None = None
+
+    if partition == "evaluation" and record.analysis_fields_sha256 is None:
+        return _refuse(
+            "record_predates_checks",
+            hint="this record pins no analysis fields, settings or reservation; freeze a new "
+            "one. To re-score the v0.1.0 record use commit c4445f50 "
+            "(docs/reproduction.md section 7)",
+        )
 
     try:
         verify_freeze_against_artifacts(record, rows, config_dir, bundle_root)
+        pre_config = PreprocessingConfig.from_mapping(config.raw)
+        if record.preprocessing_fingerprint not in (None, preprocessing_fingerprint(pre_config)):
+            raise FreezeMismatchError(
+                "the audio and preprocessing settings in --config differ from the frozen ones: "
+                f"frozen {record.preprocessing_fingerprint!r}, "
+                f"got {preprocessing_fingerprint(pre_config)!r}",
+                "preprocessing_settings_mismatch",
+            )
+        dev_meta: dict[str, str] = {}
         if partition == "evaluation":
             if dev_store is None:
                 raise StoreStateError(
@@ -913,7 +999,7 @@ def _eval_score(
                     "development store with a passed parity under this freeze record",
                     reason="dev_store_required",
                 )
-            check_store_for_report(
+            dev_meta = check_store_for_report(
                 dev_store, record, partition="development", require_parity=True
             )
         tolerances = ParityTolerances.from_spec(
@@ -922,11 +1008,52 @@ def _eval_score(
         spec = load_robustness_spec(
             config_dir / "robustness_spec.yaml", required=record.conditions
         )
-        _configure_torch(1 if workers > 1 else torch_threads)
-        pre_config = PreprocessingConfig.from_mapping(config.raw)
-        scorers = load_scorers(record, bundle_root, pre_config=pre_config)
+        ffmpeg = None
         if any(spec.conditions[c].get("transform") == "codec" for c in record.conditions):
-            _check_codec_tooling()
+            ffmpeg = _check_codec_tooling()
+        state = code_state()
+        provenance = _scoring_provenance(torch_threads, workers, state=state, ffmpeg=ffmpeg)
+        if partition == "evaluation":
+            if state.changed is None or state.changed:
+                raise StoreStateError(
+                    "evaluation scoring needs unchanged tracked files; changed: "
+                    f"{list(state.changed) if state.changed is not None else 'git cannot say'}",
+                    reason="tracked_files_changed",
+                )
+            check_store_provenance(
+                dev_meta,
+                commit=provenance["git_commit"],
+                dependency_versions=provenance["dependency_versions"],
+                require_clean=True,
+            )
+        elif provenance["tracked_clean"] != "true":
+            print(
+                "warning: tracked files differ from the commit, so this development store "
+                "cannot unlock evaluation scoring",
+                file=sys.stderr,
+            )
+
+        def check_code_unchanged() -> None:
+            # Worker processes import parts of the package only when first needed.
+            current = code_state()
+            now = _scoring_provenance(
+                torch_threads,
+                workers,
+                state=current,
+                ffmpeg=None if ffmpeg is None else _check_codec_tooling(),
+            )
+            differences = describe_differences(provenance, now)
+            if current.changed != state.changed:
+                differences.append(f"changed files: {list(current.changed or ())}")
+            if differences:
+                raise StoreStateError(
+                    "something changed while scoring, so this condition is not saved: "
+                    + "; ".join(differences),
+                    reason="code_changed_during_run",
+                )
+
+        _configure_torch(1 if workers > 1 else torch_threads)
+        scorers = load_scorers(record, bundle_root, pre_config=pre_config)
 
         parallel = None
         if workers > 1:
@@ -955,12 +1082,13 @@ def _eval_score(
             partition=partition,
             store_path=store_path,
             freeze_identity=freeze_identity_hash(record),
-            decode=default_decode,
+            decode=decode_verified,
             path_exists=lambda p: resolve_local_path(p).is_file(),
             resume=resume,
             max_clips=max_clips,
             parallel=parallel,
-            provenance=_scoring_provenance(torch_threads, workers),
+            provenance=provenance,
+            before_commit=check_code_unchanged,
             after_condition=parity_gate,
             progress=lambda message: print(message, file=sys.stderr),
         )
@@ -972,13 +1100,13 @@ def _eval_score(
         error = exc
         _write_scoring_sidecar(
             config_path, store_path, torch_threads, resume, max_clips, summary, parity_report, exc,
-            workers,
+            workers, provenance,
         )
         raise
 
     sidecar = _write_scoring_sidecar(
         config_path, store_path, torch_threads, resume, max_clips, summary, parity_report, error,
-        workers,
+        workers, provenance,
     )
     if isinstance(error, ParityFailedError):
         return _refuse(
@@ -1021,12 +1149,17 @@ def _write_scoring_sidecar(
     parity_report: dict[str, Any] | None,
     error: Exception | None,
     workers: int = 1,
+    provenance: dict[str, str] | None = None,
 ) -> Path | None:
     """Write the scoring run record next to the store, also after a failed run."""
 
     if not Path(store_path).exists():
         return None
     run_info = _scoring_run_info(config_path, torch_threads, resume, max_clips, summary, workers)
+    if provenance is not None:  # the values the store pins
+        run_info["git_commit"] = provenance["git_commit"]
+        run_info["dependency_versions"] = json.loads(provenance["dependency_versions"])
+        run_info["tracked_clean"] = provenance["tracked_clean"]
     run_info["dev_parity"] = parity_report
     run_info["error"] = None if error is None else f"{type(error).__name__}: {error}"
     sidecar = Path(store_path).with_name(
@@ -1046,7 +1179,13 @@ def _dependency_versions() -> dict[str, str]:
     return versions
 
 
-def _scoring_provenance(torch_threads: int, workers: int = 1) -> dict[str, str]:
+def _scoring_provenance(
+    torch_threads: int,
+    workers: int = 1,
+    *,
+    state: Any = None,
+    ffmpeg: str | None = None,
+) -> dict[str, str]:
     """Values pinned in the prediction store; a resumed run must match them.
 
     Scores are a function of the clip and the numeric settings, not of the worker
@@ -1055,12 +1194,18 @@ def _scoring_provenance(torch_threads: int, workers: int = 1) -> dict[str, str]:
     pinned instead.
     """
 
-    from voice_detector.manifest import git_commit
+    from voice_detector.manifest import code_state
+    from voice_detector.runtime import scoring_library_versions
 
+    state = code_state() if state is None else state
+    clean = "unknown" if state.changed is None else str(not state.changed).lower()
     parallel = workers > 1
     return {
-        "git_commit": git_commit(),
-        "dependency_versions": json.dumps(_dependency_versions(), sort_keys=True),
+        "git_commit": state.commit,
+        "dependency_versions": json.dumps(
+            scoring_library_versions(ffmpeg=ffmpeg), sort_keys=True
+        ),
+        "tracked_clean": clean,
         "torch_threads": "1" if parallel else str(torch_threads),
         "blas_threads": "1" if parallel else "default",
     }
@@ -1074,8 +1219,8 @@ def _configure_torch(threads: int) -> None:
     configure_torch(threads)
 
 
-def _check_codec_tooling() -> None:
-    """Fail early when ffmpeg or the libopus encoder is unavailable."""
+def _check_codec_tooling() -> str:
+    """Fail early when ffmpeg or the libopus encoder is unavailable; its version."""
 
     import subprocess
 
@@ -1083,7 +1228,7 @@ def _check_codec_tooling() -> None:
     from voice_detector.eval_scoring import ScoringPreflightError
 
     try:
-        check_ffmpeg()
+        version = check_ffmpeg()
     except Exception as exc:  # noqa: BLE001
         raise ScoringPreflightError(f"codec conditions need ffmpeg: {exc}") from exc
     encoders = subprocess.run(
@@ -1091,6 +1236,7 @@ def _check_codec_tooling() -> None:
     ).stdout
     if "libopus" not in encoders:
         raise ScoringPreflightError("ffmpeg has no libopus encoder")
+    return version
 
 
 def _scoring_run_info(
@@ -1129,6 +1275,67 @@ def _scoring_run_info(
     }
 
 
+def _has_an_interval(report: Mapping[str, Any], slices: Sequence[Any]) -> bool:
+    """Whether any evaluation slice of any result has two finite interval bounds.
+
+    Development slices do not count: they would hide a locked result without any.
+    """
+
+    locked = {s.slice_id for s in slices if s.partition == "evaluation"} or {
+        s.slice_id for s in slices
+    }
+    return any(
+        math.isfinite(interval["ci_lower"]) and math.isfinite(interval["ci_upper"])
+        for result in report["results"]
+        for entry in result["slices"]
+        if entry["slice_id"] in locked and (interval := entry.get("bootstrap_ci")) is not None
+    )
+
+
+def _check_report_code(
+    freeze_record_path: Path, record: Any, eval_meta: Mapping[str, str]
+) -> dict[str, Any]:
+    """Refuse a locked report from changed code; return what the report should name.
+
+    The report may come from a later, reviewed commit than the scores. The freeze
+    record itself is left out of the changes: it is already SCORED when a report
+    is run again after a crash.
+    """
+
+    from voice_detector.eval_scoring import StoreStateError
+    from voice_detector.manifest import code_state
+    from voice_detector.runtime import scoring_library_versions
+
+    state = code_state()
+    changed = None
+    if state.changed is not None:
+        try:
+            record_name = (
+                Path(freeze_record_path).resolve().relative_to(Path(state.root).resolve())
+            ).as_posix()
+        except (TypeError, ValueError):
+            record_name = None
+        changed = [name for name in state.changed if name != record_name]
+    if changed is None or changed:
+        raise StoreStateError(
+            "the locked report needs unchanged tracked files; changed: "
+            f"{changed if changed is not None else 'git cannot say'}",
+            reason="tracked_files_changed",
+        )
+    scoring_commit = eval_meta.get("provenance_git_commit", "unknown")
+    return {
+        "scoring_git_commit": scoring_commit,
+        "scoring_dependency_versions": json.loads(
+            eval_meta.get("provenance_dependency_versions", "{}")
+        ),
+        "freeze_git_commit": record.git_commit,
+        # The record is committed after it is frozen, so the commits normally differ.
+        "scoring_commit_differs_from_freeze": scoring_commit != record.git_commit,
+        "report_git_commit": state.commit,
+        "report_library_versions": scoring_library_versions(),
+    }
+
+
 def _eval_report(
     freeze_record_path: Path,
     store_path: Path,
@@ -1148,8 +1355,13 @@ def _eval_report(
 
     from voice_detector.bootstrap import BootstrapSpec as BootSpec
     from voice_detector.eval_report import compute_report_hash, generate_report
-    from voice_detector.eval_scoring import StoreStateError, check_store_for_report
+    from voice_detector.eval_scoring import (
+        StoreStateError,
+        check_store_for_report,
+        check_store_provenance,
+    )
     from voice_detector.evaluation import (
+        check_bootstrap_settings,
         freeze_identity_hash,
         mark_reported,
         mark_scored,
@@ -1166,23 +1378,48 @@ def _eval_report(
 
     if workers < 1 or workers > (os.cpu_count() or 1):
         return _refuse("invalid_workers", workers=workers, cpu_count=os.cpu_count())
-    record = load_eval_record(freeze_record_path)
+    try:
+        record = load_eval_record(freeze_record_path)
+    except ValueError as exc:
+        return _refuse("record_invalid", detail=str(exc))
     if not Path(store_path).is_file():
         return _refuse("store_not_found", store=str(store_path))
 
     partition = get_metadata(store_path).get("partition")
     rehearsal = partition == "development"
+    if partition == "evaluation" and not with_bootstrap:
+        # REPORTED is final, so a locked report may not be written without intervals.
+        return _refuse("bootstrap_required", hint="pass --bootstrap")
+    if with_bootstrap:
+        try:
+            check_bootstrap_settings(record.bootstrap)
+        except ValueError as exc:
+            return _refuse("bootstrap_invalid", detail=str(exc))
+    scoring: dict[str, Any] = {}
     try:
         if partition == "evaluation":
-            check_store_for_report(store_path, record, partition="evaluation")
+            eval_meta = check_store_for_report(store_path, record, partition="evaluation")
             if dev_store is None:
                 raise StoreStateError(
                     "the locked report needs --dev-store for the development slices",
                     reason="dev_store_required",
                 )
-            check_store_for_report(
+            dev_meta = check_store_for_report(
                 dev_store, record, partition="development", require_parity=True
             )
+            pinned = record.analysis_fields_sha256 is not None
+            check_store_provenance(
+                dev_meta,
+                commit=eval_meta.get("provenance_git_commit", ""),
+                dependency_versions=eval_meta.get("provenance_dependency_versions", ""),
+                require_clean=pinned,
+            )
+            if pinned and eval_meta.get("provenance_tracked_clean") != "true":
+                raise StoreStateError(
+                    "the evaluation store was not scored from unchanged tracked files",
+                    reason="provenance_mismatch",
+                )
+            scoring = _check_report_code(freeze_record_path, record, eval_meta)
         elif rehearsal:
             check_store_for_report(store_path, record, partition="development")
             if dev_store is not None:
@@ -1244,10 +1481,18 @@ def _eval_report(
             "freeze_identity": freeze_identity_hash(record),
             "predictions_hash": predictions_hash,
             "dev_predictions_hash": dev_hash,
+            **scoring,
         },
     )
     report_path = out_dir / "evaluation_report.json"
     report_hash = compute_report_hash(report_path)
+    if not rehearsal and not _has_an_interval(report, record.slices):
+        return _refuse(
+            "no_usable_interval",
+            report=str(report_path),
+            hint="no evaluation slice has a finite bootstrap interval, so the report is "
+            "not final; the record stays SCORED",
+        )
     if not rehearsal:
         record = mark_reported(record, report_hash)
         save_freeze_record(record, freeze_record_path)
@@ -1305,7 +1550,10 @@ def _eval_supplement(
         return _refuse("invalid_workers", workers=workers, cpu_count=os.cpu_count())
     if not Path(store_path).is_file():
         return _refuse("store_not_found", store=str(store_path))
-    record = load_eval_record(freeze_record_path)
+    try:
+        record = load_eval_record(freeze_record_path)
+    except ValueError as exc:
+        return _refuse("record_invalid", detail=str(exc))
     spec = load_supplementary_spec(spec_path)
 
     partition = get_metadata(store_path).get("partition")
@@ -1387,21 +1635,6 @@ def _cpu_model() -> str:
     except OSError:
         pass
     return platform.processor() or platform.machine()
-
-
-def _tracked_files_clean() -> bool | None:
-    """Whether tracked files match the commit; ``None`` when git cannot say."""
-
-    try:
-        result = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    return not result.stdout.strip() if result.returncode == 0 else None
 
 
 def _training_environment() -> dict[str, Any]:
@@ -2063,6 +2296,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="output path for the frozen evaluation record",
     )
     eval_freeze.add_argument(
+        "--reservation-record",
+        type=Path,
+        default=Path("reports/dev_reservation_frozen.json"),
+        help="committed frozen reservation record the bundles must have been trained on",
+    )
+    eval_freeze.add_argument(
         "--dry-run",
         action="store_true",
         help="print the draft record without freezing",
@@ -2359,6 +2598,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.bundles,
             args.out,
             dry_run=args.dry_run,
+            reservation_record_path=args.reservation_record,
         )
     if args.command == "eval-score":
         return _eval_score(

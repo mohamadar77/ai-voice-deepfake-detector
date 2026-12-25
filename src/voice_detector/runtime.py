@@ -11,6 +11,19 @@ import importlib.metadata
 from typing import Any
 
 _TRACKED_PACKAGES = ("numpy", "scipy", "soundfile", "librosa", "torch", "torchaudio")
+# Every library that can move an evaluation score.
+_SCORING_PACKAGES = (
+    "numpy",
+    "scipy",
+    "soxr",
+    "soundfile",
+    "librosa",
+    "numba",
+    "scikit-learn",
+    "joblib",
+    "torch",
+    "torchaudio",
+)
 
 
 def configure_torch(
@@ -42,6 +55,20 @@ def runtime_versions() -> dict[str, str]:
             versions[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             continue
+    return versions
+
+
+def scoring_library_versions(*, ffmpeg: str | None = None) -> dict[str, str]:
+    """Versions that an evaluation store pins, with ffmpeg's when a codec is scored."""
+
+    versions: dict[str, str] = {}
+    for name in _SCORING_PACKAGES:
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            versions[name] = "not installed"
+    if ffmpeg is not None:
+        versions["ffmpeg"] = ffmpeg
     return versions
 
 
