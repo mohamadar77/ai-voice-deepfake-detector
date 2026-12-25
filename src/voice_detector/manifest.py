@@ -599,6 +599,9 @@ def code_state(directory: Path | None = None) -> CodeState:
             return None
         return result.stdout if result.returncode == 0 else None
 
+    # An installed copy can sit inside a checkout without being part of it.
+    if directory is None and run("ls-files", "--error-unmatch", "--", Path(__file__).name) is None:
+        return CodeState(commit="unknown", changed=None, root=None)
     commit = run("rev-parse", "HEAD")
     root = run("rev-parse", "--show-toplevel")
     status = run("status", "--porcelain", "-z", "--untracked-files=no")

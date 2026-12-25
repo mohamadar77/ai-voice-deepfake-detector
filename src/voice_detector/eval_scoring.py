@@ -215,6 +215,21 @@ def _role_counts(reservation: Mapping[str, Any], role: str) -> tuple[int, int]:
     )
 
 
+def check_reservation_coverage(reservation: Mapping[str, Any]) -> None:
+    """The record counts each development speaker's clips, which bundles are held to."""
+
+    coverage = reservation.get("coverage")
+    speakers = coverage.get("per_speaker") if isinstance(coverage, Mapping) else None
+    if not isinstance(speakers, list) or not speakers:
+        raise ValueError("the reservation record has no coverage.per_speaker list")
+    for entry in speakers:
+        counts = (
+            (entry.get("n_bonafide"), entry.get("n_spoof")) if isinstance(entry, Mapping) else ()
+        )
+        if not counts or not all(type(n) is int for n in counts) or "development_role" not in entry:
+            raise ValueError("a coverage.per_speaker entry lacks its role or clip counts")
+
+
 def check_bundle_provenance(
     descriptor: BundleDescriptor,
     reservation: Mapping[str, Any],
@@ -921,7 +936,8 @@ def score_partition(
         for key, value in pinned.items():
             set_metadata_once(store_path, key, value)
     except ValueError as exc:
-        raise StoreStateError(str(exc), reason="store_mismatch") from exc
+        hint = "" if existing else "; it holds no predictions, so delete it and run again"
+        raise StoreStateError(f"{exc}{hint}", reason="store_mismatch") from exc
 
     n_clips = len(clips)
     summary = ScoringSummary(
@@ -1193,6 +1209,27 @@ def check_store_for_report(
     return meta
 
 
+def describe_differences(expected: Mapping[str, str], actual: Mapping[str, str]) -> list[str]:
+    """What differs between two sets of pinned values, library by library."""
+
+    differences: list[str] = []
+    for key in sorted(set(expected) | set(actual)):
+        before, after = expected.get(key), actual.get(key)
+        if before == after:
+            continue
+        name = key.removeprefix("provenance_")
+        if name == "dependency_versions" and before and after:
+            old, new = json.loads(before), json.loads(after)
+            differences.extend(
+                f"{library}: {old.get(library)} -> {new.get(library)}"
+                for library in sorted(set(old) | set(new))
+                if old.get(library) != new.get(library)
+            )
+        else:
+            differences.append(f"{name}: {before} -> {after}")
+    return differences
+
+
 def check_store_provenance(
     meta: Mapping[str, str],
     *,
@@ -1213,8 +1250,12 @@ def check_store_provenance(
         wanted["provenance_tracked_clean"] = "true"
     differing = [key for key, value in wanted.items() if not value or meta.get(key) != value]
     if differing or commit == "unknown":
+        detail = describe_differences(
+            {key: meta[key] for key in differing if key in meta},
+            {key: wanted[key] for key in differing},
+        ) or ["the commit is unknown"]
         raise StoreStateError(
-            f"the development store does not match this scoring code on {differing}",
+            "the development store does not match this scoring code: " + "; ".join(detail),
             reason="provenance_mismatch",
         )
 

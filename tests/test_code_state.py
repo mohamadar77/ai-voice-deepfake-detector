@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from voice_detector import manifest as manifest_module
 from voice_detector.manifest import code_state, tracked_files_clean
 from voice_detector.runtime import scoring_library_versions
 
@@ -74,3 +75,17 @@ def test_scoring_versions_name_every_library_that_can_move_a_score():
         "joblib", "torch", "torchaudio",
     }
     assert scoring_library_versions(ffmpeg="ffmpeg 7")["ffmpeg"] == "ffmpeg 7"
+
+
+def test_an_installed_copy_inside_a_checkout_is_not_the_checkout(repo: Path, monkeypatch):
+    """A non-editable install under ``.venv`` runs files that git does not track."""
+
+    installed = repo / ".venv" / "voice_detector"
+    installed.mkdir(parents=True)
+    (installed / "manifest.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(manifest_module, "__file__", str(installed / "manifest.py"))
+
+    assert code_state() == manifest_module.CodeState("unknown", None, None)
+
+    monkeypatch.setattr(manifest_module, "__file__", str(repo / "src" / "a.py"))
+    assert len(code_state().commit) == 40

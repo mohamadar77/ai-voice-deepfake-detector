@@ -104,9 +104,11 @@ A freeze record pins the model bundles, the manifest (identity fields, checksums
 | `eval-score` | `tracked_files_changed`, `provenance_mismatch` | Evaluation scoring from changed files, or with another commit or library version than the development store |
 | `eval-score` | `code_changed_during_run` | The code or a library changed while scoring; that condition is not saved |
 | `eval-report` | `bootstrap_required`, `bootstrap_invalid` | A locked report without `--bootstrap`, or with settings that give no interval |
+| `eval-report` | `no_usable_interval` | No evaluation slice has a finite interval. The record stays `SCORED` |
+| all three | `record_invalid` | The freeze record has an unknown field, a partial or malformed pin, or a version this command cannot handle |
 | `eval-report` | `provenance_mismatch`, `tracked_files_changed` | The two stores disagree, or the report would run from changed files. The report may come from a later, reviewed commit, which it names |
 
-So no commit or pull may happen between development and evaluation scoring. A run made entirely with older code is not stopped by these checks.
+So no commit or pull may happen between development and evaluation scoring, and no tracked file may be edited while a run is going: the condition being scored would be discarded. Score from a worktree of its own. If a refusal leaves a store with no predictions, delete it before running again. A run made entirely with older code is not stopped by these checks.
 
 ### What `train-cnn` refuses
 

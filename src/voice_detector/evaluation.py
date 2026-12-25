@@ -12,10 +12,12 @@ them, so a stale record cannot silently produce numbers under different rules.
 The freeze record pins what the evaluation reads, and ``eval-score`` refuses a
 difference: the model bundles, the manifest (identity fields, checksums, attack,
 speaker, source recording and duration), the settings files beside the evaluation
-protocol, the audio and preprocessing settings, and the development reservation
-record the bundles were checked against. Audio files are checked against their
-manifest checksum as they are decoded. The code commit and library versions are
-pinned by the prediction stores, not by the record. ``local_path`` is not pinned.
+protocol, and the audio and preprocessing settings. The hash of the reservation
+record that ``eval-freeze`` checked the bundles against is kept for audit;
+``eval-score`` does not reread that file, and the development roles are covered by
+the manifest hash. Audio files are checked against their manifest checksum as they
+are decoded. The code commit and library versions are pinned by the prediction
+stores, not by the record. ``local_path`` is not pinned.
 """
 
 from __future__ import annotations
@@ -507,6 +509,11 @@ def check_bootstrap_settings(spec: BootstrapSpec) -> None:
         raise ValueError(f"bootstrap n_resamples must be a positive integer, got {resamples!r}")
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
         raise ValueError(f"bootstrap seed must be a non-negative integer, got {seed!r}")
+    if (spec.resampling_unit, spec.method) != ("speaker_id", "percentile"):
+        raise ValueError(
+            "the report computes percentile intervals by speaker_id, not "
+            f"{spec.method!r} by {spec.resampling_unit!r}"
+        )
 
 
 def create_draft(

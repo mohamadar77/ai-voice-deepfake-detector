@@ -324,7 +324,7 @@ def _full_store(
         PredictionRow(
             clip_id=f"{partition[:3]}_{i}", candidate_id=c.candidate_id, condition=cond,
             clip_score=float(i) - 1.5 + 0.1 * k, label="bonafide" if i < 2 else "spoof",
-            speaker_id=f"spk{i}", attack_id=None if i < 2 else "A07",
+            speaker_id=f"spk{i % 2}", attack_id=None if i < 2 else "A07",
             official_split=partition, duration_seconds=2.0, n_windows=1,
             threshold=c.threshold, decision=i >= 2,
         )
@@ -500,24 +500,25 @@ class TestTagSliceRecordIsNotTouched:
         dev = _full_store(tmp_path, record, "development")
         before = v2_record.read_text()
 
-        with pytest.raises(ValueError, match="evaluation-v2"):
-            main([
-                "eval-report", "--freeze-record", str(v2_record),
-                "--store", str(evaluation), "--dev-store", str(dev),
-                "--out-dir", str(tmp_path / "out"),
-            ])
+        code = main([
+            "eval-report", "--freeze-record", str(v2_record),
+            "--store", str(evaluation), "--dev-store", str(dev),
+            "--out-dir", str(tmp_path / "out"), "--bootstrap",
+        ])
+
+        assert code == 1
 
         assert v2_record.read_text() == before
         assert not (tmp_path / "out").exists()
 
     def test_eval_score_writes_no_store(self, tmp_path: Path, v2_record: Path):
-        with pytest.raises(ValueError, match="evaluation-v2"):
-            main([
-                "eval-score", "--freeze-record", str(v2_record),
-                "--manifest-dir", str(tmp_path / "manifest"),
-                "--config", str(PROJECT_CONFIG),
-                "--store", str(tmp_path / "p.db"), "--partition", "development",
-            ])
+        code = main([
+            "eval-score", "--freeze-record", str(v2_record),
+            "--manifest-dir", str(tmp_path / "manifest"),
+            "--config", str(PROJECT_CONFIG),
+            "--store", str(tmp_path / "p.db"), "--partition", "development",
+        ])
+        assert code == 1
         assert not (tmp_path / "p.db").exists()
 
 
@@ -698,7 +699,7 @@ class TestFreezeGaps:
         report = json.loads((tmp_path / "out" / "evaluation_report.json").read_text())
         provenance = report["provenance"]
         assert provenance["scoring_git_commit"] == provenance["report_git_commit"] == _COMMIT
-        assert provenance["code_changed_since_freeze"] is (record.git_commit != _COMMIT)
+        assert provenance["scoring_commit_differs_from_freeze"] is (record.git_commit != _COMMIT)
 
     @pytest.mark.parametrize(
         ("make", "reason"),
@@ -808,3 +809,62 @@ class TestFreezeGaps:
         assert main(args) == 1
         assert _reason(capsys) == "provenance_mismatch"
         assert record_path.read_text() == before
+
+
+class TestRefusalsGiveAReason:
+    """A refusal is a JSON reason, not a traceback."""
+
+    def test_a_record_with_an_unknown_field(self, tmp_path: Path, artifacts_root: Path, capsys):
+        path = _freeze(tmp_path, artifacts_root)
+        capsys.readouterr()
+        raw = {**json.loads(path.read_text()), "added_later": 1}
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        for args in (
+            ["eval-score", "--freeze-record", str(path), "--manifest-dir",
+             str(tmp_path / "manifest"), "--config", str(PROJECT_CONFIG),
+             "--store", str(tmp_path / "p.db")],
+            ["eval-report", "--freeze-record", str(path), "--store", str(tmp_path / "p.db")],
+        ):
+            assert main(args) == 1
+            out = json.loads(capsys.readouterr().out)
+            assert out["reason"] == "record_invalid"
+            assert "added_later" in out["detail"]
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda record: [record],
+            lambda record: {k: v for k, v in record.items() if k != "coverage"},
+            lambda record: {**record, "coverage": {"per_speaker": [{"speaker_id": "x"}]}},
+            lambda record: {**record, "coverage": {"per_speaker": []}},
+        ],
+    )
+    def test_a_broken_reservation_record(
+        self, tmp_path: Path, artifacts_root: Path, capsys, change
+    ):
+        manifest_dir = _catalog(tmp_path)
+        bundle = _lr_bundle(artifacts_root)
+        record = change(dict(_reserved()[1]))
+        (tmp_path / "dev_reservation_frozen.json").write_text(json.dumps(record))
+        assert main(_freeze_args(manifest_dir, tmp_path / "f.json", bundle)) == 1
+        assert _reason(capsys) == "reservation_invalid"
+
+    @pytest.mark.parametrize(
+        ("field", "value"), [("method", "bca"), ("resampling_unit", "source_id")]
+    )
+    def test_an_interval_kind_the_report_does_not_compute(
+        self, tmp_path: Path, artifacts_root: Path, capsys, field, value
+    ):
+        manifest_dir = _catalog(tmp_path)
+        folder = tmp_path / "settings"
+        folder.mkdir()
+        spec = yaml.safe_load(EVALUATION_CONFIG.read_text())
+        spec["bootstrap"][field] = value
+        (folder / "evaluation_protocol.yaml").write_text(yaml.safe_dump(spec))
+        (folder / "robustness_spec.yaml").write_text(
+            Path("configs/robustness_spec.yaml").read_text()
+        )
+        args = _freeze_args(manifest_dir, tmp_path / "f.json", _lr_bundle(artifacts_root))
+        args[args.index("--evaluation-config") + 1] = str(folder / "evaluation_protocol.yaml")
+        assert main(args) == 1
+        assert _reason(capsys) == "settings_invalid"

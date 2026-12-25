@@ -8,6 +8,7 @@ import hashlib
 import importlib
 import importlib.metadata
 import json
+import math
 import os
 import platform
 import sys
@@ -734,12 +735,13 @@ def _eval_freeze(
         check_bundle_files,
         check_bundle_provenance,
         check_mel_matches_study,
+        check_reservation_coverage,
         describe_bundle,
     )
     from voice_detector.evaluation import REQUIRED_SETTINGS_FILES
     from voice_detector.features import preprocessing_fingerprint
     from voice_detector.preprocessing import PREPROCESSING_VERSION, PreprocessingConfig
-    from voice_detector.reservation import extract_role_assignment, validate_frozen_record
+    from voice_detector.reservation import extract_role_assignment
 
     config_dir = Path(evaluation_config_path).parent
     missing = [name for name in REQUIRED_SETTINGS_FILES if not (config_dir / name).is_file()]
@@ -757,11 +759,13 @@ def _eval_freeze(
     reservation_bytes = Path(reservation_record_path).read_bytes()
     reservation_sha256 = hashlib.sha256(reservation_bytes).hexdigest()
     try:
-        reservation = json.loads(reservation_bytes)
-        assignment = validate_frozen_record(reservation)
+        reservation, assignment = parse_frozen_record(
+            reservation_bytes.decode("utf-8"), source=str(reservation_record_path)
+        )
+        check_reservation_coverage(reservation)
         catalog_roles = extract_role_assignment(rows)
-    except ValueError as exc:
-        return _refuse("reservation_invalid", detail=str(exc))
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        return _refuse("reservation_invalid", detail=f"{type(exc).__name__}: {exc}")
     if catalog_roles != assignment:
         return _refuse(
             "reservation_mismatch",
@@ -903,6 +907,7 @@ def _eval_score(
         check_store_for_report,
         check_store_provenance,
         decode_verified,
+        describe_differences,
         dev_parity,
         load_robustness_spec,
         load_scorers,
@@ -948,7 +953,10 @@ def _eval_score(
             hint="rebuild the manifest with build-manifest",
         )
 
-    record = load_eval_record(freeze_record_path)
+    try:
+        record = load_eval_record(freeze_record_path)
+    except ValueError as exc:
+        return _refuse("record_invalid", detail=str(exc))
     if record.state != "FROZEN":
         return _refuse(
             "not_frozen",
@@ -1027,10 +1035,20 @@ def _eval_score(
 
         def check_code_unchanged() -> None:
             # Worker processes import parts of the package only when first needed.
-            now = _scoring_provenance(torch_threads, workers, state=code_state(), ffmpeg=ffmpeg)
-            if now != provenance or code_state().changed != state.changed:
+            current = code_state()
+            now = _scoring_provenance(
+                torch_threads,
+                workers,
+                state=current,
+                ffmpeg=None if ffmpeg is None else _check_codec_tooling(),
+            )
+            differences = describe_differences(provenance, now)
+            if current.changed != state.changed:
+                differences.append(f"changed files: {list(current.changed or ())}")
+            if differences:
                 raise StoreStateError(
-                    "the code or a library changed while scoring; this condition is not saved",
+                    "something changed while scoring, so this condition is not saved: "
+                    + "; ".join(differences),
                     reason="code_changed_during_run",
                 )
 
@@ -1257,6 +1275,23 @@ def _scoring_run_info(
     }
 
 
+def _has_an_interval(report: Mapping[str, Any], slices: Sequence[Any]) -> bool:
+    """Whether any evaluation slice of any result has two finite interval bounds.
+
+    Development slices do not count: they would hide a locked result without any.
+    """
+
+    locked = {s.slice_id for s in slices if s.partition == "evaluation"} or {
+        s.slice_id for s in slices
+    }
+    return any(
+        math.isfinite(interval["ci_lower"]) and math.isfinite(interval["ci_upper"])
+        for result in report["results"]
+        for entry in result["slices"]
+        if entry["slice_id"] in locked and (interval := entry.get("bootstrap_ci")) is not None
+    )
+
+
 def _check_report_code(
     freeze_record_path: Path, record: Any, eval_meta: Mapping[str, str]
 ) -> dict[str, Any]:
@@ -1294,7 +1329,8 @@ def _check_report_code(
             eval_meta.get("provenance_dependency_versions", "{}")
         ),
         "freeze_git_commit": record.git_commit,
-        "code_changed_since_freeze": scoring_commit != record.git_commit,
+        # The record is committed after it is frozen, so the commits normally differ.
+        "scoring_commit_differs_from_freeze": scoring_commit != record.git_commit,
         "report_git_commit": state.commit,
         "report_library_versions": scoring_library_versions(),
     }
@@ -1342,7 +1378,10 @@ def _eval_report(
 
     if workers < 1 or workers > (os.cpu_count() or 1):
         return _refuse("invalid_workers", workers=workers, cpu_count=os.cpu_count())
-    record = load_eval_record(freeze_record_path)
+    try:
+        record = load_eval_record(freeze_record_path)
+    except ValueError as exc:
+        return _refuse("record_invalid", detail=str(exc))
     if not Path(store_path).is_file():
         return _refuse("store_not_found", store=str(store_path))
 
@@ -1447,6 +1486,13 @@ def _eval_report(
     )
     report_path = out_dir / "evaluation_report.json"
     report_hash = compute_report_hash(report_path)
+    if not rehearsal and not _has_an_interval(report, record.slices):
+        return _refuse(
+            "no_usable_interval",
+            report=str(report_path),
+            hint="no evaluation slice has a finite bootstrap interval, so the report is "
+            "not final; the record stays SCORED",
+        )
     if not rehearsal:
         record = mark_reported(record, report_hash)
         save_freeze_record(record, freeze_record_path)
@@ -1504,7 +1550,10 @@ def _eval_supplement(
         return _refuse("invalid_workers", workers=workers, cpu_count=os.cpu_count())
     if not Path(store_path).is_file():
         return _refuse("store_not_found", store=str(store_path))
-    record = load_eval_record(freeze_record_path)
+    try:
+        record = load_eval_record(freeze_record_path)
+    except ValueError as exc:
+        return _refuse("record_invalid", detail=str(exc))
     spec = load_supplementary_spec(spec_path)
 
     partition = get_metadata(store_path).get("partition")
