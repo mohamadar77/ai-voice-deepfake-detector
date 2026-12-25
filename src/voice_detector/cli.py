@@ -728,6 +728,12 @@ def _eval_freeze(
             hint="rebuild the manifest with build-manifest",
         )
 
+    from voice_detector.eval_preflight import (
+        check_declared_values,
+        check_slices,
+        check_tags,
+        read_tags,
+    )
     from voice_detector.eval_scoring import (
         BundleProvenanceError,
         ScoringPreflightError,
@@ -738,7 +744,12 @@ def _eval_freeze(
         check_reservation_coverage,
         describe_bundle,
     )
-    from voice_detector.evaluation import REQUIRED_SETTINGS_FILES
+    from voice_detector.evaluation import (
+        REQUIRED_SETTINGS_FILES,
+        TAG_SLICE_SCHEMA_VERSION,
+        FreezeMismatchError,
+        load_evaluation_spec,
+    )
     from voice_detector.features import preprocessing_fingerprint
     from voice_detector.preprocessing import PREPROCESSING_VERSION, PreprocessingConfig
     from voice_detector.reservation import extract_role_assignment
@@ -835,7 +846,9 @@ def _eval_freeze(
             hint="provide at least one --bundle directory",
         )
 
+    preflight: dict[str, Any] | None = None
     try:
+        evaluation_spec = load_evaluation_spec(Path(evaluation_config_path))
         draft = create_draft(
             candidates,
             rows,
@@ -844,13 +857,26 @@ def _eval_freeze(
                 PreprocessingConfig.from_mapping(config.raw)
             ),
             reservation_record_sha256=reservation_sha256,
-            evaluation_spec_path=Path(evaluation_config_path),
+            evaluation_spec=evaluation_spec,
         )
+        if draft.schema_version == TAG_SLICE_SCHEMA_VERSION:
+            tags = read_tags(catalog_path)
+            check_tags(rows, tags, str(draft.clip_tags_sha256))
+            check_declared_values(evaluation_spec, tags)
+            preflight = {
+                "slices": check_slices(
+                    draft.slices, draft.primary_slice, draft.bootstrap, rows, tags
+                ),
+            }
+    except FreezeMismatchError as exc:  # before ValueError, its parent class
+        return _refuse(exc.reason, detail=str(exc))
     except ValueError as exc:
         return _refuse("settings_invalid", detail=str(exc))
 
+    # For the owner to compare before the record is committed.
+    checked: dict[str, Any] = {} if preflight is None else {"preflight": preflight}
     if dry_run:
-        print(json.dumps(draft.as_dict(), indent=2, sort_keys=True))
+        print(json.dumps({**draft.as_dict(), **checked}, indent=2, sort_keys=True))
         return 0
 
     frozen = freeze_record(draft)
@@ -866,6 +892,7 @@ def _eval_freeze(
                 "n_conditions": len(frozen.conditions),
                 "manifest_hash": frozen.manifest_hash,
                 "output": str(out_path),
+                **checked,
             },
             indent=2,
             sort_keys=True,

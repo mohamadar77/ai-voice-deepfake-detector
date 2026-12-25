@@ -1,0 +1,208 @@
+"""Checks that pass before an evaluation command changes or writes anything.
+
+Freezing, scoring and reporting are one-way. An ``evaluation-v2`` record also depends
+on the clip tags beside the manifest, so those tags and the record's slices are checked
+against the manifest first. All refusals raise ``FreezeMismatchError``; nothing here
+writes a file.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from voice_detector.eval_report import _filter_by_slice
+from voice_detector.eval_supplementary import resample_weights
+from voice_detector.evaluation import BootstrapSpec, FreezeMismatchError, SliceDefinition
+from voice_detector.tags import FILTER_FIELDS, ClipTags, clip_tags_sha256, read_clip_tags
+
+
+@dataclass(frozen=True, slots=True)
+class _Clip:
+    """A manifest row with the attributes the report's slice filter reads."""
+
+    clip_id: str
+    label: str
+    attack_id: str | None
+    speaker_id: str
+    official_split: str
+
+
+def _some(items: Sequence[str], n: int = 5) -> str:
+    """At most ``n`` examples and the count of the rest, for a refusal message."""
+
+    return ", ".join(items[:n]) + (f", … (+{len(items) - n})" if len(items) > n else "")
+
+
+def _evaluation_rows(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [row for row in rows if row["official_split"] == "evaluation"]
+
+
+def read_tags(catalog: Path) -> dict[str, ClipTags]:
+    try:
+        return read_clip_tags(catalog)
+    except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
+        raise FreezeMismatchError(str(exc), "tags_not_found") from exc
+
+
+def check_tags(
+    rows: Sequence[Mapping[str, Any]], tags: Mapping[str, ClipTags], expected_sha256: str
+) -> None:
+    """The tags are the expected ones, one per evaluation clip, and fit the manifest."""
+
+    actual = clip_tags_sha256(tags)
+    if actual != expected_sha256:
+        raise FreezeMismatchError(
+            f"clip tags hash: expected {expected_sha256}, the catalog has {actual}",
+            "clip_tags_mismatch",
+        )
+    clips = {str(row["clip_id"]): row for row in _evaluation_rows(rows)}
+    untagged, unknown = sorted(set(clips) - set(tags)), sorted(set(tags) - set(clips))
+    if untagged or unknown:
+        raise FreezeMismatchError(
+            "tags must cover exactly the evaluation clips: "
+            f"{len(untagged)} clips without tags [{_some(untagged)}], "
+            f"{len(unknown)} tags without an evaluation clip [{_some(unknown)}]",
+            "clip_tags_incomplete",
+        )
+    differing = sorted(
+        clip_id
+        for clip_id, row in clips.items()
+        if (tags[clip_id].speaker_id, tags[clip_id].attack_id, tags[clip_id].source_recording)
+        != (row["speaker_id"], row["attack_id"], row["source_id"])
+    )
+    if differing:
+        raise FreezeMismatchError(
+            f"{len(differing)} tags disagree with the manifest on speaker, attack or source "
+            f"recording: {_some(differing)}",
+            "clip_tags_disagree",
+        )
+
+
+def check_declared_values(spec: Mapping[str, Any], tags: Mapping[str, ClipTags]) -> None:
+    """The settings list every source, codec and vocoder that occurs, and no other."""
+
+    declared = spec["clip_tags"]["values"]
+    for field in FILTER_FIELDS:
+        present = {getattr(tag, field) for tag in tags.values()} - {None}
+        listed = set(declared.get(field, []))
+        if listed != present:
+            raise FreezeMismatchError(
+                f"clip_tags.values.{field}: only in the settings {sorted(listed - present)}, "
+                f"only in the tags {sorted(present - listed)}",
+                "tag_values_undeclared",
+            )
+
+
+def _unmatched_values(
+    clip_filter: Mapping[str, Any], chosen: Sequence[_Clip], tags: Mapping[str, ClipTags]
+) -> list[str]:
+    """Values a filter names that select no clip, such as a misspelt one."""
+
+    spoof = [clip for clip in chosen if clip.label == "spoof"]
+    unmatched: list[str] = []
+    for key, clips in (("where", chosen), ("spoof_where", spoof)):
+        for field, values in clip_filter.get(key, {}).items():
+            present = {getattr(tags[clip.clip_id], field) for clip in clips}
+            unmatched += [f"{field}={value}" for value in values if value not in present]
+    attacks = {clip.attack_id for clip in spoof}
+    unmatched += [f"attack={a}" for a in clip_filter.get("attack_ids", []) if a not in attacks]
+    return unmatched
+
+
+def _one_class_draws(
+    is_spoof: np.ndarray, groups: Sequence[str], bootstrap: BootstrapSpec
+) -> tuple[int, int | None]:
+    """Number of groups, and how many of the frozen draws hold only one class.
+
+    These are the draws of ``grouped_eer_bootstrap``: the same groups in the same order
+    and the same generator. With fewer than two groups there are no draws.
+    """
+
+    names = sorted(set(groups))
+    if len(names) < 2:
+        return len(names), None
+    index = {name: i for i, name in enumerate(names)}
+    member = np.array([index[group] for group in groups], dtype=np.intp)
+    weights = resample_weights(len(names), bootstrap.n_resamples, bootstrap.seed)
+    bonafide = weights @ np.bincount(member[~is_spoof], minlength=len(names))
+    spoof = weights @ np.bincount(member[is_spoof], minlength=len(names))
+    return len(names), int(((bonafide == 0) | (spoof == 0)).sum())
+
+
+def check_slices(
+    slices: Sequence[SliceDefinition],
+    primary_slice: str | None,
+    bootstrap: BootstrapSpec,
+    rows: Sequence[Mapping[str, Any]],
+    tags: Mapping[str, ClipTags],
+) -> dict[str, dict[str, int | None]]:
+    """Every slice selects what it names; return its counts, for the owner to compare.
+
+    The primary slice must also give complete intervals: no draw with one class only,
+    by speaker and, when its clips link to source recordings, by recording.
+    """
+
+    clips = [
+        _Clip(
+            str(row["clip_id"]),
+            row["label"],
+            row["attack_id"],
+            row["speaker_id"],
+            row["official_split"],
+        )
+        for row in _evaluation_rows(rows)
+    ]
+    summary: dict[str, dict[str, int | None]] = {}
+    for definition in slices:
+        name = definition.slice_id
+        # The report selects with the same function, so both mean the same clips.
+        chosen = _filter_by_slice(clips, definition.clip_filter, definition.partition, tags)
+        unmatched = _unmatched_values(definition.clip_filter, chosen, tags)
+        if unmatched:
+            raise FreezeMismatchError(
+                f"slice {name!r} names {len(unmatched)} value(s) that select no clip: "
+                f"{_some(unmatched)}",
+                "slice_value_unmatched",
+            )
+        is_spoof = np.array([clip.label == "spoof" for clip in chosen], dtype=bool)
+        n_spoof = int(is_spoof.sum())
+        if n_spoof in (0, len(chosen)):
+            raise FreezeMismatchError(
+                f"slice {name!r} has {len(chosen) - n_spoof} bona fide and {n_spoof} spoof clips",
+                "slice_one_class",
+            )
+        n_speakers, speaker_draws = _one_class_draws(
+            is_spoof, [clip.speaker_id for clip in chosen], bootstrap
+        )
+        recordings = [tags[clip.clip_id].source_recording for clip in chosen]
+        unlinked = recordings.count(None)
+        # The report resamples recordings only when every clip of a slice has one.
+        if unlinked:
+            n_recordings, recording_draws = len(set(recordings) - {None}), None
+        else:
+            n_recordings, recording_draws = _one_class_draws(is_spoof, recordings, bootstrap)
+        summary[name] = {
+            "n_bonafide": len(chosen) - n_spoof,
+            "n_spoof": n_spoof,
+            "n_speakers": n_speakers,
+            "one_class_speaker_draws": speaker_draws,
+            "n_source_recordings": n_recordings,
+            "one_class_recording_draws": recording_draws,
+            "n_clips_without_source_recording": unlinked,
+        }
+        if name == primary_slice and (
+            speaker_draws != 0
+            or (not unlinked and recording_draws != 0)
+            or 0 < unlinked < len(chosen)
+        ):
+            raise FreezeMismatchError(
+                f"the primary slice {name!r} cannot give complete intervals: {summary[name]}",
+                "primary_slice_degenerate",
+            )
+    return summary
