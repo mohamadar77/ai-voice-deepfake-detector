@@ -1,8 +1,9 @@
 # Deployed model decision (issue #86)
 
-Decision date: 2026-10-20. Decided from **development results only**, as required
-by `docs/evaluation-protocol.md` section 7. No evaluation-partition number enters the
-rule or the inputs below.
+Decision date: 2026-10-20. The rule's inputs were **development results only**, as
+`docs/evaluation-protocol.md` section 7 requires. No evaluation-partition number enters
+the rule or the inputs below. Section 7 also requires the choice to be made before, and
+independently of, the locked report. That part was not met.
 
 **Disclosure.** The locked report (R7) had already been read when this rule was fixed.
 The rule was written down and accepted by the owner on 19 October, before it was applied
@@ -19,8 +20,9 @@ robustness numbers were computed. The development report that holds them was fin
 including the 5 reserved for the threshold. `configs/dev_reservation.yaml` keeps those
 speakers out of the deployment choice, so this broke the project's own rule. The rule has
 not been recomputed on the 15 `select` speakers, so it is unknown whether the choice would
-differ. No evaluation number is affected. See the deviation register in
-[`architecture-and-delivery-plan.md`](architecture-and-delivery-plan.md).
+differ. This note does not authorize recomputing it, or any new evaluation: that needs a
+separate decision by the owner. No evaluation number is affected. See the deviation
+register in [`architecture-and-delivery-plan.md`](architecture-and-delivery-plan.md).
 
 ## Rule (accepted by the owner, 2026-10-19)
 
