@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
+import pickle
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,7 @@ import yaml
 from test_evaluation import _candidate, _draft_record
 
 from voice_detector.eval_scoring import (
+    AudioChecksumError,
     ParallelConfig,
     ParityTolerances,
     ScoringPreflightError,
@@ -24,6 +27,8 @@ from voice_detector.eval_scoring import (
     check_bundle_files,
     check_mel_matches_study,
     check_store_for_report,
+    decode_verified,
+    default_decode,
     describe_bundle,
     load_robustness_spec,
     parity_passed,
@@ -378,6 +383,7 @@ def _row(i: int, **over: Any) -> dict[str, Any]:
         "official_split": "development",
         "duration_seconds": 1.0 + i,
         "local_path": f"clip_{i:03d}.flac",
+        "checksum_sha256": f"{i:064x}",
     }
     row.update(over)
     return row
@@ -451,7 +457,7 @@ class _Env:
         self.noise_calls = 0
         self.fail_after: int | None = None
 
-    def decode(self, local_path: str, sample_rate: int) -> np.ndarray:
+    def decode(self, local_path: str, sample_rate: int, checksum: str = "") -> np.ndarray:
         self.decodes += 1
         if self.fail_after is not None and self.decodes > self.fail_after:
             raise OSError("decode failed")
@@ -860,17 +866,34 @@ class _FailingDecode:
         self.inner = inner
         self.fail_path = fail_path
 
-    def __call__(self, local_path: str, sample_rate: int) -> np.ndarray:
+    def __call__(self, local_path: str, sample_rate: int, checksum: str) -> np.ndarray:
         if local_path == self.fail_path:
             raise OSError("cannot decode")
-        return self.inner(local_path, sample_rate)
+        return self.inner(local_path, sample_rate, checksum)
 
 
-def _stub_context(spec_path: str, fail_path: str | None = None) -> WorkerContext:
+class _ChecksumDecode:
+    """Picklable decoder that refuses one checksum."""
+
+    def __init__(self, inner, bad: str) -> None:
+        self.inner = inner
+        self.bad = bad
+
+    def __call__(self, local_path: str, sample_rate: int, checksum: str) -> np.ndarray:
+        if checksum == self.bad:
+            raise AudioChecksumError("wrong file")
+        return self.inner(local_path, sample_rate, checksum)
+
+
+def _stub_context(
+    spec_path: str, fail_path: str | None = None, fail_checksum: str | None = None
+) -> WorkerContext:
     """Module-level worker factory, so spawned workers can unpickle it."""
 
     env = _Env()
     decode = env.decode if fail_path is None else _FailingDecode(env.decode, fail_path)
+    if fail_checksum is not None:
+        decode = _ChecksumDecode(env.decode, fail_checksum)
     return WorkerContext(
         scorers={"a": _StubScorer(threshold=0.2), "b": _StubScorer(threshold=0.2, offset=1.0)},
         decode=decode,
@@ -881,11 +904,18 @@ def _stub_context(spec_path: str, fail_path: str | None = None) -> WorkerContext
     )
 
 
-def _run_parallel(tmp_path: Path, store: str, *, fail_path: str | None = None, **over: Any):
+def _run_parallel(
+    tmp_path: Path,
+    store: str,
+    *,
+    fail_path: str | None = None,
+    fail_checksum: str | None = None,
+    **over: Any,
+):
     spec_path = _spec_file(tmp_path)
     parallel = ParallelConfig(
         workers=2,
-        factory=functools.partial(_stub_context, str(spec_path), fail_path),
+        factory=functools.partial(_stub_context, str(spec_path), fail_path, fail_checksum),
         chunk_size=1,
     )
     return _run(tmp_path, store=store, parallel=parallel, **over)
@@ -964,3 +994,76 @@ class TestWorkerCli:
                      "--store", str(tmp_path / "p.db"), "--workers", "0"])
         assert code == 1
         assert json.loads(capsys.readouterr().out)["reason"] == "invalid_workers"
+
+
+class TestAudioChecksum:
+    def _file(self, tmp_path: Path) -> tuple[Path, str]:
+        path = tmp_path / "clip.flac"
+        path.write_bytes(b"the frozen bytes")
+        return path, hashlib.sha256(b"the frozen bytes").hexdigest()
+
+    def test_the_hashed_bytes_are_the_decoded_bytes(self, tmp_path: Path, monkeypatch):
+        import voice_detector.preprocessing as preprocessing
+
+        path, checksum = self._file(tmp_path)
+        seen: list[bytes] = []
+
+        def fake(source, audio):
+            seen.append(source.read())
+            return np.zeros(4, dtype=np.float32)
+
+        monkeypatch.setattr(preprocessing, "load_waveform", fake)
+        decode_verified(str(path), 16000, checksum)
+        assert seen == [b"the frozen bytes"]
+
+        path.write_bytes(b"other bytes")
+        with pytest.raises(AudioChecksumError) as info:
+            decode_verified(str(path), 16000, checksum)
+        assert info.value.reason == "audio_checksum_mismatch"
+        assert len(seen) == 1
+        assert pickle.loads(pickle.dumps(info.value)).reason == "audio_checksum_mismatch"
+
+    def test_decoding_from_bytes_gives_the_same_samples(self, tmp_path: Path):
+        sf = pytest.importorskip("soundfile")
+        path = tmp_path / "clip.flac"
+        sf.write(path, np.linspace(-0.5, 0.5, 1600, dtype=np.float32), 16000)
+        checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+        np.testing.assert_array_equal(
+            decode_verified(str(path), 16000, checksum), default_decode(str(path), 16000)
+        )
+
+    @pytest.mark.parametrize("checksum", ["", None, "A" * 64, "a" * 63])
+    def test_a_clip_without_a_checksum_is_refused_before_scoring(self, checksum):
+        with pytest.raises(ScoringPreflightError, match="checksum_sha256"):
+            validate_scoring_rows(
+                [_row(0, checksum_sha256=checksum)], "development", path_exists=_always
+            )
+
+    @pytest.mark.parametrize("parallel", [False, True])
+    def test_a_wrong_file_stops_the_condition_with_its_reason(self, tmp_path: Path, parallel):
+        rows = [_row(i) for i in range(4)]
+        rows[2]["checksum_sha256"] = "f" * 64
+        runner = _run_parallel if parallel else _run
+        over: dict[str, Any] = {"rows": rows}
+        if not parallel:
+            over["env"] = _ChecksumEnv()
+        else:
+            over["fail_checksum"] = "f" * 64
+        with pytest.raises(AudioChecksumError):
+            runner(tmp_path, "p.db", **over)
+        assert completed_pairs(tmp_path / "p.db") == {}
+
+    def test_code_changing_during_a_run_keeps_the_condition_out(self, tmp_path: Path):
+        def changed() -> None:
+            raise StoreStateError("changed", reason="code_changed_during_run")
+
+        with pytest.raises(StoreStateError, match="changed"):
+            _run(tmp_path, before_commit=changed)
+        assert completed_pairs(tmp_path / "p.db") == {}
+
+
+class _ChecksumEnv(_Env):
+    def decode(self, local_path: str, sample_rate: int, checksum: str = "") -> np.ndarray:
+        if checksum == "f" * 64:
+            raise AudioChecksumError("wrong file")
+        return super().decode(local_path, sample_rate, checksum)

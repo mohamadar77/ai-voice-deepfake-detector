@@ -88,6 +88,26 @@ These are the main refusals. Each prints a JSON `reason`, and all but the last e
 
 The committed `reports/data_exploration.json` counts as an earlier run.
 
+### What the evaluation commands refuse
+
+A freeze record pins the model bundles, the manifest (identity fields, checksums, attack, speaker, source recording and duration), the settings files beside the evaluation protocol, the audio and preprocessing settings, and the development reservation record. Each prediction store pins the commit, the library versions and whether tracked files were clean. Each refusal below prints a JSON `reason` and leaves the record as it was.
+
+| Command | Reason | Cause |
+| --- | --- | --- |
+| `eval-freeze` | `settings_not_pinned` | `--evaluation-config` is not an `evaluation_protocol.yaml` with a `robustness_spec.yaml` beside it |
+| `eval-freeze` | `reservation_record_not_found`, `reservation_invalid`, `reservation_mismatch` | The record is missing or fails its checks, or the catalog's development roles differ from it |
+| `eval-freeze` | `bundle_provenance_mismatch` | A bundle's run record shows other splits, another training manifest or reservation, or other development class counts |
+| `eval-freeze` | `bundle_without_provenance` | A CNN run record names neither a manifest nor a reservation (the four bundles published with `v0.1.0`) |
+| `eval-score` | `record_predates_checks` | Evaluation scoring under a record made before these checks |
+| `eval-score` | `analysis_fields_mismatch`, `preprocessing_settings_mismatch`, `config_hash_mismatch`, `bundle_hash_mismatch` | Something differs from what was frozen |
+| `eval-score` | `audio_checksum_mismatch` | A file differs from its manifest checksum; earlier conditions stay, and `--resume` continues with the right file |
+| `eval-score` | `tracked_files_changed`, `provenance_mismatch` | Evaluation scoring from changed files, or with another commit or library version than the development store |
+| `eval-score` | `code_changed_during_run` | The code or a library changed while scoring; that condition is not saved |
+| `eval-report` | `bootstrap_required`, `bootstrap_invalid` | A locked report without `--bootstrap`, or with settings that give no interval |
+| `eval-report` | `provenance_mismatch`, `tracked_files_changed` | The two stores disagree, or the report would run from changed files. The report may come from a later, reviewed commit, which it names |
+
+So no commit or pull may happen between development and evaluation scoring. A run made entirely with older code is not stopped by these checks.
+
 ### What `train-cnn` refuses
 
 Each refusal prints a JSON `reason` and exits before any training.

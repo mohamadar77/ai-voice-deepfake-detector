@@ -19,7 +19,17 @@ Also a data exploration of the dataset
 ([#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6)). It is
 descriptive and changes no model, threshold or result.
 
+Also checks that close gaps in the evaluation freeze. No model, threshold, frozen record
+or published result changed.
+
 ### Changed behaviour
+
+- The evaluation commands now refuse changed audio, manifest fields, settings, code or
+  library versions, bundles that do not match the development reservation, and a locked
+  report without intervals; [`docs/pipeline.md`](docs/pipeline.md) lists the refusals.
+  New freeze records pin three more values. Records made before load unchanged, but
+  `eval-score` no longer scores the evaluation partition under them, and `eval-freeze`
+  refuses CNN bundles whose run records name no training data.
 
 - `train-cnn` refuses, before training: an output folder that holds files, is a mount
   point or cannot be written beside (there is no `--force`), and a catalog that differs

@@ -213,6 +213,13 @@ a reproduction; never run `eval-score` or `eval-report` against the committed
 `reports/evaluation_freeze_g2.json`, whose published REPORTED state belongs to the
 original locked run.
 
+Since the checks listed in [`pipeline.md`](pipeline.md), `eval-freeze` accepts only
+bundles whose run records show the frozen reservation: newly trained ones do. It refuses
+the four archived CNN bundles, which record neither, so an exact re-score of the
+`v0.1.0` results uses commit `c4445f50…`, as noted below. Before scoring, tracked files
+must be unchanged: if you ran the optional data exploration (section 3), restore
+`reports/` first, and do not commit or pull between the two `eval-score` runs.
+
 ```bash
 uv run voice-detector eval-freeze \
     --bundle artifacts/lr_baseline \

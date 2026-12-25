@@ -9,9 +9,13 @@ Every transition validates that the record's declared conventions (metrics
 version, score direction, decision rule) agree with the code that will compute
 them, so a stale record cannot silently produce numbers under different rules.
 
-The freeze record captures SHA-256 hashes of every artifact that feeds the
-evaluation (model bundles, manifest, configs, robustness spec) so any drift
-is detected before scoring begins.
+The freeze record pins what the evaluation reads, and ``eval-score`` refuses a
+difference: the model bundles, the manifest (identity fields, checksums, attack,
+speaker, source recording and duration), the settings files beside the evaluation
+protocol, the audio and preprocessing settings, and the development reservation
+record the bundles were checked against. Audio files are checked against their
+manifest checksum as they are decoded. The code commit and library versions are
+pinned by the prediction stores, not by the record. ``local_path`` is not pinned.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -28,7 +32,12 @@ from typing import Any
 import yaml
 
 from voice_detector.hashing import hash_directory  # noqa: F401 - re-exported for callers
-from voice_detector.manifest import compute_manifest_hash, git_commit, package_version
+from voice_detector.manifest import (
+    compute_analysis_fields_hash,
+    compute_manifest_hash,
+    git_commit,
+    package_version,
+)
 from voice_detector.metrics import METRICS_VERSION
 from voice_detector.scoring import DECISION_RULE, SCORE_DIRECTION
 from voice_detector.tags import FILTER_FIELDS
@@ -38,6 +47,14 @@ EVALUATION_SCHEMA_VERSION = "evaluation-v1"
 # instead of ignoring the filters and reporting pooled numbers under a slice name.
 TAG_SLICE_SCHEMA_VERSION = "evaluation-v2"
 _SUPPORTED_SCHEMA_VERSIONS = (EVALUATION_SCHEMA_VERSION, TAG_SLICE_SCHEMA_VERSION)
+
+# What a record pins beyond the manifest hash, the settings files and the bundles.
+# All three or none: records made before them have none.
+_PIN_FIELDS = ("analysis_fields_sha256", "preprocessing_fingerprint", "reservation_record_sha256")
+# Left out of a record when unset, so that older records keep content and identity.
+_OPTIONAL_FIELDS = ("clip_tags_sha256", "primary_slice", *_PIN_FIELDS)
+# Settings files that scoring reads by name, so a record has to pin them.
+REQUIRED_SETTINGS_FILES = ("evaluation_protocol.yaml", "robustness_spec.yaml")
 
 _TAG_FILTER_KEYS = ("where", "spoof_where")
 # ``where`` restricts both classes and ``spoof_where`` only spoof clips. A field
@@ -150,10 +167,14 @@ class FreezeRecord:
     # record keeps its content and identity.
     clip_tags_sha256: str | None = None
     primary_slice: str | None = None
+    # See ``_PIN_FIELDS``; ``eval-freeze`` sets all three.
+    analysis_fields_sha256: str | None = None
+    preprocessing_fingerprint: str | None = None
+    reservation_record_sha256: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         d = asdict(self)
-        for name in ("clip_tags_sha256", "primary_slice"):
+        for name in _OPTIONAL_FIELDS:
             if d[name] is None:
                 del d[name]
         d["candidates"] = [c.as_dict() for c in self.candidates]
@@ -465,11 +486,36 @@ def compute_config_hashes(config_dir: Path) -> dict[str, str]:
     return hashes
 
 
+def _check_pins(record: FreezeRecord) -> None:
+    values = [getattr(record, name) for name in _PIN_FIELDS]
+    if all(value is None for value in values):
+        if record.schema_version == TAG_SLICE_SCHEMA_VERSION:
+            raise ValueError(f"an {TAG_SLICE_SCHEMA_VERSION} record needs {list(_PIN_FIELDS)}")
+        return
+    analysis, preprocessing, reservation = values
+    if not (_is_sha256(analysis) and _is_text(preprocessing) and _is_sha256(reservation)):
+        raise ValueError(f"a record holds all of {list(_PIN_FIELDS)} or none of them")
+
+
+def check_bootstrap_settings(spec: BootstrapSpec) -> None:
+    """Refuse settings under which a report would be written without intervals."""
+
+    level, resamples, seed = spec.confidence_level, spec.n_resamples, spec.seed
+    if isinstance(level, bool) or not isinstance(level, int | float) or not 0 < level < 1:
+        raise ValueError(f"bootstrap confidence_level must be between 0 and 1, got {level!r}")
+    if isinstance(resamples, bool) or not isinstance(resamples, int) or resamples < 1:
+        raise ValueError(f"bootstrap n_resamples must be a positive integer, got {resamples!r}")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError(f"bootstrap seed must be a non-negative integer, got {seed!r}")
+
+
 def create_draft(
     candidates: list[CandidateDeclaration],
     manifest_rows: Sequence[Mapping[str, Any]],
     config_dir: Path,
     *,
+    preprocessing_fingerprint: str,
+    reservation_record_sha256: str,
     evaluation_spec: dict[str, Any] | None = None,
     evaluation_spec_path: Path | None = None,
 ) -> FreezeRecord:
@@ -523,8 +569,12 @@ def create_draft(
         package_version=package_version(),
         clip_tags_sha256=clip_tags_sha256,
         primary_slice=primary_slice,
+        analysis_fields_sha256=compute_analysis_fields_hash(manifest_rows),
+        preprocessing_fingerprint=preprocessing_fingerprint,
+        reservation_record_sha256=reservation_record_sha256,
     )
 
+    check_bootstrap_settings(record.bootstrap)
     _validate_conventions(record)
     return record
 
@@ -535,6 +585,7 @@ def freeze_record(draft: FreezeRecord) -> FreezeRecord:
             f"can only freeze a DRAFT record, got state={draft.state!r}"
         )
     _validate_conventions(draft)
+    _check_pins(draft)
     if not draft.candidates:
         raise ValueError("cannot freeze a record with no candidates")
 
@@ -608,6 +659,10 @@ def validate_freeze_record(
             f"this command cannot handle {TAG_SLICE_SCHEMA_VERSION} records yet: "
             "their report needs the clip tags"
         )
+    # An unknown field would be dropped here and then lost when the record is saved.
+    unknown = sorted(set(raw) - {field.name for field in fields(FreezeRecord)})
+    if unknown:
+        raise ValueError(f"unknown field(s) in the freeze record: {unknown}")
     try:
         state = FreezeState(raw["state"])
     except (KeyError, ValueError) as exc:
@@ -658,11 +713,84 @@ def validate_freeze_record(
         report_hash=raw.get("report_hash"),
         clip_tags_sha256=raw.get("clip_tags_sha256"),
         primary_slice=raw.get("primary_slice"),
+        analysis_fields_sha256=raw.get("analysis_fields_sha256"),
+        preprocessing_fingerprint=raw.get("preprocessing_fingerprint"),
+        reservation_record_sha256=raw.get("reservation_record_sha256"),
     )
+    _check_pins(record)
     if record.schema_version == TAG_SLICE_SCHEMA_VERSION:
         _check_tag_record(record)
     _validate_conventions(record)
     return record
+
+
+class FreezeMismatchError(ValueError):
+    """What is about to be scored differs from what the record pinned."""
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def verify_manifest(record: FreezeRecord, manifest_rows: Sequence[Mapping[str, Any]]) -> None:
+    """The manifest holds the frozen clips, and their frozen analysis fields."""
+
+    current = compute_manifest_hash(manifest_rows)
+    if current != record.manifest_hash:
+        raise FreezeMismatchError(
+            f"manifest hash mismatch: record={record.manifest_hash[:16]}…, "
+            f"current={current[:16]}…",
+            "manifest_hash_mismatch",
+        )
+    if record.analysis_fields_sha256 is None:
+        return
+    current = compute_analysis_fields_hash(manifest_rows)
+    if current != record.analysis_fields_sha256:
+        raise FreezeMismatchError(
+            "attack, speaker, source or duration fields differ from the frozen manifest: "
+            f"record={record.analysis_fields_sha256[:16]}…, current={current[:16]}…",
+            "analysis_fields_mismatch",
+        )
+
+
+def verify_settings(record: FreezeRecord, config_dir: Path) -> None:
+    """Every frozen settings file is present and unchanged."""
+
+    unpinned = [name for name in REQUIRED_SETTINGS_FILES if name not in record.config_hashes]
+    if unpinned:
+        raise FreezeMismatchError(
+            f"the record does not pin {unpinned}, which scoring reads", "settings_not_pinned"
+        )
+    current = compute_config_hashes(config_dir)
+    for name, expected in record.config_hashes.items():
+        actual = current.get(name)
+        if actual is None:
+            raise FreezeMismatchError(
+                f"config file {name!r} missing from {config_dir}", "config_missing"
+            )
+        if actual != expected:
+            raise FreezeMismatchError(
+                f"config {name!r} hash mismatch: record={expected[:16]}…, "
+                f"current={actual[:16]}…",
+                "config_hash_mismatch",
+            )
+
+
+def verify_bundles(record: FreezeRecord, bundle_dir: Path) -> None:
+    for candidate in record.candidates:
+        candidate_dir = bundle_dir / candidate.candidate_id
+        if not candidate_dir.is_dir():
+            raise FreezeMismatchError(
+                f"candidate bundle directory not found: {candidate_dir}", "bundle_not_found"
+            )
+        actual_hash = hash_directory(candidate_dir)
+        if actual_hash != candidate.bundle_hash:
+            raise FreezeMismatchError(
+                f"bundle hash mismatch for {candidate.candidate_id!r}: "
+                f"record={candidate.bundle_hash[:16]}…, "
+                f"current={actual_hash[:16]}…",
+                "bundle_hash_mismatch",
+            )
 
 
 def verify_freeze_against_artifacts(
@@ -671,37 +799,9 @@ def verify_freeze_against_artifacts(
     config_dir: Path,
     bundle_dir: Path,
 ) -> None:
-    current_manifest_hash = compute_manifest_hash(manifest_rows)
-    if current_manifest_hash != record.manifest_hash:
-        raise ValueError(
-            f"manifest hash mismatch: record={record.manifest_hash[:16]}…, "
-            f"current={current_manifest_hash[:16]}…"
-        )
-
-    current_config_hashes = compute_config_hashes(config_dir)
-    for name, expected in record.config_hashes.items():
-        actual = current_config_hashes.get(name)
-        if actual is None:
-            raise ValueError(f"config file {name!r} missing from {config_dir}")
-        if actual != expected:
-            raise ValueError(
-                f"config {name!r} hash mismatch: record={expected[:16]}…, "
-                f"current={actual[:16]}…"
-            )
-
-    for candidate in record.candidates:
-        candidate_dir = bundle_dir / candidate.candidate_id
-        if not candidate_dir.is_dir():
-            raise ValueError(
-                f"candidate bundle directory not found: {candidate_dir}"
-            )
-        actual_hash = hash_directory(candidate_dir)
-        if actual_hash != candidate.bundle_hash:
-            raise ValueError(
-                f"bundle hash mismatch for {candidate.candidate_id!r}: "
-                f"record={candidate.bundle_hash[:16]}…, "
-                f"current={actual_hash[:16]}…"
-            )
+    verify_manifest(record, manifest_rows)
+    verify_settings(record, config_dir)
+    verify_bundles(record, bundle_dir)
 
 
 def _content_hash(record_dict: dict) -> str:

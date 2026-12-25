@@ -38,7 +38,6 @@ import platform
 import re
 import socket
 import sqlite3
-import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -67,6 +66,7 @@ from voice_detector.manifest import (
     git_commit,
     package_version,
     read_manifest_sqlite,
+    tracked_files_clean,
 )
 from voice_detector.metrics import evaluate_clip_scores
 from voice_detector.protocol import parse_protocol_file
@@ -1421,21 +1421,6 @@ def _dump(value: Any) -> str:
     return json.dumps(value, indent=2, sort_keys=False, allow_nan=False) + "\n"
 
 
-def _tree_is_clean() -> bool | None:
-    """Whether tracked files match the commit; ``None`` outside a repository."""
-
-    try:
-        result = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    return not result.stdout.strip() if result.returncode == 0 else None
-
-
 def _load_verified_manifest(
     manifest_dir: Path, spec: ExplorationSpec
 ) -> tuple[Path, list[dict[str, Any]], str]:
@@ -1500,7 +1485,7 @@ def run_measure_stage(
         "git_commit": git_commit(),
         "manifest_hash": manifest_hash,
         "catalog_sha256": file_checksum(catalog),
-        "tracked_files_clean": _tree_is_clean(),
+        "tracked_files_clean": tracked_files_clean(),
         "source_sha256": spec.source_sha256,
         "table_sha256": table_hash,
         "flagged_clips_sha256": file_checksum(out_dir / FLAGGED_NAME),
@@ -1664,7 +1649,7 @@ def run_report_stage(
             "created_utc": now.isoformat(timespec="seconds"),
             "measured_utc": measured["measured_utc"],
             "git_commit": commit,
-            "tracked_files_clean": _tree_is_clean(),
+            "tracked_files_clean": tracked_files_clean(),
             "package_version": package_version(),
             "manifest_hash": manifest_hash,
             "source_sha256": spec.source_sha256,

@@ -13,6 +13,8 @@ interrupted run leaves only whole conditions behind.
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import io
 import json
 import math
 import multiprocessing
@@ -63,6 +65,24 @@ class ParityFailedError(ValueError):
 
 class ScoringPreflightError(ValueError):
     """The scoring inputs are incomplete or inconsistent; nothing was written."""
+
+
+class AudioChecksumError(ScoringPreflightError):
+    """An audio file is not the one the manifest was built from.
+
+    The message is its only argument, so that it survives being sent back from a
+    worker process.
+    """
+
+    reason = "audio_checksum_mismatch"
+
+
+class BundleProvenanceError(ScoringPreflightError):
+    """A bundle's record does not show the frozen training and development data."""
+
+    def __init__(self, message: str, reason: str = "bundle_provenance_mismatch") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class StoreStateError(ValueError):
@@ -177,6 +197,96 @@ def describe_bundle(bundle_dir: Path) -> BundleDescriptor:
         threshold=float(threshold),
         run_record=record,
     )
+
+
+def _is_sha256(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and not set(value) - set("0123456789abcdef")
+
+
+def _role_counts(reservation: Mapping[str, Any], role: str) -> tuple[int, int]:
+    speakers = [
+        entry
+        for entry in reservation["coverage"]["per_speaker"]
+        if entry["development_role"] == role
+    ]
+    return (
+        sum(entry["n_bonafide"] for entry in speakers),
+        sum(entry["n_spoof"] for entry in speakers),
+    )
+
+
+def check_bundle_provenance(
+    descriptor: BundleDescriptor,
+    reservation: Mapping[str, Any],
+    reservation_sha256: str,
+    *,
+    preprocessing_version: str,
+    bundle_hash: str,
+    accepted_hashes: Sequence[str] = (),
+) -> None:
+    """Refuse a bundle not trained and calibrated on the frozen reservation.
+
+    ``reservation`` is the committed record, already validated, and
+    ``reservation_sha256`` the hash of its file. The training manifest is never
+    compared with the current one, which may combine datasets. The development
+    class counts show that the bundle is consistent with the reservation's two
+    roles; they do not prove which speakers it used.
+    """
+
+    record = descriptor.run_record
+    name = f"bundle {descriptor.candidate_id!r}"
+
+    def refuse(detail: str) -> None:
+        raise BundleProvenanceError(f"{name}: {detail}")
+
+    before = reservation.get("manifest_hash_before")
+    after = reservation.get("manifest_hash_after")
+    if not (_is_sha256(before) and _is_sha256(after)):
+        raise BundleProvenanceError("the reservation record lacks its two manifest hashes")
+
+    if descriptor.model_family == "logistic_regression":
+        splits = (record.get("train_split"), record.get("dev_split"))
+        if splits != ("train", "development"):
+            refuse(f"trained and developed on {splits}, not ('train', 'development')")
+        # A model may be trained before the roles are added: the same clips.
+        if record.get("train_manifest_hash") not in (before, after):
+            refuse("its training manifest is not the reservation's")
+        if record.get("train_preprocessing_version") != preprocessing_version:
+            refuse(
+                f"trained with preprocessing {record.get('train_preprocessing_version')!r}, "
+                f"this code produces {preprocessing_version!r}"
+            )
+        named = record.get("reservation_record_sha256")
+        if named is not None and named != reservation_sha256:
+            refuse("it names another reservation record")
+    else:
+        named = record.get("reservation_record_sha256")
+        trained_on = record.get("manifest_hash")
+        if named is None and trained_on is None:
+            if bundle_hash in accepted_hashes:
+                return
+            raise BundleProvenanceError(
+                f"{name}: its run record names neither a reservation nor a manifest, so what "
+                "it was trained on cannot be checked",
+                reason="bundle_without_provenance",
+            )
+        if named != reservation_sha256:
+            refuse("it names another reservation record, or none")
+        if trained_on != after:
+            refuse("its manifest is not the reservation's")
+
+    for block, role in (("dev_select_metrics", "select"), ("dev_threshold_metrics", "threshold")):
+        metrics = record.get(block)
+        got = (
+            (metrics.get("n_bonafide"), metrics.get("n_spoof"))
+            if isinstance(metrics, Mapping)
+            else (None, None)
+        )
+        if got != _role_counts(reservation, role):
+            refuse(
+                f"{block} counts {got} are not the reservation's {role} counts "
+                f"{_role_counts(reservation, role)}"
+            )
 
 
 def check_mel_matches_study(descriptor: BundleDescriptor, study_config: Mapping[str, Any]) -> None:
@@ -495,6 +605,13 @@ def validate_scoring_rows(
         raise ScoringPreflightError(
             f"{len(no_path)} clips have no local_path: {_first(no_path)}"
         )
+    unchecked = [
+        str(r["clip_id"]) for r in selected if not _is_sha256(r.get("checksum_sha256"))
+    ]
+    if unchecked:
+        raise ScoringPreflightError(
+            f"{len(unchecked)} clips have no valid checksum_sha256: {_first(unchecked)}"
+        )
     missing = [str(r["clip_id"]) for r in selected if not path_exists(str(r["local_path"]))]
     if missing:
         raise ScoringPreflightError(
@@ -558,6 +675,24 @@ def default_decode(local_path: str, sample_rate: int) -> np.ndarray:
     return load_waveform(resolve_local_path(local_path), AudioConfig(sample_rate_hz=sample_rate))
 
 
+def decode_verified(local_path: str, sample_rate: int, checksum_sha256: str) -> np.ndarray:
+    """Decode a file only if its bytes are the ones the manifest recorded.
+
+    The file is read once, and the bytes that are hashed are the bytes that are
+    decoded, with the shared decoder.
+    """
+
+    from voice_detector.manifest import resolve_local_path
+    from voice_detector.preprocessing import AudioConfig, load_waveform
+
+    data = resolve_local_path(local_path).read_bytes()
+    if hashlib.sha256(data).hexdigest() != checksum_sha256:
+        raise AudioChecksumError(
+            f"{local_path}: the file differs from the manifest's checksum_sha256"
+        )
+    return load_waveform(io.BytesIO(data), AudioConfig(sample_rate_hz=sample_rate))
+
+
 @dataclass
 class WorkerContext:
     """Everything needed to score one clip: scorers, decoder, frozen conditions.
@@ -568,7 +703,7 @@ class WorkerContext:
     """
 
     scorers: Mapping[str, WaveformScorer]
-    decode: Callable[[str, int], np.ndarray]
+    decode: Callable[[str, int, str], np.ndarray]
     spec: RobustnessSpec
     candidate_ids: Sequence[str]
     codec_fn: Callable[..., Any] | None = None
@@ -594,7 +729,9 @@ def score_clip(row: Mapping[str, Any], condition: str, ctx: WorkerContext) -> Cl
 
     clip_id = str(row["clip_id"])
     try:
-        waveform = ctx.decode(str(row["local_path"]), ctx.sample_rate)
+        waveform = ctx.decode(
+            str(row["local_path"]), ctx.sample_rate, str(row["checksum_sha256"])
+        )
         conditioned = apply_condition(
             waveform,
             clip_id=clip_id,
@@ -608,6 +745,8 @@ def score_clip(row: Mapping[str, Any], condition: str, ctx: WorkerContext) -> Cl
         scores = {
             c: ctx.scorers[c].score_waveform(conditioned.waveform) for c in ctx.candidate_ids
         }
+    except AudioChecksumError:
+        raise  # a refusal with its own reason, not a scoring failure
     except Exception as exc:  # noqa: BLE001 - add clip context, then re-raise
         raise RuntimeError(
             f"scoring failed for clip {clip_id!r} under {condition!r}: {exc}"
@@ -639,7 +778,7 @@ def production_worker_context(
     scorers = load_scorers(record, bundle_root, pre_config=pre_config)
     return WorkerContext(
         scorers=scorers,
-        decode=default_decode,
+        decode=decode_verified,
         spec=spec,
         candidate_ids=[c.candidate_id for c in record.candidates],
     )
@@ -713,7 +852,7 @@ def score_partition(
     partition: str,
     store_path: Path,
     freeze_identity: str,
-    decode: Callable[[str, int], np.ndarray],
+    decode: Callable[[str, int, str], np.ndarray],
     path_exists: Callable[[str], bool],
     resume: bool = False,
     max_clips: int | None = None,
@@ -724,12 +863,15 @@ def score_partition(
     provenance: Mapping[str, str] | None = None,
     after_condition: Callable[[str], None] | None = None,
     progress: Callable[[str], None] | None = None,
+    before_commit: Callable[[], None] | None = None,
 ) -> ScoringSummary:
     """Score every clip of ``partition`` under every condition for every candidate.
 
     ``provenance`` (scoring commit, library versions) is pinned in the store, and a
     resumed run must match it. ``after_condition`` runs after each condition is
     committed (or found complete on resume) and may raise to abort the run.
+    ``before_commit`` runs before each condition is written and may raise to keep it
+    out of the store.
     With ``parallel`` the clips of a condition are scored by worker processes that
     build their own context from ``parallel.factory``; ``scorers``, ``decode`` and the
     ``*_fn`` hooks then serve only the parent's validation and thresholds.
@@ -885,6 +1027,8 @@ def score_partition(
                             ),
                         )
                     )
+            if before_commit is not None:
+                before_commit()
             summary.rows_written += write_predictions(
                 store_path, pred_rows, freeze_record_hash=freeze_identity
             )
@@ -1047,6 +1191,32 @@ def check_store_for_report(
             f"{store_path} has no passed development parity", reason="parity_not_passed"
         )
     return meta
+
+
+def check_store_provenance(
+    meta: Mapping[str, str],
+    *,
+    commit: str,
+    dependency_versions: str,
+    require_clean: bool,
+) -> None:
+    """The development store was scored with this code and these libraries.
+
+    A value that is missing never agrees with anything.
+    """
+
+    wanted = {
+        "provenance_git_commit": commit,
+        "provenance_dependency_versions": dependency_versions,
+    }
+    if require_clean:
+        wanted["provenance_tracked_clean"] = "true"
+    differing = [key for key, value in wanted.items() if not value or meta.get(key) != value]
+    if differing or commit == "unknown":
+        raise StoreStateError(
+            f"the development store does not match this scoring code on {differing}",
+            reason="provenance_mismatch",
+        )
 
 
 def check_bundle_files(descriptor: BundleDescriptor, bundle_dir: Path) -> None:

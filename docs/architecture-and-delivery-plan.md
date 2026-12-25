@@ -52,7 +52,7 @@ with no second environment or lockfile system.
 
 | Boundary | Contract | Implementation |
 | --- | --- | --- |
-| Data | Parse official protocols; manifest IDs, labels, source/speaker/attack provenance, official split and development role. Local paths remain local. CSV is the canonical export; SQLite is a rebuildable audit catalog. | `protocol.py`, `manifest.py`, `reservation.py`, `hashing.py` |
+| Data | Parse official protocols; manifest IDs, labels, source/speaker/attack provenance, official split and development role. Local paths remain local. CSV is the canonical export; SQLite is a rebuildable audit catalog. | `protocol.py`, `manifest.py`, `reservation.py`, `hashing.py`, `exploration.py` |
 | Audio and features | Validate/decode, mono 16 kHz, four-second windows, deterministic inference, MFCC / log-Mel specification. Training crop and augmentation are an explicit separate mode. | `preprocessing.py`, `features.py`, `cnn_dataset.py` |
 | Training | Fit scaler, statistics and models only on training; select checkpoints on selection development; save immutable run artifacts. | `baseline.py`, `cnn_train.py`, `pretuning.py`, `cnn_pilot.py` |
 | Inference | Load a trusted versioned bundle; window scores to one clip score; apply the bundle's threshold. No training imports or fitting while serving. | `scoring.py`, `cnn_scoring.py`, `runtime.py` |

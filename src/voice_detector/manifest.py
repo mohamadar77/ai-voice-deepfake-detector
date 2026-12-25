@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import json
 import os
 import sqlite3
 import subprocess
@@ -547,6 +548,87 @@ def build_la_manifest(
         expected_counts_enforced=enforced,
     )
     return rows, summary
+
+
+def compute_analysis_fields_hash(rows: Iterable[Mapping[str, Any]]) -> str:
+    """Hash of the fields an analysis reads that ``compute_manifest_hash`` leaves out.
+
+    Attack, speaker and source recording group and slice the results, and duration
+    bins them. ``local_path`` is left out so that moved audio still verifies; its
+    content is checked against ``checksum_sha256`` when it is decoded.
+    """
+
+    digest = hashlib.sha256()
+    for row in sorted(rows, key=lambda row: row["clip_id"]):
+        duration = row.get("duration_seconds")
+        line = json.dumps(
+            [
+                row["clip_id"],
+                row.get("attack_id"),
+                row.get("speaker_id"),
+                row.get("source_id"),
+                None if duration is None else float(duration),
+            ],
+            separators=(",", ":"),
+        )
+        digest.update(line.encode("utf-8") + b"\n")
+    return digest.hexdigest()
+
+
+class CodeState(NamedTuple):
+    """The commit and tracked changes of the repository this package runs from."""
+
+    commit: str
+    # Tracked files that differ from the commit, relative to the repository root;
+    # ``None`` when git cannot say.
+    changed: tuple[str, ...] | None
+    root: str | None
+
+
+def code_state(directory: Path | None = None) -> CodeState:
+    """Read the state of the code that is running, not of the current directory."""
+
+    here = Path(directory) if directory is not None else Path(__file__).resolve().parent
+
+    def run(*args: str) -> str | None:
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(here), *args], capture_output=True, text=True, check=False
+            )
+        except OSError:
+            return None
+        return result.stdout if result.returncode == 0 else None
+
+    commit = run("rev-parse", "HEAD")
+    root = run("rev-parse", "--show-toplevel")
+    status = run("status", "--porcelain", "-z", "--untracked-files=no")
+    changed: tuple[str, ...] | None = None
+    if status is not None:
+        entries = [entry for entry in status.split("\0") if entry]
+        names: list[str] = []
+        skip = False
+        for entry in entries:
+            if skip:  # the old name that follows a rename or copy
+                skip = False
+                continue
+            names.append(entry[3:])
+            skip = entry[0] in "RC"
+        changed = tuple(names)
+    return CodeState(
+        commit=commit.strip() if commit else "unknown",
+        changed=changed,
+        root=root.strip() if root else None,
+    )
+
+
+def tracked_files_clean(directory: Path | None = None) -> bool | None:
+    """Whether tracked files match the commit of the repository at ``directory``.
+
+    The current directory by default; ``None`` when git cannot say.
+    """
+
+    state = code_state(directory or Path.cwd())
+    return None if state.changed is None else not state.changed
 
 
 def git_commit() -> str:

@@ -232,11 +232,15 @@ class TestVerifyAgainstArtifacts:
         config_dir = tmp_path / "configs"
         config_dir.mkdir()
         (config_dir / "robustness_spec.yaml").write_text("v1", encoding="utf-8")
+        (config_dir / "evaluation_protocol.yaml").write_text("v1", encoding="utf-8")
 
         draft = FreezeRecord(
             **{**_draft_record().as_dict(),
                "manifest_hash": real_hash,
-               "config_hashes": {"robustness_spec.yaml": "wronghash"},
+               "config_hashes": {
+                   "evaluation_protocol.yaml": "wronghash",
+                   "robustness_spec.yaml": "wronghash",
+               },
                "candidates": [],
                "slices": _draft_record().slices,
                "bootstrap": _draft_record().bootstrap}
@@ -313,7 +317,10 @@ def _tag_spec() -> dict:
 
 def _draft_from(spec: dict, tmp_path: Path) -> FreezeRecord:
     rows = [manifest_row("clip1", speaker_id="SPK1", official_split="evaluation")]
-    return create_draft([_candidate()], rows, tmp_path, evaluation_spec=spec)
+    return create_draft(
+        [_candidate()], rows, tmp_path, evaluation_spec=spec,
+        preprocessing_fingerprint="mfcc-test", reservation_record_sha256="b" * 64,
+    )
 
 
 class TestTagSliceRecord:
@@ -588,3 +595,71 @@ class TestPhase1RecordUnchanged:
         assert digest == (
             "a2118fec6f9930a5f47492f99424325e0c2ebed86ef95efce7c94f80437bc1ae"
         )
+
+
+_PINS = {
+    "analysis_fields_sha256": "c" * 64,
+    "preprocessing_fingerprint": "mfcc-v2;sr=16000",
+    "reservation_record_sha256": "d" * 64,
+}
+
+
+class TestRecordPins:
+    def test_a_record_holds_all_three_or_none(self):
+        raw = _draft_record().as_dict()
+        assert not set(_PINS) & set(raw)
+        assert validate_freeze_record({**raw, **_PINS}).analysis_fields_sha256 == "c" * 64
+        for name in _PINS:
+            partial = {**raw, **_PINS}
+            del partial[name]
+            with pytest.raises(ValueError, match="all of"):
+                validate_freeze_record(partial)
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("analysis_fields_sha256", "C" * 64),
+            ("analysis_fields_sha256", "c" * 63),
+            ("preprocessing_fingerprint", ""),
+            ("reservation_record_sha256", 7),
+        ],
+    )
+    def test_a_malformed_pin_is_refused(self, name: str, value: object):
+        with pytest.raises(ValueError, match="all of"):
+            validate_freeze_record({**_draft_record().as_dict(), **_PINS, name: value})
+
+    def test_an_unknown_field_is_refused_rather_than_dropped(self):
+        with pytest.raises(ValueError, match="unknown field"):
+            validate_freeze_record({**_draft_record().as_dict(), "manifest_sha": "x"})
+
+    def test_a_v2_record_needs_the_pins(self, tmp_path: Path):
+        raw = _draft_from(_tag_spec(), tmp_path).as_dict()
+        for name in _PINS:
+            del raw[name]
+        with pytest.raises(ValueError, match="needs"):
+            validate_freeze_record(raw, allow_tag_slices=True)
+
+
+class TestAnalysisFieldsHash:
+    def test_formula_and_what_it_covers(self):
+        from voice_detector.manifest import compute_analysis_fields_hash, compute_manifest_hash
+
+        rows = [
+            manifest_row("b", speaker_id="S2", official_split="evaluation"),
+            manifest_row("a", speaker_id="S1", official_split="evaluation", attack_id="A07"),
+        ]
+        expected = compute_analysis_fields_hash(rows)
+        assert expected == hashlib.sha256(
+            b'["a","A07","S1",null,3.0]\n["b",null,"S2",null,3.0]\n'
+        ).hexdigest()
+        assert compute_analysis_fields_hash(list(reversed(rows))) == expected
+        assert compute_analysis_fields_hash(
+            [{**rows[0], "duration_seconds": 3}, rows[1]]
+        ) == expected
+        for field, value in (("attack_id", "A08"), ("speaker_id", "S9"),
+                             ("source_id", "r1"), ("duration_seconds", 2.0)):
+            changed = [{**rows[0], field: value}, rows[1]]
+            assert compute_analysis_fields_hash(changed) != expected, field
+            assert compute_manifest_hash(changed) == compute_manifest_hash(rows)
+        moved = [{**rows[0], "local_path": "elsewhere.flac"}, rows[1]]
+        assert compute_analysis_fields_hash(moved) == expected
