@@ -22,6 +22,13 @@ from test_eval_cli import artifacts_root, clean_code  # noqa: F401 - fixtures
 
 from voice_detector import manifest as mm
 from voice_detector.cli import main
+from voice_detector.eval_scoring import describe_bundle
+from voice_detector.evaluation import (
+    CandidateDeclaration,
+    hash_directory,
+    load_freeze_record,
+    save_freeze_record,
+)
 from voice_detector.tags import ClipTags, clip_tags_sha256, write_clip_tags
 
 SOURCES = ("asvspoof", "vcc2018", "vcc2020")
@@ -382,3 +389,99 @@ def test_one_class_draws_of_either_grouping_are_not_frozen(run, grouping, lumped
 
     other = "recording" if grouping == "speaker" else "speaker"
     assert f"'one_class_{other}_draws': 0" in out["detail"]
+
+
+# --expect-candidates -----------------------------------------------------------------------
+
+
+def _published(run, *bundles) -> Path:
+    """A freeze record that already holds these bundles."""
+
+    published = load_freeze_record(Path("reports/evaluation_freeze_g2.json"))
+    declared = []
+    for bundle in bundles:
+        d = describe_bundle(bundle)
+        declared.append(CandidateDeclaration(
+            d.candidate_id, d.model_family, hash_directory(bundle), d.threshold, d.seed,
+            d.run_label, d.aggregation_rule,
+        ))
+    record = dataclasses.replace(published, candidates=declared)
+    return save_freeze_record(record, run.tmp / "published.json")
+
+
+def _bare_cnn(run, name="cnn_clean_seed2") -> Path:
+    """A CNN bundle that names no training data, as the four published ones do."""
+
+    return helpers._cnn_bundle(
+        run.root, name, reservation_record_sha256=None, manifest_hash=None
+    )
+
+
+@_freeze_modes()
+def test_a_published_bundle_is_accepted_only_through_its_record(run, extra):
+    cnn = _bare_cnn(run)
+    published = _published(run, run.lr_bundle, cnn)
+    run.build()
+    both = [run.lr_bundle, cnn]
+
+    _refused(run, "bundle_without_provenance", lambda: run.freeze(*extra, bundles=both))
+    code, out = run.freeze("--expect-candidates", published, *extra, bundles=both)
+
+    assert code == 0, out
+    assert out["expected_candidates"] == {
+        "record": str(published),
+        "sha256": hashlib.sha256(published.read_bytes()).hexdigest(),
+    }
+
+
+def _edit(published: Path, field: str, value) -> None:
+    raw = json.loads(published.read_text())
+    raw["candidates"][0][field] = value
+    published.write_text(json.dumps(raw))
+
+
+@pytest.mark.parametrize(
+    "case", ["missing", "extra", "renamed", "threshold", "seed", "run_label", "bundle_hash"]
+)
+@_freeze_modes()
+def test_other_candidates_than_the_expected_ones_are_refused(run, case, extra):
+    cnn = _bare_cnn(run)
+    published = _published(run, run.lr_bundle, cnn)
+    bundles = [run.lr_bundle, cnn]
+    named = "lr_baseline"
+    if case == "missing":
+        bundles, named = [run.lr_bundle], "cnn_clean_seed2"
+    elif case == "extra":
+        bundles.append(helpers._cnn_bundle(run.root, "cnn_clean_seed1"))  # with provenance
+        named = "cnn_clean_seed1"
+    elif case == "renamed":  # the same bytes under another name
+        bundles = [run.lr_bundle, shutil.copytree(cnn, run.root / "cnn_clean_seed1")]
+        record = json.loads((bundles[1] / "cnn_run_record.json").read_text())
+        assert hash_directory(bundles[1]) == hash_directory(cnn), record
+        named = "not expected ['cnn_clean_seed1']"
+    else:
+        other = {"threshold": 123.0, "seed": 123, "run_label": "other", "bundle_hash": "0" * 64}
+        _edit(published, case, other[case])
+        named = "changed"
+    run.build()
+
+    out = _refused(
+        run, "candidates_mismatch",
+        lambda: run.freeze("--expect-candidates", published, *extra, bundles=bundles),
+    )
+
+    assert named in out["detail"]
+
+
+@pytest.mark.parametrize("content", [None, "{", "[]", "{}"], ids=["absent", "cut", "list", "empty"])
+@_freeze_modes()
+def test_an_unreadable_expected_record_is_refused(run, content, extra):
+    path = run.tmp / "published.json"
+    if content is not None:
+        path.write_text(content)
+    run.build()
+
+    _refused(
+        run, "expected_record_invalid",
+        lambda: run.freeze("--expect-candidates", path, *extra),
+    )

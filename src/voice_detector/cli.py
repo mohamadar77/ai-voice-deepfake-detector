@@ -701,6 +701,7 @@ def _eval_freeze(
     *,
     dry_run: bool,
     reservation_record_path: Path,
+    expect_candidates_path: Path | None = None,
 ) -> int:
     """Create and freeze an evaluation protocol record (#35).
 
@@ -730,6 +731,7 @@ def _eval_freeze(
 
     from voice_detector.eval_preflight import (
         check_declared_values,
+        check_expected_candidates,
         check_slices,
         check_tags,
         read_tags,
@@ -749,10 +751,25 @@ def _eval_freeze(
         TAG_SLICE_SCHEMA_VERSION,
         FreezeMismatchError,
         load_evaluation_spec,
+        load_freeze_record,
     )
     from voice_detector.features import preprocessing_fingerprint
     from voice_detector.preprocessing import PREPROCESSING_VERSION, PreprocessingConfig
     from voice_detector.reservation import extract_role_assignment
+
+    expected = expected_sha256 = None
+    if expect_candidates_path is not None:
+        try:
+            expected = load_freeze_record(expect_candidates_path)
+            expected_sha256 = hashlib.sha256(Path(expect_candidates_path).read_bytes()).hexdigest()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            return _refuse(
+                "expected_record_invalid",
+                record=str(expect_candidates_path),
+                detail=f"{type(exc).__name__}: {exc}",
+            )
+    # A bundle that names no training data is accepted only as one of these.
+    accepted_hashes = [] if expected is None else [c.bundle_hash for c in expected.candidates]
 
     config_dir = Path(evaluation_config_path).parent
     missing = [name for name in REQUIRED_SETTINGS_FILES if not (config_dir / name).is_file()]
@@ -827,6 +844,7 @@ def _eval_freeze(
                 reservation_sha256,
                 preprocessing_version=PREPROCESSING_VERSION,
                 bundle_hash=hash_directory(bundle_dir),
+                accepted_hashes=accepted_hashes,
             )
         except BundleProvenanceError as exc:
             return _refuse(exc.reason, bundle=str(bundle_dir), detail=str(exc))
@@ -848,6 +866,8 @@ def _eval_freeze(
 
     preflight: dict[str, Any] | None = None
     try:
+        if expected is not None:
+            check_expected_candidates(candidates, expected.candidates)
         evaluation_spec = load_evaluation_spec(Path(evaluation_config_path))
         draft = create_draft(
             candidates,
@@ -875,6 +895,11 @@ def _eval_freeze(
 
     # For the owner to compare before the record is committed.
     checked: dict[str, Any] = {} if preflight is None else {"preflight": preflight}
+    if expected is not None:
+        checked["expected_candidates"] = {
+            "record": str(expect_candidates_path),
+            "sha256": expected_sha256,
+        }
     if dry_run:
         print(json.dumps({**draft.as_dict(), **checked}, indent=2, sort_keys=True))
         return 0
@@ -2329,6 +2354,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="committed frozen reservation record the bundles must have been trained on",
     )
     eval_freeze.add_argument(
+        "--expect-candidates",
+        type=Path,
+        default=None,
+        help="freeze record whose candidates these must be, field by field; its bundles are "
+        "accepted by hash even if their run records name no training data",
+    )
+    eval_freeze.add_argument(
         "--dry-run",
         action="store_true",
         help="print the draft record without freezing",
@@ -2626,6 +2658,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.out,
             dry_run=args.dry_run,
             reservation_record_path=args.reservation_record,
+            expect_candidates_path=args.expect_candidates,
         )
     if args.command == "eval-score":
         return _eval_score(

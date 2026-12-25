@@ -18,7 +18,12 @@ import numpy as np
 
 from voice_detector.eval_report import _filter_by_slice
 from voice_detector.eval_supplementary import resample_weights
-from voice_detector.evaluation import BootstrapSpec, FreezeMismatchError, SliceDefinition
+from voice_detector.evaluation import (
+    BootstrapSpec,
+    CandidateDeclaration,
+    FreezeMismatchError,
+    SliceDefinition,
+)
 from voice_detector.tags import FILTER_FIELDS, ClipTags, clip_tags_sha256, read_clip_tags
 
 
@@ -206,3 +211,19 @@ def check_slices(
                 "primary_slice_degenerate",
             )
     return summary
+
+
+def check_expected_candidates(
+    candidates: Sequence[CandidateDeclaration], expected: Sequence[CandidateDeclaration]
+) -> None:
+    """The candidates are exactly the expected ones, in every declared field."""
+
+    got, want = ({c.candidate_id: c for c in group} for group in (candidates, expected))
+    missing, extra = sorted(set(want) - set(got)), sorted(set(got) - set(want))
+    changed = sorted(name for name in set(got) & set(want) if got[name] != want[name])
+    if missing or extra or changed:
+        raise FreezeMismatchError(
+            f"candidates differ from the expected record: missing {missing}, "
+            f"not expected {extra}, changed {changed}",
+            "candidates_mismatch",
+        )
