@@ -213,10 +213,12 @@ a reproduction; never run `eval-score` or `eval-report` against the committed
 `reports/evaluation_freeze_g2.json`, whose published REPORTED state belongs to the
 original locked run.
 
-Since the checks listed in [`pipeline.md`](pipeline.md), `eval-freeze` accepts only
-bundles whose run records show the frozen reservation: newly trained ones do. It refuses
-the four archived CNN bundles, which record neither, so an exact re-score of the
-`v0.1.0` results uses commit `c4445f50…`, as noted below. Before scoring, tracked files
+Since the checks listed in [`pipeline.md`](pipeline.md), `eval-freeze` accepts bundles
+whose run records show the frozen reservation: newly trained ones do. The four archived
+CNN bundles record neither. They can go into a **new** record only with
+`--expect-candidates reports/evaluation_freeze_g2.json`, which also requires the
+candidates to be exactly the ones in that record. An exact re-score of the `v0.1.0`
+results still uses commit `c4445f50…`, as noted below. Before scoring, tracked files
 must be unchanged: if you ran the optional data exploration (section 3), restore
 `reports/` first, and do not commit or pull between the two `eval-score` runs.
 
@@ -260,6 +262,10 @@ uv run voice-detector eval-report \
     --dev-store artifacts/evaluation/predictions_dev.db \
     --bootstrap --workers 5
 ```
+
+`--manifest-dir` and `--evaluation-config` on `eval-report` are optional here, and are
+checked against the record when given. An `--out-dir` that already holds a final report,
+or a report of another record, is refused.
 
 Output: a report JSON under `artifacts/evaluation/`. The original run's hashes are
 in [`evaluation-results-g2.md`](evaluation-results-g2.md): report file sha256
