@@ -10,6 +10,10 @@ Fixes from the serving code review
 ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)). The model,
 threshold, preprocessing and scores are unchanged.
 
+Also a fix to the container smoke script
+([#148](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/148)): its
+read-only and retention checks could not fail. The image and the service are unchanged.
+
 Also fixes to CNN training
 ([#141](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/141),
 [#142](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/142)). Nothing
