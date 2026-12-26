@@ -258,7 +258,7 @@ uploads/
 tmp/
 *.pid
 
-# ASVspoof data symlinks (created by scripts/setup_linux-vm.sh)
+# ASVspoof data symlinks (hosts set up before #149 have them)
 ASVspoof2019_LA_train
 ASVspoof2019_LA_dev
 ASVspoof2019_LA_eval
