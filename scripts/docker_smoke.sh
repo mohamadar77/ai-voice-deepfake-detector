@@ -2,7 +2,9 @@
 # Container smoke on the presentation host (issue #11). Run from the repository root:
 #   VOICE_DETECTOR_BUNDLE_DIR=/path/to/cnn_augmented_seed1 scripts/docker_smoke.sh
 # Builds the image, verifies the pinned bundle, starts API + UI, scores a generated tone,
-# and prints image size and cold start. Uploads and the bundle are never copied into the image.
+# checks the read-only root and that a large upload to the API leaves no new or changed
+# file in the API's /tmp (scripts/container_checks.py), and prints image size and cold start.
+# Uploads and the bundle are never copied into the image.
 set -euo pipefail
 
 : "${VOICE_DETECTOR_BUNDLE_DIR:?set VOICE_DETECTOR_BUNDLE_DIR}"
@@ -51,8 +53,13 @@ req = urllib.request.Request(
 print(json.dumps(json.load(urllib.request.urlopen(req)), indent=2)[:600])
 PY
 
-echo "--- read-only root and no audio retained"
-docker compose exec -T api sh -c 'touch /probe 2>&1 || echo "root fs is read-only (expected)"; ls -A /tmp'
+echo "--- read-only root"
+for service in api ui; do
+  docker compose exec -T "$service" python - read-only-root < scripts/container_checks.py
+done
+
+echo "--- API /tmp after an upload over the 1 MiB spool limit"
+docker compose exec -T api python - upload-retention < scripts/container_checks.py
 
 echo "--- UI health"
 curl -fsS http://127.0.0.1:8501/_stcore/health; echo
