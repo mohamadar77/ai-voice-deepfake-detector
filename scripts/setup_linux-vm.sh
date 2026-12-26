@@ -1,14 +1,48 @@
 #!/usr/bin/env bash
-# DL120 host setup — run once after cloning or pulling a new branch.
-# Installs system dependencies and creates data symlinks.
+# Linux host setup: run once after cloning or pulling a new branch.
+# Checks the dataset and uv, installs system packages and syncs the Python environment.
+# It stops at the first thing that is missing.
 #
-# Usage:  bash scripts/setup_linux-vm.sh
-# Requires: root (for dnf install)
+# Usage, from a root shell (system packages; plain `sudo` drops the variable):
+#         export VOICE_DETECTOR_LA_ROOT=/path/to/LA
+#         bash scripts/setup_linux-vm.sh
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# Later commands run from here, so a relative dataset path is checked from here too.
+cd "$PROJECT_ROOT"
+
+fail() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
+
+has_flac() {
+    set -- "$1"/*.flac
+    [ -e "$1" ]
+}
+
+# --- Checks that need nothing installed --------------------------------------
+
+LA_ROOT="${VOICE_DETECTOR_LA_ROOT:-}"
+[ -n "$LA_ROOT" ] || fail "VOICE_DETECTOR_LA_ROOT is not set. Point it at the extracted ASVspoof 2019 LA directory."
+
+hint="Is VOICE_DETECTOR_LA_ROOT the LA directory (relative paths start at $PROJECT_ROOT)?"
+
+for name in train.trn dev.trl eval.trl; do
+    file="ASVspoof2019_LA_cm_protocols/ASVspoof2019.LA.cm.$name.txt"
+    [ -f "$LA_ROOT/$file" ] || fail "$LA_ROOT/$file not found. $hint"
+done
+
+# Only that the audio was extracted: build-manifest checks every file.
+for split in train dev eval; do
+    folder="ASVspoof2019_LA_$split/flac"
+    has_flac "$LA_ROOT/$folder" || fail "no .flac files in $LA_ROOT/$folder. $hint"
+done
+
+command -v uv >/dev/null 2>&1 || fail "uv not found on PATH. Install it first: https://docs.astral.sh/uv/"
 
 # --- System dependencies -----------------------------------------------------
 
@@ -19,45 +53,21 @@ elif command -v apt-get >/dev/null 2>&1; then
     apt-get update -qq
     apt-get install -y ffmpeg libsndfile1
 else
-    echo "WARN: unknown package manager — install ffmpeg and libsndfile manually"
+    echo "WARN: unknown package manager; install ffmpeg and libsndfile manually"
 fi
 
-command -v ffmpeg >/dev/null 2>&1 && echo "  OK  ffmpeg: $(ffmpeg -version 2>&1 | head -1)" || echo "  FAIL  ffmpeg not found after install"
-
-# --- Data symlinks ------------------------------------------------------------
-
-echo "==> Creating ASVspoof data symlinks in project root..."
-
-DATA_ROOT="/root/data/raw/LA"
-
-declare -A LINKS=(
-    ["ASVspoof2019_LA_train"]="$DATA_ROOT/ASVspoof2019_LA_train"
-    ["ASVspoof2019_LA_dev"]="$DATA_ROOT/ASVspoof2019_LA_dev"
-    ["ASVspoof2019_LA_eval"]="$DATA_ROOT/ASVspoof2019_LA_eval"
-)
-
-for name in "${!LINKS[@]}"; do
-    target="${LINKS[$name]}"
-    link="$PROJECT_ROOT/$name"
-    if [ -L "$link" ]; then
-        echo "  SKIP  $name (symlink already exists)"
-    elif [ -e "$link" ]; then
-        echo "  SKIP  $name (path exists and is not a symlink)"
-    elif [ ! -d "$target" ]; then
-        echo "  WARN  $name target $target does not exist"
-    else
-        ln -s "$target" "$link"
-        echo "  OK    $name -> $target"
-    fi
-done
+command -v ffmpeg >/dev/null 2>&1 || fail "ffmpeg not found."
+ffmpeg -version >/dev/null || fail "ffmpeg is installed but does not start."
+# Not `grep -q`: it closes the pipe early, which pipefail can report as a failure.
+ffmpeg -hide_banner -encoders 2>/dev/null | grep libopus >/dev/null \
+    || fail "ffmpeg has no libopus encoder; the codec condition and augmented training need it."
+echo "  OK  $(ffmpeg -version 2>&1 | head -n 1)"
 
 # --- Python environment ------------------------------------------------------
 
 echo "==> Syncing Python environment..."
-cd "$PROJECT_ROOT"
 uv sync --frozen --all-groups
 
 echo ""
-echo "==> Setup complete. Run training with:"
-echo "  uv run voice-detector train-cnn --augmented --seed 20261004 --run-label augmented_seed1"
-echo "  uv run voice-detector train-cnn --augmented --seed 20261005 --run-label augmented_seed2"
+echo "==> Setup complete. Keep VOICE_DETECTOR_LA_ROOT set in every shell that reads audio."
+echo "    Next, in docs/reproduction.md: the rest of section 1 (smoke, ruff, pytest), then section 2."

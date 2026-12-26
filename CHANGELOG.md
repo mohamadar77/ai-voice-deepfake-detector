@@ -26,6 +26,11 @@ descriptive and changes no model, threshold or result.
 Also checks that close gaps in the evaluation freeze. No model, threshold, frozen record
 or published result changed.
 
+Also a fix to the Linux host setup script
+([#149](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/149)): it reported
+success without the dataset. It now reads `VOICE_DETECTOR_LA_ROOT`, creates no links and
+stops when the dataset, `uv`, `ffmpeg` or its `libopus` encoder is missing.
+
 ### Changed behaviour
 
 - The evaluation commands now refuse changed audio, manifest fields, settings, code or
