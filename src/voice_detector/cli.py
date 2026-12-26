@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import functools
 import hashlib
 import importlib
@@ -734,6 +735,7 @@ def _eval_freeze(
         check_expected_candidates,
         check_slices,
         check_tags,
+        check_tags_unused,
         load_wiring_check,
         read_tags,
     )
@@ -884,12 +886,16 @@ def _eval_freeze(
             tags = read_tags(catalog_path)
             check_tags(rows, tags, str(draft.clip_tags_sha256))
             check_declared_values(evaluation_spec, tags)
+            slices = check_slices(
+                draft.slices, draft.primary_slice, draft.bootstrap, rows, tags
+            )
+            wiring = load_wiring_check(evaluation_spec, draft, rows, tags)
             preflight = {
-                "slices": check_slices(
-                    draft.slices, draft.primary_slice, draft.bootstrap, rows, tags
-                ),
-                "wiring_check_declared": load_wiring_check(evaluation_spec, draft) is not None,
+                "slices": slices,
+                "wiring_check": None if wiring is None else dataclasses.asdict(wiring),
             }
+        else:
+            check_tags_unused(catalog_path)
     except FreezeMismatchError as exc:  # before ValueError, its parent class
         return _refuse(exc.reason, detail=str(exc))
     except ValueError as exc:
@@ -1012,8 +1018,10 @@ def _eval_score(
 
     try:
         record, tags = open_record(freeze_record_path, rows, catalog_path)
-    except ValueError as exc:
-        return _refuse(getattr(exc, "reason", "record_invalid"), detail=str(exc))
+    except FreezeMismatchError as exc:  # before ValueError, its parent class
+        return _refuse(exc.reason, detail=str(exc))
+    except ValueError as exc:  # other errors may have a ``reason`` of their own
+        return _refuse("record_invalid", detail=str(exc))
     if record.state != "FROZEN":
         return _refuse(
             "not_frozen",
@@ -1062,7 +1070,9 @@ def _eval_score(
             )
         evaluation_spec = load_evaluation_spec(config_dir / "evaluation_protocol.yaml")
         tolerances = ParityTolerances.from_spec(evaluation_spec)
-        wiring = None if tags is None else load_wiring_check(evaluation_spec, record)
+        wiring = None
+        if tags is not None:
+            wiring = load_wiring_check(evaluation_spec, record, rows, tags)
         spec = load_robustness_spec(
             config_dir / "robustness_spec.yaml", required=record.conditions
         )
@@ -1459,7 +1469,9 @@ def _eval_report(
 
     from voice_detector.bootstrap import BootstrapSpec as BootSpec
     from voice_detector.eval_preflight import (
+        check_out_dir,
         check_report_target,
+        check_store_clips,
         load_wiring_check,
         open_record,
     )
@@ -1498,13 +1510,13 @@ def _eval_report(
                 hint="pass the folder that holds the frozen manifest.sqlite",
             )
         rows, _meta = read_manifest_sqlite(catalog_path)
-    wiring = None
+    wiring = labels = None
     try:
-        # A tag-slice record needs both options, whichever one is missing.
+        # A tag-slice record needs both options, whichever one is missing: without the
+        # rows it is refused. Any other record needs the catalog alone to show it has
+        # no tags.
         both = rows is not None and evaluation_config_path is not None
-        record, tags = open_record(
-            freeze_record_path, rows if both else None, catalog_path if both else None
-        )
+        record, tags = open_record(freeze_record_path, rows if both else None, catalog_path)
         if rows is not None:
             verify_manifest(record, rows)
         if evaluation_config_path is not None:
@@ -1516,9 +1528,17 @@ def _eval_report(
                 )
             verify_settings(record, settings_path.parent)
             if tags is not None:
-                wiring = load_wiring_check(load_evaluation_spec(settings_path), record)
-    except ValueError as exc:
-        return _refuse(getattr(exc, "reason", "record_invalid"), detail=str(exc))
+                spec = load_evaluation_spec(settings_path)
+                wiring = load_wiring_check(spec, record, rows, tags)
+                labels = {
+                    str(row["clip_id"]): row["label"]
+                    for row in rows
+                    if row["official_split"] == "evaluation"
+                }
+    except FreezeMismatchError as exc:  # before ValueError, its parent class
+        return _refuse(exc.reason, detail=str(exc))
+    except ValueError as exc:  # other errors may have a ``reason`` of their own
+        return _refuse("record_invalid", detail=str(exc))
     rows = None  # large, not used below, and the report may start worker processes
     if not Path(store_path).is_file():
         return _refuse("store_not_found", store=str(store_path))
@@ -1587,6 +1607,12 @@ def _eval_report(
             _check_tags(record, predictions, tags)
         except ValueError as exc:
             return _refuse("clip_tags_disagree", detail=str(exc))
+    try:
+        if labels is not None and not rehearsal:
+            check_store_clips(predictions, labels, record)
+        check_out_dir(out_dir)
+    except FreezeMismatchError as exc:
+        return _refuse(exc.reason, detail=str(exc))
     if not rehearsal:
         if record.state == "FROZEN":
             record = mark_scored(record, predictions_hash)

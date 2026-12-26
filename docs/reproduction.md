@@ -217,7 +217,9 @@ Since the checks listed in [`pipeline.md`](pipeline.md), `eval-freeze` accepts b
 whose run records show the frozen reservation: newly trained ones do. The four archived
 CNN bundles record neither. They can go into a **new** record only with
 `--expect-candidates reports/evaluation_freeze_g2.json`, which also requires the
-candidates to be exactly the ones in that record. An exact re-score of the `v0.1.0`
+candidates to be exactly the ones in that record. The new record does not say which
+bundles were accepted this way, without any check of their training data, so keep what
+`eval-freeze` prints with it. An exact re-score of the `v0.1.0`
 results still uses commit `c4445f50…`, as noted below. Before scoring, tracked files
 must be unchanged: if you ran the optional data exploration (section 3), restore
 `reports/` first, and do not commit or pull between the two `eval-score` runs.

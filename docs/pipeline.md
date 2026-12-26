@@ -109,13 +109,16 @@ A freeze record pins the model bundles, the manifest (identity fields, checksums
 | `eval-report` | `no_usable_interval` | No finite interval for the primary slice in every result or, for a record without one, for any evaluation slice. The report is written, and the record stays `SCORED` |
 | `eval-report` | `tag_inputs_required` | A tag-slice record without both `--manifest-dir` and `--evaluation-config` |
 | `eval-report` | `catalog_not_found`, `manifest_hash_mismatch`, `analysis_fields_mismatch`, `settings_not_pinned`, `config_missing`, `config_hash_mismatch` | A manifest or settings file given to the report is missing or is not the frozen one |
-| `eval-report` | `report_exists`, `report_unreadable` | `--out-dir` holds a report of another freeze record, this record's final report, or a file that cannot be read as a report |
+| `eval-report` | `report_exists`, `report_unreadable` | `--out-dir` holds a report of another freeze record, this record's final report, or a file that cannot be read as a report. If the record says `FROZEN` beside its final report, restore the `REPORTED` copy of the record; do not report it again elsewhere |
+| `eval-report` | `out_dir_unwritable` | The report cannot be written in `--out-dir` |
+| `eval-report` | `store_clips_mismatch` | On a tag-slice record, the evaluation store does not hold every evaluation clip, with its manifest label, for every candidate and condition |
+| all three | `clip_tags_unused` | The catalog holds a `clip_tags` table and the record or the settings have no tag slices, which would ignore it. `eval-report` sees this only with `--manifest-dir` |
 | all three | `tags_not_found` | The catalog has no `clip_tags` table, or it cannot be read |
 | all three | `clip_tags_mismatch`, `clip_tags_incomplete` | The tags are not the frozen ones, or do not cover exactly the evaluation clips |
 | all three | `clip_tags_disagree` | A tag differs from the manifest on speaker, attack or source recording or, at report time, from the prediction store on speaker or attack |
 | all three | `slice_value_unmatched`, `slice_one_class` | A slice filter names a value that selects no clip, or a slice lacks bona fide or spoof clips |
 | all three | `primary_slice_degenerate` | Some bootstrap draws of the primary slice would hold one class only, or only some of its clips link to a source recording |
-| all three | `wiring_check_invalid` | The `wiring_check` block of the settings is wrong |
+| all three | `wiring_check_invalid` | The `wiring_check` block of the settings is wrong, or its slice shares a clip with the primary slice |
 | `eval-score` | `wiring_check_failed` | An EER is out of tolerance. The first condition's scores and the run record stay, later conditions are not scored |
 | `eval-report` | `wiring_check_not_passed` | The settings declare a wiring check and the store has no mark that it passed |
 | all three | `record_invalid` | The freeze record has an unknown field, a partial or malformed pin, or a version this command cannot handle |
@@ -131,9 +134,11 @@ An `evaluation-v2` record selects clips by tags, so all three commands check the
 - settings in a file named `evaluation_protocol.yaml`, with `version: evaluation-v2`, `clip_tags` (`sha256` and every allowed `values`), `primary_slice`, `tag_slices` and, if wanted, `wiring_check`;
 - `--manifest-dir` and `--evaluation-config` on `eval-report`, which are optional for older records and checked against the record when given.
 
-`eval-freeze`, also with `--dry-run`, prints the counts of every slice under `preflight`: clips per class, speakers, source recordings and the bootstrap draws that hold one class only. Compare them before committing the record.
+`eval-freeze`, also with `--dry-run`, prints under `preflight` the wiring check and the counts of every slice: clips per class, speakers, source recordings and the bootstrap draws that hold one class only. Compare them before committing the record.
 
-A wiring check names a slice whose recordings were evaluated before, and the EER then measured. After the first condition of evaluation scoring, the EER of that slice is computed for every candidate, and a difference above the tolerance stops the run:
+Without tag slices none of these checks run, and the default `--evaluation-config` has none. So all three commands refuse a catalog that holds tags to any other record.
+
+A wiring check names a slice whose recordings were evaluated before, and the EER then measured. That slice shares no clip with the primary slice, because the check shows its EER before the locked report does. After the first condition of evaluation scoring, the EER of that slice is computed for every candidate, and a difference above the tolerance stops the run:
 
 ```yaml
 wiring_check:
@@ -143,7 +148,7 @@ wiring_check:
   reference_eer: {<candidate_id>: 0.1}   # every candidate, no other
 ```
 
-Scores are deterministic, so `--resume` after a failed check fails again.
+Scores are deterministic, so `--resume` after a failed check fails again. A second run needs the owner's approval and a new record; the commands do not enforce this.
 
 These checks show that the tags are the frozen ones and fit the manifest. They cannot show that a tag is true.
 

@@ -11,6 +11,7 @@ import ast
 import dataclasses
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -262,7 +263,7 @@ def test_a_good_test_set_passes_and_prints_its_counts(run, extra):
     assert slices["pooled"]["one_class_recording_draws"] is None
     assert (slices["neural"]["n_bonafide"], slices["neural"]["n_spoof"]) == (48, 32)
     assert slices["la2019_unseen"]["n_spoof"] == 8
-    assert out["preflight"]["wiring_check_declared"] is True
+    assert out["preflight"]["wiring_check"] == _spec(_evaluation_clips()[1])["wiring_check"]
 
 
 def test_a_primary_slice_without_any_recording_needs_only_speaker_draws(run):
@@ -317,6 +318,14 @@ def test_a_primary_slice_without_any_recording_needs_only_speaker_draws(run):
             lambda rows, tags, spec: spec["clip_tags"]["values"]["source"].append("vcc2O20")
             or spec["tag_slices"][0]["where"]["source"].append("vcc2O20"),
             "tag_values_undeclared", id="value-only-in-settings",
+        ),
+        pytest.param(
+            lambda rows, tags, spec: spec["clip_tags"]["values"].update(vocoder=["neural"]),
+            "tag_values_undeclared", id="vocoder-only-in-tags",
+        ),
+        pytest.param(
+            lambda rows, tags, spec: spec["clip_tags"]["values"]["vocoder"].append("nueral"),
+            "tag_values_undeclared", id="vocoder-only-in-settings",
         ),
         pytest.param(
             lambda rows, tags, spec: spec["tag_slices"][2]["where"].update(
@@ -447,6 +456,83 @@ def test_one_class_draws_of_either_grouping_are_not_frozen(run, grouping, lumped
 
     other = "recording" if grouping == "speaker" else "speaker"
     assert f"'one_class_{other}_draws': 0" in out["detail"]
+
+
+def test_the_freeze_counts_the_draws_the_report_makes(run):
+    """2019 fakes from one speaker and one recording: many draws of those slices miss."""
+
+    rows, tags = _evaluation_clips()
+    _relabel(
+        rows, tags,
+        lambda row: not row["clip_id"].startswith("asvspoof") or row["speaker_id"].endswith("spk0"),
+    )
+    for row in rows:  # link every 2019 clip, so that its slices have recording draws
+        if row["source_id"] is None:
+            clip_id = row["clip_id"]
+            row["source_id"] = "la_fakes" if row["label"] == "spoof" else clip_id
+            tags[clip_id] = dataclasses.replace(tags[clip_id], source_recording=row["source_id"])
+    run.build(rows=rows, tags=tags)
+    code, out = run.freeze()
+    assert code == 0, out
+    counts = out["preflight"]["slices"]
+    for partition in ("development", "evaluation"):
+        assert run.score(partition)[0] == 0
+    assert run.report()[0] == 0
+
+    reported = json.loads(_report_path(run).read_text())["results"][0]["slices"]
+
+    assert {entry["slice_id"] for entry in reported} == set(counts)
+    for entry in reported:
+        expected = counts[entry["slice_id"]]
+        for key, draws in (
+            ("bootstrap_ci", "one_class_speaker_draws"),
+            ("bootstrap_ci_source_recording", "one_class_recording_draws"),
+        ):
+            assert entry[key]["n_valid_resamples"] == 200 - expected[draws], entry["slice_id"]
+    for draws in ("one_class_speaker_draws", "one_class_recording_draws"):
+        assert sum(c[draws] > 0 for c in counts.values()) >= 2, counts
+
+
+# Settings without tag slices ---------------------------------------------------------------
+
+
+def _older_spec() -> dict:
+    spec = yaml.safe_load(helpers.EVALUATION_CONFIG.read_text())
+    return {**spec, "conditions": ["clean"]}  # silence_trim needs librosa
+
+
+@_freeze_modes()
+def test_older_settings_are_not_frozen_on_a_tagged_test_set(run, extra):
+    run.build(spec=_older_spec())
+
+    _refused(run, "clip_tags_unused", lambda: run.freeze(*extra))
+
+
+def test_an_older_record_is_not_run_on_a_tagged_test_set(run):
+    """As frozen by code that did not look for tags."""
+
+    run.build(spec=_older_spec(), with_tags=False)
+    assert run.freeze()[0] == 0
+    write_clip_tags(run.catalog, _evaluation_clips()[1])
+
+    _refused(run, "clip_tags_unused", lambda: run.score("development"))
+    _refused(run, "clip_tags_unused", lambda: run.report(partition="development"))
+    _refused(
+        run, "clip_tags_unused",
+        lambda: run.report(
+            "--manifest-dir", run.manifest_dir, partition="development", inputs=False
+        ),
+    )
+
+
+@_freeze_modes()
+def test_older_settings_with_a_wiring_check_are_not_frozen(run, extra):
+    spec = {**_older_spec(), "wiring_check": _spec(_evaluation_clips()[1])["wiring_check"]}
+    run.build(spec=spec, with_tags=False)
+
+    out = _refused(run, "settings_invalid", lambda: run.freeze(*extra))
+
+    assert "tag_slices" in out["detail"]
 
 
 # --expect-candidates -----------------------------------------------------------------------
@@ -617,6 +703,7 @@ def test_a_record_frozen_without_these_checks_is_refused(run, change, reason):
         patch.setattr(eval_preflight, "check_tags", lambda *a: None)
         patch.setattr(eval_preflight, "check_declared_values", lambda *a: None)
         patch.setattr(eval_preflight, "check_slices", lambda *a: {})
+        patch.setattr(eval_preflight, "load_wiring_check", lambda *a: None)
         _frozen(run, rows=rows, tags=tags)
 
     _refused(run, reason, lambda: run.score("development"))
@@ -645,6 +732,16 @@ def test_a_report_on_a_tag_slice_record_needs_both_inputs(run, given):
     extra = [x for option in given for x in (option, values[option])]
 
     _refused(run, "tag_inputs_required", lambda: run.report(*extra, inputs=False))
+
+
+def test_a_record_that_is_not_text_is_an_invalid_record(run):
+    """The decode error has a ``reason`` of its own, which is not one of ours."""
+
+    run.build()
+    run.record.write_bytes(b"\xff\xfe")
+
+    _refused(run, "record_invalid", lambda: run.score("development"))
+    _refused(run, "record_invalid", run.report)
 
 
 def _append(path: Path) -> None:
@@ -697,6 +794,47 @@ def test_a_report_on_changed_inputs_leaves_the_record_frozen(run, change, reason
     assert _state(run) == "FROZEN"
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "DELETE FROM predictions WHERE clip_id LIKE 'vcc2020%'",
+        f"DELETE FROM predictions WHERE clip_id = '{CLIP}'",
+        f"UPDATE predictions SET label = 'bonafide' WHERE clip_id = '{CLIP}'",
+        f"UPDATE predictions SET official_split = 'development' WHERE clip_id = '{CLIP}'",
+        f"UPDATE predictions SET condition = condition || '_x' WHERE clip_id = '{CLIP}'",
+        f"UPDATE predictions SET candidate_id = 'other' WHERE clip_id = '{CLIP}'",
+    ],
+    ids=["a-dataset", "a-clip", "label", "partition", "condition", "candidate"],
+)
+def test_a_store_without_every_evaluation_clip_is_not_reported(run, statement):
+    """The same number of clips for every pair, so only the manifest shows the gap."""
+
+    _scored(run)
+    _sql(run.tmp / "evaluation.db", statement)
+
+    _refused(run, "store_clips_mismatch", run.report)
+
+    assert _state(run) == "FROZEN"
+
+
+@pytest.mark.parametrize("blocker", ["file", "folder", "read-only"])
+def test_an_unusable_out_dir_is_found_before_the_record_is_scored(run, blocker):
+    _scored(run)
+    out = run.tmp / "report"
+    if blocker == "file":
+        out.write_text("in the way")
+    elif blocker == "folder":
+        (out / "evaluation_report.tmp").mkdir(parents=True)
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("root can write to a read-only folder")
+        out.mkdir(mode=0o500)
+
+    _refused(run, "out_dir_unwritable", run.report)
+
+    assert _state(run) == "FROZEN"
+
+
 def test_a_report_refuses_settings_under_another_name(run):
     _scored(run)
     other = run.settings.with_name("copy.yaml")
@@ -718,8 +856,7 @@ def test_a_missing_record_is_not_reported_as_a_missing_catalog(run):
 
 
 def test_an_older_record_is_checked_against_the_inputs_it_is_given(run):
-    spec = yaml.safe_load(helpers.EVALUATION_CONFIG.read_text())
-    run.build(spec={**spec, "conditions": ["clean"]})  # silence_trim needs librosa
+    run.build(spec=_older_spec(), with_tags=False)
     assert run.freeze()[0] == 0
     run.score("development")
     _sql(run.catalog, "UPDATE clips SET duration_seconds = 9")
@@ -759,20 +896,24 @@ def test_a_rehearsal_report_is_replaced_by_the_same_record(run):
 
 
 @pytest.mark.parametrize(
-    ("state", "partition"),
+    ("state", "partition", "advice"),
     [
-        ("REPORTED", "evaluation"),
-        ("REPORTED", "development"),
-        ("SCORED", "development"),
-        ("FROZEN", "evaluation"),
+        ("REPORTED", "evaluation", "this record's run is finished"),
+        ("REPORTED", "development", "use another --out-dir"),
+        ("SCORED", "development", "use another --out-dir"),
+        ("FROZEN", "evaluation", "restore its REPORTED copy"),
     ],
 )
-def test_a_final_report_is_not_replaced(run, state, partition):
+def test_a_final_report_is_not_replaced(run, state, partition, advice):
     _scored(run)
     assert run.report()[0] == 0
     _set_state(run, state)
 
-    _refused(run, "report_exists", lambda: run.report(partition=partition))
+    out = _refused(run, "report_exists", lambda: run.report(partition=partition))
+
+    assert advice in out["detail"]
+    # Only a rehearsal may go to another folder.
+    assert ("--out-dir" in out["detail"]) is (partition == "development")
 
 
 def test_the_same_run_finishes_a_report_left_by_a_crash(run):
@@ -922,12 +1063,15 @@ def _without_key(key):
         _wiring(max_abs_eer_difference=0.5),
         _wiring(max_abs_eer_difference=5),
         _wiring(max_abs_eer_difference="1e-2"),
+        _wiring(slice_id="vcc"),
+        _wiring(slice_id="pooled"),
+        _wiring(slice_id="neural"),
     ],
     ids=[
         "empty", "not-a-mapping", "key-missing", "extra-key", "unknown-slice", "slice-not-text",
         "later-condition", "no-reference", "extra-candidate", "reference-not-a-mapping",
         "reference-high", "reference-zero", "tolerance-high", "tolerance-integer",
-        "tolerance-text",
+        "tolerance-text", "primary-slice", "pooled-slice", "overlapping-slice",
     ],
 )
 @_freeze_modes()
@@ -937,10 +1081,11 @@ def test_a_wrong_wiring_block_is_not_frozen(run, spec, extra):
     _refused(run, "wiring_check_invalid", lambda: run.freeze(*extra))
 
 
-def test_a_wrong_wiring_block_frozen_by_older_code_stops_scoring_and_report(run):
+@pytest.mark.parametrize("slice_id", ["other", "vcc"])
+def test_a_wrong_wiring_block_frozen_by_older_code_stops_scoring_and_report(run, slice_id):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(eval_preflight, "load_wiring_check", lambda *a: None)
-        _frozen(run, spec=_wiring(slice_id="other"))
+        _frozen(run, spec=_wiring(slice_id=slice_id))
 
     _refused(run, "wiring_check_invalid", lambda: run.score("development"))
     _refused(run, "wiring_check_invalid", run.report)
@@ -969,7 +1114,7 @@ def test_a_test_set_without_a_wiring_check_needs_no_mark(run):
     spec = _spec(_evaluation_clips()[1])
     del spec["wiring_check"]
     run.build(spec=spec)
-    assert run.freeze()[1]["preflight"]["wiring_check_declared"] is False
+    assert run.freeze()[1]["preflight"]["wiring_check"] is None
     assert run.score("development")[0] == 0
     assert run.score("evaluation")[1]["wiring_check"] is None
 
@@ -978,15 +1123,35 @@ def test_a_test_set_without_a_wiring_check_needs_no_mark(run):
     assert (code, out["state"]) == (0, "REPORTED"), out
 
 
-def _reversed_scores(monkeypatch) -> None:
-    """What the check would see if the loader mixed the two classes up."""
+def _reversed_scores(monkeypatch, spare: frozenset[str] = frozenset()) -> None:
+    """What the check would see if the loader mixed the two classes up.
+
+    The clips in ``spare`` keep their scores.
+    """
 
     real = eval_preflight.read_predictions
 
     def flipped(*args, **kwargs):
-        return [dataclasses.replace(p, clip_score=-p.clip_score) for p in real(*args, **kwargs)]
+        return [
+            p if p.clip_id in spare else dataclasses.replace(p, clip_score=-p.clip_score)
+            for p in real(*args, **kwargs)
+        ]
 
     monkeypatch.setattr(eval_preflight, "read_predictions", flipped)
+
+
+def test_the_wiring_check_measures_only_the_clips_of_its_slice(run, monkeypatch):
+    """Every other clip is scored the wrong way round, and the check still passes."""
+
+    _frozen(run)
+    assert run.score("development")[0] == 0
+    la2019_nocodec = frozenset(f"asvspoof_{i:02d}" for i in range(32) if i % 8 < 4)
+    _reversed_scores(monkeypatch, spare=la2019_nocodec)
+
+    code, out = run.score("evaluation")
+
+    assert code == 0, out
+    assert out["wiring_check"]["lr_baseline"]["eer"] == 0.0
 
 
 def test_a_failed_wiring_check_stops_the_run_after_clean(run, monkeypatch):

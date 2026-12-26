@@ -32,6 +32,9 @@ published result changed.
   `eval-score` no longer scores the evaluation partition under them, and `eval-freeze`
   refuses CNN bundles whose run records name no training data, unless
   `--expect-candidates` names a freeze record that holds them.
+- A catalog that holds clip tags is refused to settings and records without tag slices,
+  which would ignore them. Settings without tag slices are also refused a `wiring_check`
+  block.
 - `eval-report` refuses to replace another record's report or a record's final report,
   and accepts `--manifest-dir` and `--evaluation-config`. A record that names a primary
   slice is final only with that slice's interval in every result. A bootstrap error now
@@ -116,7 +119,9 @@ published result changed.
 - The evaluation commands accept `evaluation-v2` records. Before they write anything they
   check the clip tags against the record and the manifest, and that every slice selects
   what it names and can be reported. Settings may declare a `wiring_check`: an EER known
-  from before, which evaluation scoring has to reproduce on its first condition.
+  from before, on a slice apart from the primary one, which evaluation scoring has to
+  reproduce on its first condition. The report refuses a store that does not hold every
+  evaluation clip.
   [`docs/pipeline.md`](docs/pipeline.md) lists the refusals.
 - A slice filter key the report does not know is now refused instead of being ignored, as
   are repeated keys in the evaluation settings and a spec that declares no slices.

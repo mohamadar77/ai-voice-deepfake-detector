@@ -80,6 +80,17 @@ def write_clip_tags(catalog: Path | str, tags: Mapping[str, ClipTags]) -> None:
         conn.close()
 
 
+def has_clip_tags(catalog: Path | str) -> bool:
+    """Whether a manifest catalog holds a tag table, with rows or without."""
+
+    conn = sqlite3.connect(str(catalog))
+    try:
+        query = "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?"
+        return conn.execute(query, (TAGS_TABLE,)).fetchone() is not None
+    finally:
+        conn.close()
+
+
 def read_clip_tags(catalog: Path | str) -> dict[str, ClipTags]:
     """Read every clip's tags from a manifest catalog."""
 

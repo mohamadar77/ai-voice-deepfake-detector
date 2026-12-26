@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,9 +36,15 @@ from voice_detector.evaluation import (
     load_freeze_record,
 )
 from voice_detector.metrics import evaluate_clip_scores
-from voice_detector.prediction_store import read_predictions
+from voice_detector.prediction_store import PredictionRow, read_predictions
 from voice_detector.scoring import SCORE_DIRECTION
-from voice_detector.tags import FILTER_FIELDS, ClipTags, clip_tags_sha256, read_clip_tags
+from voice_detector.tags import (
+    FILTER_FIELDS,
+    ClipTags,
+    clip_tags_sha256,
+    has_clip_tags,
+    read_clip_tags,
+)
 
 _WIRING_KEYS = {"slice_id", "condition", "max_abs_eer_difference", "reference_eer"}
 
@@ -65,6 +72,34 @@ def _some(items: Sequence[str], n: int = 5) -> str:
 
 def _evaluation_rows(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return [row for row in rows if row["official_split"] == "evaluation"]
+
+
+def _clips(rows: Sequence[Mapping[str, Any]]) -> list[_Clip]:
+    return [
+        _Clip(
+            str(row["clip_id"]),
+            row["label"],
+            row["attack_id"],
+            row["speaker_id"],
+            row["official_split"],
+        )
+        for row in _evaluation_rows(rows)
+    ]
+
+
+def check_tags_unused(catalog: Path) -> None:
+    """An ``evaluation-v1`` record reads no tags, so its catalog must hold none.
+
+    Without this, the default settings run a tagged test set to the end with no
+    tag, slice or wiring check.
+    """
+
+    if has_clip_tags(catalog):
+        raise FreezeMismatchError(
+            f"{Path(catalog).name} holds clip tags, which an evaluation-v1 record ignores; "
+            f"a tagged test set needs {TAG_SLICE_SCHEMA_VERSION} settings",
+            "clip_tags_unused",
+        )
 
 
 def read_tags(catalog: Path) -> dict[str, ClipTags]:
@@ -172,16 +207,7 @@ def check_slices(
     by speaker and, when its clips link to source recordings, by recording.
     """
 
-    clips = [
-        _Clip(
-            str(row["clip_id"]),
-            row["label"],
-            row["attack_id"],
-            row["speaker_id"],
-            row["official_split"],
-        )
-        for row in _evaluation_rows(rows)
-    ]
+    clips = _clips(rows)
     summary: dict[str, dict[str, int | None]] = {}
     for definition in slices:
         name = definition.slice_id
@@ -241,10 +267,13 @@ def open_record(
 
     The tags hash and the slices are inside the record, so it has to be read first. This
     is the only caller that loads a tag-slice record, and it never returns one unchecked.
+    Any other record is refused a catalog that holds tags.
     """
 
     record = load_freeze_record(path, allow_tag_slices=True)
     if record.schema_version != TAG_SLICE_SCHEMA_VERSION:
+        if catalog is not None:
+            check_tags_unused(catalog)
         return record, None
     if rows is None or catalog is None:
         raise FreezeMismatchError(
@@ -273,6 +302,53 @@ def check_expected_candidates(
         )
 
 
+def check_store_clips(
+    predictions: Sequence[PredictionRow], labels: Mapping[str, str], record: FreezeRecord
+) -> None:
+    """The store holds every evaluation clip, with its label, for every pair.
+
+    ``labels`` are the manifest's, by clip. A store has one row per clip, candidate and
+    condition, so as many rows as there are combinations, each of them one of those,
+    means that none is missing.
+    """
+
+    candidates = {c.candidate_id for c in record.candidates}
+    conditions = set(record.conditions)
+    wrong = [
+        p.clip_id
+        for p in predictions
+        if p.official_split != "evaluation"
+        or labels.get(p.clip_id) != p.label
+        or p.candidate_id not in candidates
+        or p.condition not in conditions
+    ]
+    expected = len(labels) * len(candidates) * len(conditions)
+    if wrong or len(predictions) != expected:
+        raise FreezeMismatchError(
+            f"the store must hold {expected} predictions, one per evaluation clip, candidate "
+            f"and condition; it holds {len(predictions)}, of which {len(wrong)} are of another "
+            f"clip, label or pair [{_some(sorted(set(wrong)))}]",
+            "store_clips_mismatch",
+        )
+
+
+def check_out_dir(out_dir: Path) -> None:
+    """The report can be written, so that no record is saved as SCORED without one."""
+
+    try:
+        Path(out_dir).mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=out_dir):
+            pass
+        for name in ("evaluation_report.json", "evaluation_report.tmp"):
+            if (Path(out_dir) / name).is_dir():
+                raise IsADirectoryError(f"{name} is a folder")
+    except OSError as exc:
+        raise FreezeMismatchError(
+            f"cannot write a report in {out_dir}: {type(exc).__name__}: {exc}",
+            "out_dir_unwritable",
+        ) from exc
+
+
 def check_report_target(out_dir: Path, record: FreezeRecord, *, rehearsal: bool) -> None:
     """Refuse to replace another record's report, or this record's final one.
 
@@ -295,10 +371,20 @@ def check_report_target(out_dir: Path, record: FreezeRecord, *, rehearsal: bool)
         raise FreezeMismatchError(
             f"{path} belongs to another freeze record; use another --out-dir", "report_exists"
         )
-    if not was_rehearsal and (rehearsal or record.state != FreezeState.SCORED.value):
-        raise FreezeMismatchError(
-            f"{path} is this record's final report; use another --out-dir", "report_exists"
+    if was_rehearsal or (not rehearsal and record.state == FreezeState.SCORED.value):
+        return
+    # Only a rehearsal may go elsewhere: another folder never justifies a second
+    # locked report of one record.
+    if rehearsal:
+        advice = "use another --out-dir"
+    elif record.state == FreezeState.FROZEN.value:
+        advice = (
+            "the record says FROZEN, so it was reset, for example by Git; restore its "
+            "REPORTED copy and write no second locked report"
         )
+    else:
+        advice = "this record's run is finished"
+    raise FreezeMismatchError(f"{path} is this record's final report; {advice}", "report_exists")
 
 
 @dataclass(frozen=True)
@@ -311,8 +397,17 @@ class WiringCheck:
     reference_eer: Mapping[str, float]
 
 
-def load_wiring_check(spec: Mapping[str, Any], record: FreezeRecord) -> WiringCheck | None:
-    """The settings' ``wiring_check`` block, or None when they have no such key."""
+def load_wiring_check(
+    spec: Mapping[str, Any],
+    record: FreezeRecord,
+    rows: Sequence[Mapping[str, Any]],
+    tags: Mapping[str, ClipTags],
+) -> WiringCheck | None:
+    """The settings' ``wiring_check`` block, or None when they have no such key.
+
+    Its slice may share no clip with the primary slice: the check shows an EER before
+    the locked report does.
+    """
 
     if "wiring_check" not in spec:
         return None
@@ -327,8 +422,8 @@ def load_wiring_check(spec: Mapping[str, Any], record: FreezeRecord) -> WiringCh
 
     if not isinstance(block, Mapping) or set(block) != _WIRING_KEYS:
         refuse(f"needs exactly the keys {sorted(_WIRING_KEYS)}")
-    slice_ids = [s.slice_id for s in record.slices]
-    if block["slice_id"] not in slice_ids:
+    slices = {s.slice_id: s for s in record.slices}
+    if block["slice_id"] not in list(slices):  # a list: the value may not be hashable
         refuse(f"unknown slice {block['slice_id']!r}")
     if block["condition"] != record.conditions[0]:
         refuse(f"the condition must be the first one scored, {record.conditions[0]!r}")
@@ -338,6 +433,16 @@ def load_wiring_check(spec: Mapping[str, Any], record: FreezeRecord) -> WiringCh
         refuse(f"reference_eer must name exactly the frozen candidates {sorted(candidate_ids)}")
     if not all(rate(v) for v in (block["max_abs_eer_difference"], *reference.values())):
         refuse("the tolerance and every reference EER are fractions between 0 and 0.5")
+    clips = _clips(rows)
+    checked, primary = (
+        {c.clip_id for c in _filter_by_slice(clips, s.clip_filter, s.partition, tags)}
+        for s in (slices[block["slice_id"]], slices[str(record.primary_slice)])
+    )
+    if checked & primary:
+        refuse(
+            f"slice {block['slice_id']!r} shares {len(checked & primary)} clips with the "
+            f"primary slice {record.primary_slice!r}, whose EER the report shows first"
+        )
     return WiringCheck(**block)
 
 
