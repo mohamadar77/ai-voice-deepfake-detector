@@ -10,6 +10,10 @@ Fixes from the serving code review
 ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)). The model,
 threshold, preprocessing and scores are unchanged.
 
+Also a fix to the container smoke script
+([#148](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/148)): its
+read-only and retention checks could not fail. The image and the service are unchanged.
+
 Also fixes to CNN training
 ([#141](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/141),
 [#142](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/142)). Nothing
@@ -22,6 +26,19 @@ descriptive and changes no model, threshold or result.
 Also checks that close gaps in the evaluation freeze, and checks that run before the
 one-way steps of an evaluation on tag slices. No model, threshold, frozen record or
 published result changed.
+
+Also a fix to the Linux host setup script
+([#149](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/149)): it reported
+success without the dataset. It now reads `VOICE_DETECTOR_LA_ROOT`, creates no links and
+stops when the dataset, `ffmpeg` or its `libopus` encoder is missing.
+
+The same script now also installs `tmux`, `curl` and `unzip`, falls back to Fedora's
+`ffmpeg-free`, and installs `uv` 0.13.0 when it is missing. With
+`VOICE_DETECTOR_DOWNLOAD_LA=1` it downloads the official `LA.zip` (7.6 GB, kept beside the
+dataset folder), resumes a partial download, does not fetch a complete one again, and
+unpacks it only if its SHA-256 matches [`docs/data.md`](docs/data.md). It refuses a target
+that git would not ignore or that is not empty, and skips the download once the dataset is
+in place.
 
 ### Changed behaviour
 
