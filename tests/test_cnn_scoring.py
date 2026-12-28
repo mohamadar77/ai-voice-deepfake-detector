@@ -417,3 +417,29 @@ def test_describe_is_an_allowlisted_summary_without_paths(bundle, tmp_path: Path
     assert info["run_label"] == "unit"
     assert info["threshold_basis"]["value"] == _THRESHOLD
     assert str(tmp_path) not in str(info)
+
+
+def test_a_record_with_the_crop_policy_and_codec_keys_loads_and_scores_alike(
+    bundle, tmp_path: Path
+):
+    directory, model, (mean, std) = bundle
+    record = _run_record(model, mean, std)
+    record["crop_policy"] = "crop-v2"
+    record["augmentation"] = {
+        "enabled": True,
+        "global_seed": 20261004,
+        "global_seed_source": "robustness_config",
+        "codec_tool": {
+            "ffmpeg": "ffmpeg version 9",
+            "libavcodec": "libavcodec 63. 1.102 / 63. 1.102",
+            "encoder": "libopus",
+            "round_trip_sha256": "0" * 64,
+        },
+    }
+    newer = tmp_path / "cnn_newer"
+    save_cnn_bundle(model, record, (mean, std), newer)
+
+    wave = _wave(3 * _WINDOW + 4321, seed=7)
+    old = load_cnn_scorer(directory).score_waveform(wave)
+    new = load_cnn_scorer(newer).score_waveform(wave)
+    assert new.clip_score == old.clip_score and new.n_windows == old.n_windows

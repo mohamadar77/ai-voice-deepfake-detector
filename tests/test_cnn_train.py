@@ -511,3 +511,64 @@ def test_train_cnn_clean_augmentation_disabled() -> None:
         aug = run_record["augmentation"]
         assert aug["enabled"] is False
         assert aug["probability"] is None
+
+
+# -- run record: crop policy and augmentation seed (#162) --------------------
+
+
+def _split_rows(folder: Path) -> tuple[list[dict], list[dict]]:
+    rows = _make_rows(folder, _SPEAKERS)
+    return (
+        [r for r in rows if r["official_split"] == "train"],
+        [r for r in rows if r["official_split"] == "development"],
+    )
+
+
+def _run_record_of(
+    folder: Path, *, robustness_config: dict | None = None, seed: int = 42
+) -> dict:
+    train_rows, dev_rows = _split_rows(folder)
+    record, _, _ = train_cnn(
+        train_rows, dev_rows, _build_frozen_record(), _STUDY_CONFIG,
+        seed=seed, robustness_config=robustness_config,
+    )
+    return record
+
+
+def test_a_clean_record_names_the_crop_policy_and_no_augmentation_seed(tmp_path: Path) -> None:
+    record = _run_record_of(tmp_path)
+    assert record["crop_policy"] == "crop-v2"
+    assert record["augmentation"]["global_seed"] is None
+    assert record["augmentation"]["global_seed_source"] is None
+
+
+def test_an_augmented_record_holds_the_seed_of_its_config(tmp_path: Path) -> None:
+    record = _run_record_of(tmp_path, robustness_config=_ROBUSTNESS_CONFIG)
+    assert record["crop_policy"] == "crop-v2"
+    assert record["augmentation"]["global_seed"] == 20261004
+    assert record["augmentation"]["global_seed_source"] == "robustness_config"
+
+
+def test_without_a_config_seed_the_record_says_the_run_seed_was_used(tmp_path: Path) -> None:
+    config = {k: v for k, v in _ROBUSTNESS_CONFIG.items() if k != "global_seed"}
+    record = _run_record_of(tmp_path, robustness_config=config, seed=43)
+    assert record["augmentation"]["global_seed"] == 43
+    assert record["augmentation"]["global_seed_source"] == "run_seed"
+
+
+def test_the_saved_record_keeps_the_new_keys(tmp_path: Path) -> None:
+    frozen = _build_frozen_record()
+    train_rows, dev_rows = _split_rows(tmp_path)
+    assignment = record_assignment(frozen)
+    for row in dev_rows:
+        row["development_role"] = assignment[row["speaker_id"]]
+    _, outputs = train_and_save_cnn(
+        train_rows, dev_rows, frozen, _STUDY_CONFIG,
+        seed=42, out_dir=tmp_path / "bundle", manifest_hash="a" * 64,
+        reservation_record_sha256="b" * 64, environment={"cpu_count": 2},
+        robustness_config=_ROBUSTNESS_CONFIG,
+    )
+    saved = json.loads(outputs["record"].read_text())
+    assert saved["crop_policy"] == "crop-v2"
+    assert saved["augmentation"]["global_seed"] == 20261004
+    assert saved["augmentation"]["global_seed_source"] == "robustness_config"
