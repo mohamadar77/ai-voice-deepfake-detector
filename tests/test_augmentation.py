@@ -7,11 +7,14 @@ and skipped when ffmpeg is unavailable.
 
 from __future__ import annotations
 
+import hashlib
 import shutil
+import subprocess
 
 import numpy as np
 import pytest
 
+from voice_detector import augmentation
 from voice_detector.augmentation import (
     AUGMENTATION_VERSION,
     CodecResult,
@@ -314,3 +317,81 @@ def test_augmentor_set_epoch() -> None:
     assert aug.epoch == 0
     aug.set_epoch(5)
     assert aug.epoch == 5
+
+
+# ---------------------------------------------------------------------------
+# codec_tool_record (#153)
+# ---------------------------------------------------------------------------
+
+_VERSION_OUTPUT = (
+    "ffmpeg version 9.9 Copyright\n"
+    "libavutil      60.  1.100 / 60.  1.100\n"
+    "libavcodec     63.  1.102 / 63.  1.102\n"
+)
+
+
+def _canned_ffmpeg(monkeypatch: pytest.MonkeyPatch, *, encoders: str = " A..... libopus") -> None:
+    """Answer the two ffmpeg queries without ffmpeg."""
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        out = encoders if "-encoders" in command else _VERSION_OUTPUT
+        return subprocess.CompletedProcess(command, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/fake/ffmpeg")
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_the_codec_tool_record_describes_the_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
+    _canned_ffmpeg(monkeypatch)
+    decoded = np.linspace(-0.5, 0.5, 100, dtype=np.float32)
+    sent: list[tuple[int, int, int]] = []
+
+    def round_trip(waveform: np.ndarray, *, sample_rate: int, bitrate_kbps: int) -> CodecResult:
+        sent.append((waveform.size, sample_rate, bitrate_kbps))
+        return CodecResult(
+            waveform=decoded, original_length=waveform.size, output_length=decoded.size,
+            samples_delta=0, codec="libopus", bitrate_kbps=bitrate_kbps, container="ogg",
+            ffmpeg_version="ffmpeg version 9.9 Copyright",
+        )
+
+    monkeypatch.setattr(augmentation, "codec_transform", round_trip)
+    record = augmentation.codec_tool_record(sample_rate=8000, bitrate_kbps=12)
+    assert record == {
+        "ffmpeg": augmentation.check_ffmpeg(),
+        "libavcodec": "libavcodec 63. 1.102 / 63. 1.102",
+        "encoder": "libopus",
+        "round_trip_sha256": hashlib.sha256(decoded.tobytes()).hexdigest(),
+    }
+    assert sent == [(8000, 8000, 12)]
+
+
+def test_a_tool_without_the_libopus_encoder_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _canned_ffmpeg(monkeypatch, encoders=" A..... aac")
+    with pytest.raises(TransformationError, match="libopus"):
+        augmentation.codec_tool_record()
+
+
+def test_a_missing_ffmpeg_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(TransformationError, match="ffmpeg not found"):
+        augmentation.codec_tool_record()
+
+
+def test_the_probe_signal_is_fixed() -> None:
+    signal = augmentation._probe_signal(16000)
+    assert signal.dtype == np.float32 and signal.size == 16000
+    assert signal[:4].tolist() == [
+        0.1695556640625, 0.208740234375, -0.253387451171875, 0.17071533203125,
+    ]
+    assert hashlib.sha256(signal.tobytes()).hexdigest() == (
+        "6b32fad892c633289f0b754e362e8685f65b15386e2a7fc2bb9ff50f94bcf36d"
+    )
+
+
+@requires_ffmpeg
+def test_the_real_tool_gives_the_same_record_twice() -> None:
+    first, second = augmentation.codec_tool_record(), augmentation.codec_tool_record()
+    assert first == second
+    assert first["encoder"] == "libopus"
+    assert first["ffmpeg"] == augmentation.check_ffmpeg()
+    assert len(first["round_trip_sha256"]) == 64 and int(first["round_trip_sha256"], 16) >= 0

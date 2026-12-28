@@ -6,6 +6,7 @@ train → select → threshold → save path runs in seconds without real data.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import soundfile as sf
 import torch
 
 from voice_detector import cnn_train as cnn_train_module
+from voice_detector.augmentation import TransformationError
 from voice_detector.cnn_dataset import MelSpec
 from voice_detector.cnn_train import (
     CNN_STUDY_VERSION,
@@ -572,3 +574,68 @@ def test_the_saved_record_keeps_the_new_keys(tmp_path: Path) -> None:
     assert saved["crop_policy"] == "crop-v2"
     assert saved["augmentation"]["global_seed"] == 20261004
     assert saved["augmentation"]["global_seed_source"] == "robustness_config"
+
+
+# -- run record: the codec tool (#153) ---------------------------------------
+
+_TOOL = {
+    "ffmpeg": "ffmpeg version 9",
+    "libavcodec": "libavcodec 63. 1.102 / 63. 1.102",
+    "encoder": "libopus",
+    "round_trip_sha256": "c" * 64,
+}
+
+
+def _codec_declared_but_unused() -> dict:
+    """A config that declares the codec while no clip goes through ffmpeg."""
+
+    config = copy.deepcopy(_ROBUSTNESS_CONFIG)
+    config["training_augmentation"]["probability"] = 0.0
+    config["training_augmentation"]["transforms"]["codec"]["probability"] = 0.5
+    return config
+
+
+def _must_not_be_called(*args: object, **kwargs: object) -> None:
+    raise AssertionError("this run has no codec to describe")
+
+
+def test_a_clean_run_needs_no_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("check_ffmpeg", "codec_tool_record"):
+        monkeypatch.setattr(f"voice_detector.augmentation.{name}", _must_not_be_called)
+    record = _run_record_of(tmp_path)
+    assert record["augmentation"]["codec_tool"] is None
+
+
+def test_an_augmented_run_without_the_codec_describes_no_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("voice_detector.augmentation.codec_tool_record", _must_not_be_called)
+    record = _run_record_of(tmp_path, robustness_config=_ROBUSTNESS_CONFIG)
+    assert record["augmentation"]["codec_tool"] is None
+
+
+def test_an_augmented_record_holds_the_codec_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict] = []
+
+    def fake(**kwargs: object) -> dict:
+        calls.append(kwargs)
+        return dict(_TOOL)
+
+    monkeypatch.setattr("voice_detector.augmentation.codec_tool_record", fake)
+    record = _run_record_of(tmp_path, robustness_config=_codec_declared_but_unused())
+    assert record["augmentation"]["codec_tool"] == _TOOL
+    assert calls == [{"sample_rate": 16000, "bitrate_kbps": 24}]
+
+
+def test_an_unusable_codec_tool_stops_the_run_before_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(**kwargs: object) -> None:
+        raise TransformationError("ffmpeg has no libopus encoder")
+
+    monkeypatch.setattr("voice_detector.augmentation.codec_tool_record", broken)
+    monkeypatch.setattr(cnn_train_module, "compute_norm_stats", _must_not_be_called)
+    with pytest.raises(TransformationError, match="libopus"):
+        _run_record_of(tmp_path, robustness_config=_codec_declared_but_unused())

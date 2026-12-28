@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -113,6 +114,51 @@ def _ffmpeg_version_cached() -> str:
     if not hasattr(_ffmpeg_version_cached, "_value"):
         _ffmpeg_version_cached._value = check_ffmpeg()  # type: ignore[attr-defined]
     return _ffmpeg_version_cached._value  # type: ignore[attr-defined]
+
+
+def _probe_signal(n_samples: int) -> np.ndarray:
+    """A fixed noise-like signal built from integers only, so it is the same on every machine."""
+
+    state = 12345
+    out = np.empty(n_samples, dtype=np.float64)
+    for i in range(n_samples):
+        state = (1103515245 * state + 12345) & 0x7FFFFFFF
+        out[i] = ((state >> 8) % 20001 - 10000) / 32768.0
+    return out.astype(np.float32)
+
+
+def codec_tool_record(*, sample_rate: int = 16000, bitrate_kbps: int = 24) -> dict[str, Any]:
+    """Describe the tool that will encode training audio, or raise ``TransformationError``.
+
+    Keys: ``ffmpeg`` (what :func:`check_ffmpeg` returns), ``libavcodec`` (that line of
+    ``ffmpeg -version`` with spaces collapsed, or None), ``encoder`` (``libopus``) and
+    ``round_trip_sha256``: the SHA-256 of a fixed 1 s signal after the encode and decode
+    that :func:`codec_transform` does. ffmpeg does not expose the libopus library
+    version, so that hash stands in for it: it changes when the encoder's output does.
+    """
+
+    version = check_ffmpeg()
+    exe = shutil.which("ffmpeg")
+    full = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=10).stdout
+    libavcodec = next(
+        (" ".join(line.split()) for line in full.splitlines() if line.startswith("libavcodec")),
+        None,
+    )
+    encoders = subprocess.run(
+        [exe, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=30
+    ).stdout
+    if "libopus" not in encoders:
+        raise TransformationError("ffmpeg has no libopus encoder")
+    result = codec_transform(
+        _probe_signal(sample_rate), sample_rate=sample_rate, bitrate_kbps=bitrate_kbps
+    )
+    decoded = np.ascontiguousarray(result.waveform, dtype=np.float32)
+    return {
+        "ffmpeg": version,
+        "libavcodec": libavcodec,
+        "encoder": result.codec,
+        "round_trip_sha256": hashlib.sha256(decoded.tobytes()).hexdigest(),
+    }
 
 
 # ---------------------------------------------------------------------------

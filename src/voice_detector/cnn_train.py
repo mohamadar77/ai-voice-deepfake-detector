@@ -211,8 +211,9 @@ def train_cnn(
 
     augment_fn = None
     global_seed_source = None
+    codec_tool = None
     if robustness_config is not None:
-        from voice_detector.augmentation import TrainingAugmentor
+        from voice_detector.augmentation import TrainingAugmentor, codec_tool_record
 
         aug_cfg = robustness_config.get("training_augmentation", {})
         transforms = aug_cfg.get("transforms", {})
@@ -238,6 +239,14 @@ def train_cnn(
         global_seed_source = (
             "robustness_config" if "global_seed" in robustness_config else "run_seed"
         )
+        if augment_fn.codec_probability > 0:
+            # Stop now, not hours into training, and record what encodes the audio.
+            codec_tool = codec_tool_record(
+                sample_rate=mel_spec.sample_rate_hz,
+                bitrate_kbps=augment_fn.codec_bitrate_kbps,
+            )
+            digest = codec_tool["round_trip_sha256"][:12]
+            print(f"Codec tool: {codec_tool['ffmpeg']} (round trip {digest})")
 
     print(f"Crop policy: {CROP_POLICY_VERSION} (seed from run seed, clip ID and epoch)")
     print(f"Computing normalization statistics on {min(2000, len(train_rows))} training clips...")
@@ -407,6 +416,7 @@ def train_cnn(
             "robustness_version": robustness_config.get("version") if robustness_config else None,
             "global_seed": augment_fn.global_seed if augment_fn else None,
             "global_seed_source": global_seed_source,
+            "codec_tool": codec_tool,
         },
         "input_policy": study_config.get("input_policy", {}),
         "crop_policy": CROP_POLICY_VERSION,
