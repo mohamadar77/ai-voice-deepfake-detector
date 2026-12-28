@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import functools
 import hashlib
 import importlib
@@ -701,6 +702,7 @@ def _eval_freeze(
     *,
     dry_run: bool,
     reservation_record_path: Path,
+    expect_candidates_path: Path | None = None,
 ) -> int:
     """Create and freeze an evaluation protocol record (#35).
 
@@ -728,6 +730,15 @@ def _eval_freeze(
             hint="rebuild the manifest with build-manifest",
         )
 
+    from voice_detector.eval_preflight import (
+        check_declared_values,
+        check_expected_candidates,
+        check_slices,
+        check_tags,
+        check_tags_unused,
+        load_wiring_check,
+        read_tags,
+    )
     from voice_detector.eval_scoring import (
         BundleProvenanceError,
         ScoringPreflightError,
@@ -738,10 +749,30 @@ def _eval_freeze(
         check_reservation_coverage,
         describe_bundle,
     )
-    from voice_detector.evaluation import REQUIRED_SETTINGS_FILES
+    from voice_detector.evaluation import (
+        REQUIRED_SETTINGS_FILES,
+        TAG_SLICE_SCHEMA_VERSION,
+        FreezeMismatchError,
+        load_evaluation_spec,
+        load_freeze_record,
+    )
     from voice_detector.features import preprocessing_fingerprint
     from voice_detector.preprocessing import PREPROCESSING_VERSION, PreprocessingConfig
     from voice_detector.reservation import extract_role_assignment
+
+    expected = expected_sha256 = None
+    if expect_candidates_path is not None:
+        try:
+            expected = load_freeze_record(expect_candidates_path)
+            expected_sha256 = hashlib.sha256(Path(expect_candidates_path).read_bytes()).hexdigest()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            return _refuse(
+                "expected_record_invalid",
+                record=str(expect_candidates_path),
+                detail=f"{type(exc).__name__}: {exc}",
+            )
+    # A bundle that names no training data is accepted only as one of these.
+    accepted_hashes = [] if expected is None else [c.bundle_hash for c in expected.candidates]
 
     config_dir = Path(evaluation_config_path).parent
     missing = [name for name in REQUIRED_SETTINGS_FILES if not (config_dir / name).is_file()]
@@ -816,6 +847,7 @@ def _eval_freeze(
                 reservation_sha256,
                 preprocessing_version=PREPROCESSING_VERSION,
                 bundle_hash=hash_directory(bundle_dir),
+                accepted_hashes=accepted_hashes,
             )
         except BundleProvenanceError as exc:
             return _refuse(exc.reason, bundle=str(bundle_dir), detail=str(exc))
@@ -835,7 +867,11 @@ def _eval_freeze(
             hint="provide at least one --bundle directory",
         )
 
+    preflight: dict[str, Any] | None = None
     try:
+        if expected is not None:
+            check_expected_candidates(candidates, expected.candidates)
+        evaluation_spec = load_evaluation_spec(Path(evaluation_config_path))
         draft = create_draft(
             candidates,
             rows,
@@ -844,13 +880,36 @@ def _eval_freeze(
                 PreprocessingConfig.from_mapping(config.raw)
             ),
             reservation_record_sha256=reservation_sha256,
-            evaluation_spec_path=Path(evaluation_config_path),
+            evaluation_spec=evaluation_spec,
         )
+        if draft.schema_version == TAG_SLICE_SCHEMA_VERSION:
+            tags = read_tags(catalog_path)
+            check_tags(rows, tags, str(draft.clip_tags_sha256))
+            check_declared_values(evaluation_spec, tags)
+            slices = check_slices(
+                draft.slices, draft.primary_slice, draft.bootstrap, rows, tags
+            )
+            wiring = load_wiring_check(evaluation_spec, draft, rows, tags)
+            preflight = {
+                "slices": slices,
+                "wiring_check": None if wiring is None else dataclasses.asdict(wiring),
+            }
+        else:
+            check_tags_unused(catalog_path)
+    except FreezeMismatchError as exc:  # before ValueError, its parent class
+        return _refuse(exc.reason, detail=str(exc))
     except ValueError as exc:
         return _refuse("settings_invalid", detail=str(exc))
 
+    # For the owner to compare before the record is committed.
+    checked: dict[str, Any] = {} if preflight is None else {"preflight": preflight}
+    if expected is not None:
+        checked["expected_candidates"] = {
+            "record": str(expect_candidates_path),
+            "sha256": expected_sha256,
+        }
     if dry_run:
-        print(json.dumps(draft.as_dict(), indent=2, sort_keys=True))
+        print(json.dumps({**draft.as_dict(), **checked}, indent=2, sort_keys=True))
         return 0
 
     frozen = freeze_record(draft)
@@ -866,6 +925,7 @@ def _eval_freeze(
                 "n_conditions": len(frozen.conditions),
                 "manifest_hash": frozen.manifest_hash,
                 "output": str(out_path),
+                **checked,
             },
             indent=2,
             sort_keys=True,
@@ -897,6 +957,12 @@ def _eval_score(
     under the same freeze record.
     """
 
+    from voice_detector.eval_preflight import (
+        WiringFailedError,
+        load_wiring_check,
+        open_record,
+        run_wiring_check,
+    )
     from voice_detector.eval_scoring import (
         ParallelConfig,
         ParityFailedError,
@@ -920,9 +986,6 @@ def _eval_score(
         freeze_identity_hash,
         load_evaluation_spec,
         verify_freeze_against_artifacts,
-    )
-    from voice_detector.evaluation import (
-        load_freeze_record as load_eval_record,
     )
     from voice_detector.features import preprocessing_fingerprint
     from voice_detector.manifest import code_state, resolve_local_path
@@ -954,8 +1017,10 @@ def _eval_score(
         )
 
     try:
-        record = load_eval_record(freeze_record_path)
-    except ValueError as exc:
+        record, tags = open_record(freeze_record_path, rows, catalog_path)
+    except FreezeMismatchError as exc:  # before ValueError, its parent class
+        return _refuse(exc.reason, detail=str(exc))
+    except ValueError as exc:  # other errors may have a ``reason`` of their own
         return _refuse("record_invalid", detail=str(exc))
     if record.state != "FROZEN":
         return _refuse(
@@ -969,6 +1034,7 @@ def _eval_score(
     candidate_ids = [c.candidate_id for c in record.candidates]
     dev_gate = partition == "development" and max_clips is None
     parity_report: dict[str, Any] | None = None
+    wiring_report: dict[str, Any] | None = None
     summary = None
     error: Exception | None = None
     provenance: dict[str, str] | None = None
@@ -1002,9 +1068,11 @@ def _eval_score(
             dev_meta = check_store_for_report(
                 dev_store, record, partition="development", require_parity=True
             )
-        tolerances = ParityTolerances.from_spec(
-            load_evaluation_spec(config_dir / "evaluation_protocol.yaml")
-        )
+        evaluation_spec = load_evaluation_spec(config_dir / "evaluation_protocol.yaml")
+        tolerances = ParityTolerances.from_spec(evaluation_spec)
+        wiring = None
+        if tags is not None:
+            wiring = load_wiring_check(evaluation_spec, record, rows, tags)
         spec = load_robustness_spec(
             config_dir / "robustness_spec.yaml", required=record.conditions
         )
@@ -1073,6 +1141,24 @@ def _eval_score(
                 raise ParityFailedError("dev parity failed after the clean condition")
             set_metadata_once(store_path, "dev_parity", "passed")
 
+        def wiring_gate(condition: str) -> None:
+            nonlocal wiring_report
+            if partition != "evaluation" or wiring is None or condition != wiring.condition:
+                return
+            assert tags is not None  # a wiring check is only loaded with tags
+            wiring_report = run_wiring_check(store_path, record, tags, wiring)
+            failed = sorted(c for c, r in wiring_report.items() if not r["within_tolerance"])
+            if failed:
+                raise WiringFailedError(
+                    f"the EER of slice {wiring.slice_id!r} is not near its known value "
+                    f"for {failed}"
+                )
+            set_metadata_once(store_path, "wiring_check", "passed")
+
+        def after_condition(condition: str) -> None:
+            parity_gate(condition)
+            wiring_gate(condition)
+
         summary = score_partition(
             rows,
             candidate_ids,
@@ -1089,7 +1175,7 @@ def _eval_score(
             parallel=parallel,
             provenance=provenance,
             before_commit=check_code_unchanged,
-            after_condition=parity_gate,
+            after_condition=after_condition,
             progress=lambda message: print(message, file=sys.stderr),
         )
     except ParityFailedError as exc:
@@ -1100,14 +1186,21 @@ def _eval_score(
         error = exc
         _write_scoring_sidecar(
             config_path, store_path, torch_threads, resume, max_clips, summary, parity_report, exc,
-            workers, provenance,
+            workers, provenance, wiring_report,
         )
         raise
 
     sidecar = _write_scoring_sidecar(
         config_path, store_path, torch_threads, resume, max_clips, summary, parity_report, error,
-        workers, provenance,
+        workers, provenance, wiring_report,
     )
+    if isinstance(error, WiringFailedError):
+        return _refuse(
+            "wiring_check_failed",
+            detail=str(error),
+            wiring_check=wiring_report,
+            run_info=str(sidecar) if sidecar else None,
+        )
     if isinstance(error, ParityFailedError):
         return _refuse(
             "parity_failed",
@@ -1131,6 +1224,7 @@ def _eval_score(
                 "store": str(store_path),
                 "run_info": str(sidecar) if sidecar else None,
                 "dev_parity": parity_report,
+                "wiring_check": wiring_report,
             },
             indent=2,
             sort_keys=True,
@@ -1150,6 +1244,7 @@ def _write_scoring_sidecar(
     error: Exception | None,
     workers: int = 1,
     provenance: dict[str, str] | None = None,
+    wiring_report: dict[str, Any] | None = None,
 ) -> Path | None:
     """Write the scoring run record next to the store, also after a failed run."""
 
@@ -1161,6 +1256,7 @@ def _write_scoring_sidecar(
         run_info["dependency_versions"] = json.loads(provenance["dependency_versions"])
         run_info["tracked_clean"] = provenance["tracked_clean"]
     run_info["dev_parity"] = parity_report
+    run_info["wiring_check"] = wiring_report
     run_info["error"] = None if error is None else f"{type(error).__name__}: {error}"
     sidecar = Path(store_path).with_name(
         f"{Path(store_path).stem}.scoring-run-{run_info['finished_utc'].replace(':', '')}.json"
@@ -1275,20 +1371,36 @@ def _scoring_run_info(
     }
 
 
-def _has_an_interval(report: Mapping[str, Any], slices: Sequence[Any]) -> bool:
-    """Whether any evaluation slice of any result has two finite interval bounds.
+def _has_an_interval(
+    report: Mapping[str, Any], slices: Sequence[Any], primary_slice: str | None = None
+) -> bool:
+    """Whether the report has the intervals a locked report needs.
 
-    Development slices do not count: they would hide a locked result without any.
+    With ``primary_slice``, every result must hold that slice once, with two finite
+    bounds. Without it, one evaluation slice of one result is enough; development
+    slices do not count, as they would hide a locked result without any.
     """
 
+    def finite(entry: Mapping[str, Any]) -> bool:
+        interval = entry.get("bootstrap_ci")
+        return interval is not None and all(
+            math.isfinite(interval[bound]) for bound in ("ci_lower", "ci_upper")
+        )
+
+    if primary_slice is not None:
+        primary = [
+            [entry for entry in result["slices"] if entry["slice_id"] == primary_slice]
+            for result in report["results"]
+        ]
+        return bool(primary) and all(len(found) == 1 and finite(found[0]) for found in primary)
     locked = {s.slice_id for s in slices if s.partition == "evaluation"} or {
         s.slice_id for s in slices
     }
     return any(
-        math.isfinite(interval["ci_lower"]) and math.isfinite(interval["ci_upper"])
+        finite(entry)
         for result in report["results"]
         for entry in result["slices"]
-        if entry["slice_id"] in locked and (interval := entry.get("bootstrap_ci")) is not None
+        if entry["slice_id"] in locked
     )
 
 
@@ -1344,6 +1456,8 @@ def _eval_report(
     with_bootstrap: bool,
     dev_store: Path | None = None,
     workers: int = 1,
+    manifest_dir: Path | None = None,
+    evaluation_config_path: Path | None = None,
 ) -> int:
     """Generate the evaluation report from scored predictions (#35).
 
@@ -1354,21 +1468,29 @@ def _eval_report(
     """
 
     from voice_detector.bootstrap import BootstrapSpec as BootSpec
-    from voice_detector.eval_report import compute_report_hash, generate_report
+    from voice_detector.eval_preflight import (
+        check_out_dir,
+        check_report_target,
+        check_store_clips,
+        load_wiring_check,
+        open_record,
+    )
+    from voice_detector.eval_report import _check_tags, compute_report_hash, generate_report
     from voice_detector.eval_scoring import (
         StoreStateError,
         check_store_for_report,
         check_store_provenance,
     )
     from voice_detector.evaluation import (
+        FreezeMismatchError,
         check_bootstrap_settings,
         freeze_identity_hash,
+        load_evaluation_spec,
         mark_reported,
         mark_scored,
         save_freeze_record,
-    )
-    from voice_detector.evaluation import (
-        load_freeze_record as load_eval_record,
+        verify_manifest,
+        verify_settings,
     )
     from voice_detector.prediction_store import (
         compute_predictions_hash,
@@ -1378,10 +1500,46 @@ def _eval_report(
 
     if workers < 1 or workers > (os.cpu_count() or 1):
         return _refuse("invalid_workers", workers=workers, cpu_count=os.cpu_count())
+    rows = catalog_path = None
+    if manifest_dir is not None:
+        catalog_path = Path(manifest_dir) / "manifest.sqlite"
+        if not catalog_path.is_file():
+            return _refuse(
+                "catalog_not_found",
+                catalog=str(catalog_path),
+                hint="pass the folder that holds the frozen manifest.sqlite",
+            )
+        rows, _meta = read_manifest_sqlite(catalog_path)
+    wiring = labels = None
     try:
-        record = load_eval_record(freeze_record_path)
-    except ValueError as exc:
+        # A tag-slice record needs both options, whichever one is missing: without the
+        # rows it is refused. Any other record needs the catalog alone to show it has
+        # no tags.
+        both = rows is not None and evaluation_config_path is not None
+        record, tags = open_record(freeze_record_path, rows if both else None, catalog_path)
+        if rows is not None:
+            verify_manifest(record, rows)
+        if evaluation_config_path is not None:
+            settings_path = Path(evaluation_config_path)
+            if settings_path.name != "evaluation_protocol.yaml":
+                raise FreezeMismatchError(
+                    "--evaluation-config must be the frozen evaluation_protocol.yaml",
+                    "settings_not_pinned",
+                )
+            verify_settings(record, settings_path.parent)
+            if tags is not None:
+                spec = load_evaluation_spec(settings_path)
+                wiring = load_wiring_check(spec, record, rows, tags)
+                labels = {
+                    str(row["clip_id"]): row["label"]
+                    for row in rows
+                    if row["official_split"] == "evaluation"
+                }
+    except FreezeMismatchError as exc:  # before ValueError, its parent class
+        return _refuse(exc.reason, detail=str(exc))
+    except ValueError as exc:  # other errors may have a ``reason`` of their own
         return _refuse("record_invalid", detail=str(exc))
+    rows = None  # large, not used below, and the report may start worker processes
     if not Path(store_path).is_file():
         return _refuse("store_not_found", store=str(store_path))
 
@@ -1420,6 +1578,11 @@ def _eval_report(
                     reason="provenance_mismatch",
                 )
             scoring = _check_report_code(freeze_record_path, record, eval_meta)
+            if wiring is not None and eval_meta.get("wiring_check") != "passed":
+                raise StoreStateError(
+                    f"{store_path} has no passed wiring check, which the settings declare",
+                    reason="wiring_check_not_passed",
+                )
         elif rehearsal:
             check_store_for_report(store_path, record, partition="development")
             if dev_store is not None:
@@ -1432,10 +1595,24 @@ def _eval_report(
                 f"store partition {partition!r} is neither development nor evaluation",
                 reason="store_partition_unknown",
             )
-    except StoreStateError as exc:
+        check_report_target(out_dir, record, rehearsal=rehearsal)
+    except (StoreStateError, FreezeMismatchError) as exc:
         return _refuse(exc.reason, detail=str(exc))
 
+    # Whatever can refuse the input comes before the record is saved as SCORED.
     predictions_hash = compute_predictions_hash(store_path)
+    predictions = read_predictions(store_path)
+    if tags is not None:
+        try:
+            _check_tags(record, predictions, tags)
+        except ValueError as exc:
+            return _refuse("clip_tags_disagree", detail=str(exc))
+    try:
+        if labels is not None and not rehearsal:
+            check_store_clips(predictions, labels, record)
+        check_out_dir(out_dir)
+    except FreezeMismatchError as exc:
+        return _refuse(exc.reason, detail=str(exc))
     if not rehearsal:
         if record.state == "FROZEN":
             record = mark_scored(record, predictions_hash)
@@ -1452,7 +1629,6 @@ def _eval_report(
                 hint="the evaluation record must be SCORED before generating a report",
             )
 
-    predictions = read_predictions(store_path)
     dev_hash = None
     if dev_store is not None:
         predictions += read_predictions(dev_store)
@@ -1483,15 +1659,17 @@ def _eval_report(
             "dev_predictions_hash": dev_hash,
             **scoring,
         },
+        tags=tags,
     )
     report_path = out_dir / "evaluation_report.json"
     report_hash = compute_report_hash(report_path)
-    if not rehearsal and not _has_an_interval(report, record.slices):
+    if not rehearsal and not _has_an_interval(report, record.slices, record.primary_slice):
         return _refuse(
             "no_usable_interval",
             report=str(report_path),
-            hint="no evaluation slice has a finite bootstrap interval, so the report is "
-            "not final; the record stays SCORED",
+            hint="no finite bootstrap interval for the primary slice, or for any evaluation "
+            "slice if the record names none, so the report is not final; the record stays "
+            "SCORED",
         )
     if not rehearsal:
         record = mark_reported(record, report_hash)
@@ -2302,6 +2480,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="committed frozen reservation record the bundles must have been trained on",
     )
     eval_freeze.add_argument(
+        "--expect-candidates",
+        type=Path,
+        default=None,
+        help="freeze record whose candidates these must be, field by field; its bundles are "
+        "accepted by hash even if their run records name no training data",
+    )
+    eval_freeze.add_argument(
         "--dry-run",
         action="store_true",
         help="print the draft record without freezing",
@@ -2414,6 +2599,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--bootstrap",
         action="store_true",
         help="compute speaker-grouped bootstrap confidence intervals",
+    )
+    eval_report.add_argument(
+        "--manifest-dir",
+        type=Path,
+        default=None,
+        help="directory holding the frozen manifest.sqlite; needed for a record with tag "
+        "slices, and checked against the record when given",
+    )
+    eval_report.add_argument(
+        "--evaluation-config",
+        type=Path,
+        default=None,
+        help="the frozen evaluation_protocol.yaml; needed for a record with tag slices, and "
+        "checked against the record when given",
     )
     eval_supplement = subparsers.add_parser(
         "eval-supplement",
@@ -2599,6 +2798,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.out,
             dry_run=args.dry_run,
             reservation_record_path=args.reservation_record,
+            expect_candidates_path=args.expect_candidates,
         )
     if args.command == "eval-score":
         return _eval_score(
@@ -2621,6 +2821,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             with_bootstrap=args.bootstrap,
             dev_store=args.dev_store,
             workers=args.workers,
+            manifest_dir=args.manifest_dir,
+            evaluation_config_path=args.evaluation_config,
         )
     if args.command == "eval-supplement":
         return _eval_supplement(

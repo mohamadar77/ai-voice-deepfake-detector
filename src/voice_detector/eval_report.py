@@ -213,12 +213,10 @@ def compute_slice_metrics(
     def interval(groups: list[str]) -> dict[str, Any] | None:
         if bootstrap_spec is None or metrics.eer is None or len(set(groups)) < 2:
             return None
-        try:
-            return grouped_eer_bootstrap(
-                labels, scores, groups, spec=bootstrap_spec, finite_draws=tags is not None
-            ).as_dict()
-        except ValueError:
-            return None
+        # An error here is a fault to fix, not a slice without an interval.
+        return grouped_eer_bootstrap(
+            labels, scores, groups, spec=bootstrap_spec, finite_draws=tags is not None
+        ).as_dict()
 
     result = {
         "slice_id": slice_id,
@@ -395,7 +393,10 @@ def generate_report(
 
     report_path = output_dir / "evaluation_report.json"
     text = json.dumps(report, indent=2, sort_keys=True) + "\n"
-    report_path.write_text(text, encoding="utf-8")
+    # A half-written report would block the run that has to replace it.
+    partial = report_path.with_suffix(".tmp")
+    partial.write_text(text, encoding="utf-8")
+    partial.replace(report_path)
 
     return report
 

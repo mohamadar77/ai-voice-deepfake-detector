@@ -23,8 +23,9 @@ Also a data exploration of the dataset
 ([#6](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6)). It is
 descriptive and changes no model, threshold or result.
 
-Also checks that close gaps in the evaluation freeze. No model, threshold, frozen record
-or published result changed.
+Also checks that close gaps in the evaluation freeze, and checks that run before the
+one-way steps of an evaluation on tag slices. No model, threshold, frozen record or
+published result changed.
 
 Also a fix to the Linux host setup script
 ([#149](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/149)): it reported
@@ -46,7 +47,15 @@ in place.
   report without intervals; [`docs/pipeline.md`](docs/pipeline.md) lists the refusals.
   New freeze records pin three more values. Records made before load unchanged, but
   `eval-score` no longer scores the evaluation partition under them, and `eval-freeze`
-  refuses CNN bundles whose run records name no training data.
+  refuses CNN bundles whose run records name no training data, unless
+  `--expect-candidates` names a freeze record that holds them.
+- A catalog that holds clip tags is refused to settings and records without tag slices,
+  which would ignore them. Settings without tag slices are also refused a `wiring_check`
+  block.
+- `eval-report` refuses to replace another record's report or a record's final report,
+  and accepts `--manifest-dir` and `--evaluation-config`. A record that names a primary
+  slice is final only with that slice's interval in every result. A bootstrap error now
+  stops the report instead of leaving the interval empty.
 
 - `train-cnn` refuses, before training: an output folder that holds files, is a mount
   point or cannot be written beside (there is no `--force`), and a catalog that differs
@@ -123,8 +132,14 @@ in place.
 - Evaluation settings can declare slices on clip tags (dataset, codec, vocoder), for a test
   set that combines datasets. They make an `evaluation-v2` freeze record, whose report adds
   an interval by source recording where every clip has one and leaves blank resamples out of
-  the percentiles. `evaluation-v1` records are read and reported as before. The evaluation
-  commands refuse to load an `evaluation-v2` record until they can read the tags.
+  the percentiles. `evaluation-v1` records are read and reported as before.
+- The evaluation commands accept `evaluation-v2` records. Before they write anything they
+  check the clip tags against the record and the manifest, and that every slice selects
+  what it names and can be reported. Settings may declare a `wiring_check`: an EER known
+  from before, on a slice apart from the primary one, which evaluation scoring has to
+  reproduce on its first condition. The report refuses a store that does not hold every
+  evaluation clip.
+  [`docs/pipeline.md`](docs/pipeline.md) lists the refusals.
 - A slice filter key the report does not know is now refused instead of being ignored, as
   are repeated keys in the evaluation settings and a spec that declares no slices.
 

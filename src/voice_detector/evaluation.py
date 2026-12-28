@@ -13,11 +13,13 @@ The freeze record pins what the evaluation reads, and ``eval-score`` refuses a
 difference: the model bundles, the manifest (identity fields, checksums, attack,
 speaker, source recording and duration), the settings files beside the evaluation
 protocol, and the audio and preprocessing settings. The hash of the reservation
-record that ``eval-freeze`` checked the bundles against is kept for audit;
-``eval-score`` does not reread that file, and the development roles are covered by
-the manifest hash. Audio files are checked against their manifest checksum as they
-are decoded. The code commit and library versions are pinned by the prediction
-stores, not by the record. ``local_path`` is not pinned.
+record that ``eval-freeze`` ran with is kept for audit; a bundle accepted through
+``--expect-candidates`` names no training data and was not checked against it, and
+the record does not say which those are. ``eval-score`` does not reread that file,
+and the development roles are covered by the manifest hash. Audio files are checked
+against their manifest checksum as they are decoded. The code commit and library
+versions are pinned by the prediction stores, not by the record. ``local_path`` is
+not pinned.
 """
 
 from __future__ import annotations
@@ -89,6 +91,7 @@ _TAG_SPEC_KEYS = {
     "conditions",
     "dev_parity",
     "candidates",
+    "wiring_check",
 }
 
 
@@ -540,7 +543,9 @@ def create_draft(
         method=bootstrap_raw["method"],
     )
 
-    tag_only = [key for key in ("clip_tags", "primary_slice") if key in evaluation_spec]
+    tag_only = [
+        key for key in ("clip_tags", "primary_slice", "wiring_check") if key in evaluation_spec
+    ]
     clip_tags_sha256 = primary_slice = None
     if "tag_slices" in evaluation_spec:
         schema_version = TAG_SLICE_SCHEMA_VERSION
