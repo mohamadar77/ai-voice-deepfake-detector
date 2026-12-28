@@ -362,7 +362,7 @@ def test_the_codec_tool_record_describes_the_round_trip(monkeypatch: pytest.Monk
         "encoder": "libopus",
         "round_trip_sha256": hashlib.sha256(decoded.tobytes()).hexdigest(),
     }
-    assert sent == [(8000, 8000, 12)]
+    assert sent == [(3 * 8000, 8000, 12)]
 
 
 def test_a_tool_without_the_libopus_encoder_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -377,14 +377,41 @@ def test_a_missing_ffmpeg_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
         augmentation.codec_tool_record()
 
 
+@pytest.mark.parametrize("printed", ["", "something else 1.0\n"])
+def test_a_tool_that_prints_no_version_is_refused(
+    monkeypatch: pytest.MonkeyPatch, printed: str
+) -> None:
+    _canned_ffmpeg(monkeypatch)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, stdout=printed),
+    )
+    with pytest.raises(TransformationError, match="no version"):
+        augmentation.codec_tool_record()
+
+
+def test_a_tool_that_does_not_answer_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    def hang(command: list[str], **kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(command, 10)
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/fake/ffmpeg")
+    monkeypatch.setattr(subprocess, "run", hang)
+    with pytest.raises(TransformationError, match="did not answer"):
+        augmentation.codec_tool_record()
+
+
 def test_the_probe_signal_is_fixed() -> None:
     signal = augmentation._probe_signal(16000)
-    assert signal.dtype == np.float32 and signal.size == 16000
+    assert signal.dtype == np.float32 and signal.size == 3 * 16000
     assert signal[:4].tolist() == [
         0.1695556640625, 0.208740234375, -0.253387451171875, 0.17071533203125,
     ]
+    # The chord: three square waves of periods 40, 50 and 61 samples, all high at first.
+    assert signal[16000] == 6000 / 32768
+    assert signal[16000 + 20] == 2000 / 32768
     assert hashlib.sha256(signal.tobytes()).hexdigest() == (
-        "6b32fad892c633289f0b754e362e8685f65b15386e2a7fc2bb9ff50f94bcf36d"
+        "bc77ceb4fe0ddbf27bc0a936c7654449c18d95d2eb1b50aa5965a18714fbe256"
     )
 
 
