@@ -40,6 +40,11 @@ unpacks it only if its SHA-256 matches [`docs/data.md`](docs/data.md). It refuse
 that git would not ignore or that is not empty, and skips the download once the dataset is
 in place.
 
+Also a fix to the training crop of `train-cnn`
+([#162](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/162)) and new run-record fields
+([#153](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/153)). They apply to new runs only.
+Nothing was retrained, and no published bundle, hash, threshold or result changed.
+
 ### Changed behaviour
 
 - The evaluation commands now refuse changed audio, manifest fields, settings, code or
@@ -62,6 +67,17 @@ in place.
   from the frozen reservation record.
 - CNN run records now hold the manifest hash, the reservation record's hash, dependency
   versions, CPU, thread count and whether tracked files were clean.
+- `train-cnn` cuts a clip longer than 4 s at a new place in every epoch, derived from the
+  run seed, the clip ID and the epoch (`crop-v2`, `src/voice_detector/crop_policy.py`).
+  Before, the place depended only on the seed and the clip's position in the list, so it
+  never changed between epochs, and run seeds that differ by one shared a shifted stream.
+  The published models were trained with that old crop (`crop-v1`), so a model trained now
+  is not a retraining of one of them. Run records gain `crop_policy`. Augmented runs also
+  record `augmentation.global_seed`, where it came from, and `augmentation.codec_tool`
+  (ffmpeg and libavcodec versions, the encoder and a hash of a fixed encode and decode).
+  Records made before have none of these keys. A clean run still needs no ffmpeg. An
+  augmented run that can use the codec now stops before training if ffmpeg or its libopus
+  encoder is missing.
 
 - Uploads in no recognised audio format now get 415 `unsupported_format` instead of 400
   `undecodable_audio`, as AIFF, OGG and MP3 already did, and an empty upload gets 422

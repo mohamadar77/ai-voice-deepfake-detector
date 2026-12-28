@@ -384,7 +384,9 @@ fields. The training records carry the configuration, seed, Git commit, preproce
 settings, timing and metrics. CNN records written since
 [#141](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/141) also
 carry the manifest hash, the reservation record's hash, dependency versions, hardware
-and whether tracked files were clean, but not the ffmpeg version used for augmentation
+and whether tracked files were clean. Augmented records written since the crop fix also
+hold the ffmpeg version line, the libavcodec line and a hash of a fixed encode and decode,
+though not the libopus library version
 ([#153](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/153)). The
 records of the four original CNN runs have none of these. The LR record holds the
 manifest hash but no dependency versions or hardware

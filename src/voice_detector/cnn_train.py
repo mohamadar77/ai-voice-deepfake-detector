@@ -33,6 +33,7 @@ from voice_detector.cnn_dataset import (
     compute_norm_stats,
 )
 from voice_detector.cnn_pilot import CompactMelCNN
+from voice_detector.crop_policy import CROP_POLICY_VERSION
 from voice_detector.hashing import hash_file, is_occupied, make_staging_dir
 from voice_detector.manifest import git_commit, package_version
 from voice_detector.metrics import (
@@ -184,7 +185,8 @@ def train_cnn(
     """Train the CNN, select best checkpoint, threshold, produce run record.
 
     When ``robustness_config`` is provided, training augmentation from the
-    frozen robustness spec is applied before random crop each epoch.
+    frozen robustness spec is applied before random crop each epoch. The crop of a
+    long clip depends on the run seed, the clip ID and the epoch (``crop-v2``).
 
     Returns (run_record, best_state_dict, (mean, std)).
     """
@@ -208,8 +210,10 @@ def train_cnn(
     use_class_weight = str(training_cfg.get("class_weight", "balanced")) == "balanced"
 
     augment_fn = None
+    global_seed_source = None
+    codec_tool = None
     if robustness_config is not None:
-        from voice_detector.augmentation import TrainingAugmentor
+        from voice_detector.augmentation import TrainingAugmentor, codec_tool_record
 
         aug_cfg = robustness_config.get("training_augmentation", {})
         transforms = aug_cfg.get("transforms", {})
@@ -232,7 +236,19 @@ def train_cnn(
             f"noise_p={augment_fn.noise_probability}, "
             f"snr_range={augment_fn.noise_snr_range}"
         )
+        global_seed_source = (
+            "robustness_config" if "global_seed" in robustness_config else "run_seed"
+        )
+        if augment_fn.codec_probability > 0:
+            # Stop now, not hours into training, and record what encodes the audio.
+            codec_tool = codec_tool_record(
+                sample_rate=mel_spec.sample_rate_hz,
+                bitrate_kbps=augment_fn.codec_bitrate_kbps,
+            )
+            digest = codec_tool["round_trip_sha256"][:12]
+            print(f"Codec tool: {codec_tool['ffmpeg']} (round trip {digest})")
 
+    print(f"Crop policy: {CROP_POLICY_VERSION} (seed from run seed, clip ID and epoch)")
     print(f"Computing normalization statistics on {min(2000, len(train_rows))} training clips...")
     mean, std = compute_norm_stats(train_rows, mel_spec, seed=seed)
 
@@ -240,6 +256,7 @@ def train_cnn(
         train_rows, mel_spec, training=True, seed=seed, mean=mean, std=std,
         augment_fn=augment_fn,
     )
+    # No persistent_workers: workers are re-created each epoch, so set_epoch reaches them.
     train_loader = DataLoader(
         train_dataset, batch_size=batch_size, shuffle=True,
         num_workers=num_workers, pin_memory=True,
@@ -397,8 +414,12 @@ def train_cnn(
             "codec_bitrate_kbps": augment_fn.codec_bitrate_kbps if augment_fn else None,
             "epoch_aware_seed": True if augment_fn else None,
             "robustness_version": robustness_config.get("version") if robustness_config else None,
+            "global_seed": augment_fn.global_seed if augment_fn else None,
+            "global_seed_source": global_seed_source,
+            "codec_tool": codec_tool,
         },
         "input_policy": study_config.get("input_policy", {}),
+        "crop_policy": CROP_POLICY_VERSION,
         "normalization": {
             "method": "per_channel_standardize",
             "fit_on": "train",

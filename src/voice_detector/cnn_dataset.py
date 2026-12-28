@@ -19,6 +19,7 @@ import torch
 import torchaudio
 from torch.utils.data import Dataset
 
+from voice_detector.crop_policy import crop_rng
 from voice_detector.manifest import resolve_local_path
 from voice_detector.preprocessing import AudioConfig, load_waveform, window_spans
 
@@ -126,9 +127,11 @@ class MelDataset(Dataset):
     """Per-clip dataset: one log-Mel spectrogram per clip.
 
     In training mode, long clips are randomly cropped and short clips are
-    repeat-padded. With ``training=False`` only the first ``window_seconds`` of
-    each clip is used; it is not a scoring path. Use ``EvalWindowDataset`` for
-    option-D deterministic windows.
+    repeat-padded. Where a long clip is cut depends on the run ``seed``, its
+    ``clip_id`` and the epoch (``crop-v2``, see :mod:`voice_detector.crop_policy`).
+    With ``training=False`` only the first ``window_seconds`` of each clip is used;
+    it is not a scoring path. Use ``EvalWindowDataset`` for option-D deterministic
+    windows.
     """
 
     def __init__(
@@ -154,9 +157,16 @@ class MelDataset(Dataset):
         self.mean = mean
         self.std = std
         self.augment_fn = augment_fn
+        self.epoch = 0
 
     def set_epoch(self, epoch: int) -> None:
-        """Forward epoch to the augmentor so per-clip seeds vary each epoch."""
+        """Set the epoch: it seeds the crop, and it is forwarded to the augmentor.
+
+        ``train_cnn`` calls this before it creates each epoch's iterator, and its DataLoader
+        does not keep workers alive (no ``persistent_workers``), so the workers see the new
+        value. Do not enable persistent workers without passing the epoch another way.
+        """
+        self.epoch = int(epoch)
         if self.augment_fn is not None and hasattr(self.augment_fn, "set_epoch"):
             self.augment_fn.set_epoch(epoch)
 
@@ -179,7 +189,7 @@ class MelDataset(Dataset):
         target_len = self.mel_spec.window_samples
 
         if self.training:
-            rng = np.random.default_rng(self.seed + idx)
+            rng = crop_rng(self.seed, clip_id, self.epoch)
             segment = _random_crop(waveform, target_len, rng)
         else:
             segment = _repeat_pad(waveform, target_len)

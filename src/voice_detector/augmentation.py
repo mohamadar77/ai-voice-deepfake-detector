@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -113,6 +114,65 @@ def _ffmpeg_version_cached() -> str:
     if not hasattr(_ffmpeg_version_cached, "_value"):
         _ffmpeg_version_cached._value = check_ffmpeg()  # type: ignore[attr-defined]
     return _ffmpeg_version_cached._value  # type: ignore[attr-defined]
+
+
+def _probe_signal(sample_rate: int) -> np.ndarray:
+    """Three fixed seconds built from integers only, so they are the same on every machine.
+
+    One second of noise, then two of a square-wave chord. Opus codes noise like this in
+    its speech mode and the chord partly in its music mode, so a change in either shows.
+    """
+
+    state = 12345
+    noise = np.empty(sample_rate, dtype=np.float64)
+    for i in range(sample_rate):
+        state = (1103515245 * state + 12345) & 0x7FFFFFFF
+        noise[i] = ((state >> 8) % 20001 - 10000) / 32768.0
+    index = np.arange(2 * sample_rate)
+    chord = sum(np.where(2 * (index % period) < period, 2000, -2000) for period in (40, 50, 61))
+    return np.concatenate([noise, chord / 32768.0]).astype(np.float32)
+
+
+def codec_tool_record(*, sample_rate: int = 16000, bitrate_kbps: int = 24) -> dict[str, Any]:
+    """Describe the tool that will encode training audio, or raise ``TransformationError``.
+
+    Keys: ``ffmpeg`` (what :func:`check_ffmpeg` returns), ``libavcodec`` (that line of
+    ``ffmpeg -version`` with spaces collapsed, or None), ``encoder`` (``libopus``) and
+    ``round_trip_sha256``: the SHA-256 of :func:`_probe_signal` after the encode and
+    decode that :func:`codec_transform` does. ffmpeg does not expose the libopus library
+    version, so that hash stands in for it. Equal hashes show that two runs encoded this
+    one signal alike, not that they would encode every clip alike.
+    """
+
+    try:
+        version = check_ffmpeg()
+        if not version.startswith("ffmpeg version"):
+            raise TransformationError(f"ffmpeg -version gave no version: {version!r}")
+        exe = shutil.which("ffmpeg")
+        full = subprocess.run(
+            [exe, "-version"], capture_output=True, text=True, timeout=10
+        ).stdout
+        libavcodec = next(
+            (" ".join(line.split()) for line in full.splitlines() if line.startswith("libavcodec")),
+            None,
+        )
+        encoders = subprocess.run(
+            [exe, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=30
+        ).stdout
+        if "libopus" not in encoders:
+            raise TransformationError("ffmpeg has no libopus encoder")
+        result = codec_transform(
+            _probe_signal(sample_rate), sample_rate=sample_rate, bitrate_kbps=bitrate_kbps
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TransformationError(f"ffmpeg did not answer in time: {exc}") from exc
+    decoded = np.ascontiguousarray(result.waveform, dtype=np.float32)
+    return {
+        "ffmpeg": version,
+        "libavcodec": libavcodec,
+        "encoder": result.codec,
+        "round_trip_sha256": hashlib.sha256(decoded.tobytes()).hexdigest(),
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -6,6 +6,7 @@ train → select → threshold → save path runs in seconds without real data.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -19,7 +20,8 @@ import soundfile as sf
 import torch
 
 from voice_detector import cnn_train as cnn_train_module
-from voice_detector.cnn_dataset import MelSpec
+from voice_detector.augmentation import TransformationError
+from voice_detector.cnn_dataset import MelDataset, MelSpec
 from voice_detector.cnn_train import (
     CNN_STUDY_VERSION,
     _aggregate_window_scores,
@@ -511,3 +513,175 @@ def test_train_cnn_clean_augmentation_disabled() -> None:
         aug = run_record["augmentation"]
         assert aug["enabled"] is False
         assert aug["probability"] is None
+
+
+# -- run record: crop policy and augmentation seed (#162) --------------------
+
+
+def _split_rows(folder: Path) -> tuple[list[dict], list[dict]]:
+    rows = _make_rows(folder, _SPEAKERS)
+    return (
+        [r for r in rows if r["official_split"] == "train"],
+        [r for r in rows if r["official_split"] == "development"],
+    )
+
+
+def _run_record_of(
+    folder: Path, *, robustness_config: dict | None = None, seed: int = 42
+) -> dict:
+    train_rows, dev_rows = _split_rows(folder)
+    record, _, _ = train_cnn(
+        train_rows, dev_rows, _build_frozen_record(), _STUDY_CONFIG,
+        seed=seed, robustness_config=robustness_config,
+    )
+    return record
+
+
+def test_a_clean_record_names_the_crop_policy_and_no_augmentation_seed(tmp_path: Path) -> None:
+    record = _run_record_of(tmp_path)
+    assert record["crop_policy"] == "crop-v2"
+    assert record["augmentation"]["global_seed"] is None
+    assert record["augmentation"]["global_seed_source"] is None
+
+
+def test_an_augmented_record_holds_the_seed_of_its_config(tmp_path: Path) -> None:
+    record = _run_record_of(tmp_path, robustness_config=_ROBUSTNESS_CONFIG)
+    assert record["crop_policy"] == "crop-v2"
+    assert record["augmentation"]["global_seed"] == 20261004
+    assert record["augmentation"]["global_seed_source"] == "robustness_config"
+
+
+def test_without_a_config_seed_the_record_says_the_run_seed_was_used(tmp_path: Path) -> None:
+    config = {k: v for k, v in _ROBUSTNESS_CONFIG.items() if k != "global_seed"}
+    record = _run_record_of(tmp_path, robustness_config=config, seed=43)
+    assert record["augmentation"]["global_seed"] == 43
+    assert record["augmentation"]["global_seed_source"] == "run_seed"
+
+
+# -- run record: the codec tool (#153) ---------------------------------------
+
+_TOOL = {
+    "ffmpeg": "ffmpeg version 9",
+    "libavcodec": "libavcodec 63. 1.102 / 63. 1.102",
+    "encoder": "libopus",
+    "round_trip_sha256": "c" * 64,
+}
+
+
+def _codec_declared_but_unused() -> dict:
+    """A config that declares the codec while no clip goes through ffmpeg."""
+
+    config = copy.deepcopy(_ROBUSTNESS_CONFIG)
+    config["training_augmentation"]["probability"] = 0.0
+    config["training_augmentation"]["transforms"]["codec"]["probability"] = 0.5
+    # Not the default, so a run that hard-codes the bitrate is caught.
+    config["training_augmentation"]["transforms"]["codec"]["bitrate_kbps"] = 32
+    return config
+
+
+def _must_not_be_called(*args: object, **kwargs: object) -> None:
+    raise AssertionError("this run has no codec to describe")
+
+
+def test_a_clean_run_needs_no_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("check_ffmpeg", "codec_tool_record"):
+        monkeypatch.setattr(f"voice_detector.augmentation.{name}", _must_not_be_called)
+    record = _run_record_of(tmp_path)
+    assert record["augmentation"]["codec_tool"] is None
+
+
+def test_an_augmented_run_without_the_codec_describes_no_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("voice_detector.augmentation.codec_tool_record", _must_not_be_called)
+    record = _run_record_of(tmp_path, robustness_config=_ROBUSTNESS_CONFIG)
+    assert record["augmentation"]["codec_tool"] is None
+
+
+def test_an_augmented_record_holds_the_codec_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict] = []
+
+    def fake(**kwargs: object) -> dict:
+        calls.append(kwargs)
+        return dict(_TOOL)
+
+    monkeypatch.setattr("voice_detector.augmentation.codec_tool_record", fake)
+    record = _run_record_of(tmp_path, robustness_config=_codec_declared_but_unused())
+    assert record["augmentation"]["codec_tool"] == _TOOL
+    assert calls == [{"sample_rate": 16000, "bitrate_kbps": 32}]
+
+
+def test_an_unusable_codec_tool_stops_the_run_before_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(**kwargs: object) -> None:
+        raise TransformationError("ffmpeg has no libopus encoder")
+
+    monkeypatch.setattr("voice_detector.augmentation.codec_tool_record", broken)
+    monkeypatch.setattr(cnn_train_module, "compute_norm_stats", _must_not_be_called)
+    with pytest.raises(TransformationError, match="libopus"):
+        _run_record_of(tmp_path, robustness_config=_codec_declared_but_unused())
+
+
+def test_the_saved_record_keeps_the_new_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "voice_detector.augmentation.codec_tool_record", lambda **kwargs: dict(_TOOL)
+    )
+    frozen = _build_frozen_record()
+    train_rows, dev_rows = _split_rows(tmp_path)
+    assignment = record_assignment(frozen)
+    for row in dev_rows:
+        row["development_role"] = assignment[row["speaker_id"]]
+    _, outputs = train_and_save_cnn(
+        train_rows, dev_rows, frozen, _STUDY_CONFIG,
+        seed=42, out_dir=tmp_path / "bundle", manifest_hash="a" * 64,
+        reservation_record_sha256="b" * 64, environment={"cpu_count": 2},
+        robustness_config=_codec_declared_but_unused(),
+    )
+    saved = json.loads(outputs["record"].read_text())
+    assert saved["crop_policy"] == "crop-v2"
+    assert saved["augmentation"]["global_seed"] == 20261004
+    assert saved["augmentation"]["global_seed_source"] == "robustness_config"
+    assert saved["augmentation"]["codec_tool"] == _TOOL
+
+
+# -- the training loop uses crop-v2 (#162) -----------------------------------
+
+
+@pytest.mark.parametrize("workers", [0, 1])
+def test_every_epoch_of_training_is_cut_where_the_policy_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
+    seen: list[dict[str, torch.Tensor]] = []
+
+    class Recording(cnn_train_module.DataLoader):
+        def __iter__(self):
+            if not isinstance(self.dataset, MelDataset):
+                yield from super().__iter__()
+                return
+            seen.append({})
+            for batch in super().__iter__():
+                seen[-1].update(zip(batch["clip_id"], batch["spectrogram"], strict=True))
+                yield batch
+
+    monkeypatch.setattr(cnn_train_module, "DataLoader", Recording)
+    config = copy.deepcopy(_STUDY_CONFIG)
+    config["mel"]["window_seconds"] = 0.5  # the clips are 1 s long, so every one is cut
+    config["training"].update(num_workers=workers, max_epochs=3, patience=3)
+    train_rows, dev_rows = _split_rows(tmp_path)
+    _, _, (mean, std) = train_cnn(
+        train_rows, dev_rows, _build_frozen_record(), config, seed=20261005
+    )
+
+    expected = MelDataset(
+        train_rows, MelSpec.from_mapping(config), seed=20261005, mean=mean, std=std
+    )
+    assert len(seen) == 3
+    for epoch, batches in enumerate(seen):
+        expected.set_epoch(epoch)
+        for item in (expected[i] for i in range(len(expected))):
+            assert torch.equal(batches[item["clip_id"]], item["spectrogram"]), (epoch, workers)
