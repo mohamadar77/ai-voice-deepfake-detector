@@ -6,6 +6,11 @@
 # Usage, from a root shell (system packages; plain `sudo` drops the variable):
 #         export VOICE_DETECTOR_LA_ROOT=/path/to/LA
 #         bash scripts/setup_linux-vm.sh
+#
+# To download ASVspoof 2019 LA first (about 7.6 GB, from the official DataShare record),
+# also set VOICE_DETECTOR_DOWNLOAD_LA=1. The folder VOICE_DETECTOR_LA_ROOT names must then
+# not hold the dataset yet. The archive is checked against the SHA-256 in docs/data.md
+# before it is unpacked, and a partial download resumes on the next run.
 
 set -euo pipefail
 
@@ -30,6 +35,52 @@ LA_ROOT="${VOICE_DETECTOR_LA_ROOT:-}"
 [ -n "$LA_ROOT" ] || fail "VOICE_DETECTOR_LA_ROOT is not set. Point it at the extracted ASVspoof 2019 LA directory."
 
 hint="Is VOICE_DETECTOR_LA_ROOT the LA directory (relative paths start at $PROJECT_ROOT)?"
+
+# --- Optional download of the dataset ----------------------------------------
+
+LA_URL="https://datashare.ed.ac.uk/bitstream/handle/10283/3336/LA.zip?sequence=3&isAllowed=y"
+# The bytes the project used (docs/data.md)
+LA_ZIP_SHA256="208a7e4e3913f8c75ae1afd19bf32a5b29ae68435e9e30e23e5e98b6a155e4ec"
+
+download_la() {
+    local missing="" tool parent zip staging
+    for tool in curl sha256sum unzip; do
+        command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+    done
+    [ -z "$missing" ] || fail "VOICE_DETECTOR_DOWNLOAD_LA=1 needs:$missing"
+    [ ! -e "$LA_ROOT/ASVspoof2019_LA_cm_protocols" ] \
+        || fail "$LA_ROOT already holds the dataset; unset VOICE_DETECTOR_DOWNLOAD_LA."
+    parent="$(dirname "$LA_ROOT")"
+    mkdir -p "$parent"
+    zip="$parent/LA.zip"
+    echo "==> Downloading LA.zip (about 7.6 GB) to $zip ..."
+    curl -L --fail --retry 5 --retry-delay 5 -C - -o "$zip" "$LA_URL" \
+        || fail "download failed; run again to resume it."
+    [ "$(sha256sum "$zip" | cut -d' ' -f1)" = "$LA_ZIP_SHA256" ] \
+        || fail "$zip does not match the SHA-256 in docs/data.md; delete it and run again."
+    echo "  OK  SHA-256 matches docs/data.md"
+    # Unpack beside the target, then move it into place, whether or not the archive
+    # has a top-level LA folder.
+    staging="$parent/.LA.unpack-$$"
+    rm -rf "$staging"
+    mkdir "$staging"
+    unzip -q "$zip" -d "$staging" || fail "unzip failed."
+    if [ -d "$staging/LA/ASVspoof2019_LA_cm_protocols" ]; then
+        mkdir -p "$LA_ROOT"
+        mv "$staging"/LA/* "$LA_ROOT"/
+    elif [ -d "$staging/ASVspoof2019_LA_cm_protocols" ]; then
+        mkdir -p "$LA_ROOT"
+        mv "$staging"/* "$LA_ROOT"/
+    else
+        fail "LA.zip does not contain ASVspoof2019_LA_cm_protocols; left unpacked in $staging."
+    fi
+    rm -rf "$staging"
+    echo "  OK  unpacked to $LA_ROOT (LA.zip kept in $parent)"
+}
+
+if [ "${VOICE_DETECTOR_DOWNLOAD_LA:-}" = "1" ]; then
+    download_la
+fi
 
 for name in train.trn dev.trl eval.trl; do
     file="ASVspoof2019_LA_cm_protocols/ASVspoof2019.LA.cm.$name.txt"

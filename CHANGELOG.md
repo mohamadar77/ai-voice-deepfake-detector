@@ -29,7 +29,10 @@ or published result changed.
 Also a fix to the Linux host setup script
 ([#149](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/149)): it reported
 success without the dataset. It now reads `VOICE_DETECTOR_LA_ROOT`, creates no links and
-stops when the dataset, `uv`, `ffmpeg` or its `libopus` encoder is missing.
+stops when the dataset, `uv`, `ffmpeg` or its `libopus` encoder is missing. With
+`VOICE_DETECTOR_DOWNLOAD_LA=1` it can also download `LA.zip` from the official DataShare
+record, resuming a partial download, and unpacks it only if its SHA-256 matches
+[`docs/data.md`](docs/data.md).
 
 ### Changed behaviour
 

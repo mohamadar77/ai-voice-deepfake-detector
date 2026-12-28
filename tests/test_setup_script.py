@@ -174,3 +174,94 @@ def test_warns_without_a_package_manager(tmp_path: Path) -> None:
     result, _ = _run(tmp_path, bin_dir, la_root)
     assert result.returncode == 0, result.stderr
     assert "unknown package manager" in result.stdout
+
+
+# --- Optional download (VOICE_DETECTOR_DOWNLOAD_LA=1) ---------------------------
+
+LA_ZIP_SHA256 = "208a7e4e3913f8c75ae1afd19bf32a5b29ae68435e9e30e23e5e98b6a155e4ec"
+# The download step also moves files, so these real tools join the stubs.
+DOWNLOAD_TOOLS = ["mkdir", "mv", "rm", "cut"]
+
+# Unpacks the layout of the real LA.zip (a top-level LA folder) into the -d folder.
+_UNZIP_BODY = """
+dest="${@: -1}"
+for p in train.trn dev.trl eval.trl; do
+  mkdir -p "$dest/LA/ASVspoof2019_LA_cm_protocols"
+  : > "$dest/LA/ASVspoof2019_LA_cm_protocols/ASVspoof2019.LA.cm.$p.txt"
+done
+for s in train dev eval; do
+  mkdir -p "$dest/LA/ASVspoof2019_LA_$s/flac"
+  : > "$dest/LA/ASVspoof2019_LA_$s/flac/clip.flac"
+done
+"""
+
+
+def _download_host(root: Path, digest: str = LA_ZIP_SHA256) -> tuple[Path, Path]:
+    bin_dir, _ = _host(root)
+    for tool in DOWNLOAD_TOOLS:
+        os.symlink(shutil.which(tool), bin_dir / tool)
+    _stub(bin_dir, "curl", 'while [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done')
+    _stub(bin_dir, "sha256sum", f'echo "{digest}  $1"')
+    _stub(bin_dir, "unzip", _UNZIP_BODY)
+    return bin_dir, root / "new" / "LA"
+
+
+def _run_download(tmp_path: Path, bin_dir: Path, la_root: Path):
+    calls = tmp_path / "calls"
+    calls.write_text("")
+    env = {
+        "PATH": str(bin_dir),
+        "CALLS": str(calls),
+        "VOICE_DETECTOR_LA_ROOT": str(la_root),
+        "VOICE_DETECTOR_DOWNLOAD_LA": "1",
+    }
+    result = subprocess.run(
+        [shutil.which("bash"), str(SCRIPT)], env=env,
+        capture_output=True, text=True, check=False,
+    )
+    return result, calls.read_text()
+
+
+@pytest.mark.skipif(
+    any(shutil.which(tool) is None for tool in DOWNLOAD_TOOLS),
+    reason="needs the basic file tools",
+)
+class TestDownload:
+    def test_downloads_checks_and_unpacks(self, tmp_path: Path) -> None:
+        bin_dir, la_root = _download_host(tmp_path)
+        result, calls = _run_download(tmp_path, bin_dir, la_root)
+        assert result.returncode == 0, result.stderr
+        assert "datashare.ed.ac.uk/bitstream/handle/10283/3336/LA.zip" in calls
+        assert "-C -" in calls
+        assert (la_root / PROTOCOLS[0]).is_file()
+        assert (la_root / FOLDERS[0] / "clip.flac").is_file()
+        assert (la_root.parent / "LA.zip").is_file()
+        assert "Setup complete" in result.stdout
+
+    def test_wrong_checksum_stops_before_unpacking(self, tmp_path: Path) -> None:
+        bin_dir, la_root = _download_host(tmp_path, digest="0" * 64)
+        result, calls = _run_download(tmp_path, bin_dir, la_root)
+        _assert_stopped(result, calls, "does not match the SHA-256")
+        assert "unzip" not in calls
+
+    def test_stops_without_unzip(self, tmp_path: Path) -> None:
+        bin_dir, la_root = _download_host(tmp_path)
+        (bin_dir / "unzip").unlink()
+        result, calls = _run_download(tmp_path, bin_dir, la_root)
+        _assert_stopped(result, calls, "needs: unzip")
+        assert "curl" not in calls
+
+    def test_refuses_a_folder_that_holds_the_dataset(self, tmp_path: Path) -> None:
+        bin_dir, la_root = _download_host(tmp_path)
+        (la_root / "ASVspoof2019_LA_cm_protocols").mkdir(parents=True)
+        result, calls = _run_download(tmp_path, bin_dir, la_root)
+        _assert_stopped(result, calls, "already holds the dataset")
+        assert "curl" not in calls
+
+
+def test_nothing_is_downloaded_without_the_flag(tmp_path: Path) -> None:
+    bin_dir, la_root = _host(tmp_path)
+    _stub(bin_dir, "curl")
+    result, calls = _run(tmp_path, bin_dir, la_root)
+    assert result.returncode == 0, result.stderr
+    assert "curl" not in calls
