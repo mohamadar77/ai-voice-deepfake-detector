@@ -35,9 +35,13 @@ not name its hardware, so this cannot be proved. The published threshold stands.
 - Python 3.12 and [`uv`](https://docs.astral.sh/uv/). Git. Docker with Compose v2
   for sections 9 and 11.
 - ASVspoof 2019 LA, extracted, with the official CM protocols
-  (provenance, licence, archive checksums: [`data.md`](data.md)). The repository
-  does not download it. Point `VOICE_DETECTOR_LA_ROOT` at the extracted `LA`
-  directory; it must also be set for every later command that reads audio.
+  (provenance, licence, archive checksums: [`data.md`](data.md)). Point
+  `VOICE_DETECTOR_LA_ROOT` at the extracted `LA` directory; it must also be set for
+  every later command that reads audio. The host setup script
+  (`scripts/setup_linux-vm.sh`) can download it: with `VOICE_DETECTOR_DOWNLOAD_LA=1`
+  and `VOICE_DETECTOR_LA_ROOT=data/raw/LA` (or an empty folder outside the
+  repository) it fetches the official `LA.zip` (7.6 GB, kept beside that folder; about
+  15.3 GB free needed), and unpacks it only if its SHA-256 matches `data.md`.
 - `ffmpeg` with `libopus` on `PATH`. The codec robustness condition and augmented
   CNN training call it (`augmentation.check_ffmpeg`); it sits outside `uv.lock`.
   The original run used ffmpeg 8.1.3 with libopus

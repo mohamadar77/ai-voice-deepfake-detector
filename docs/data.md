@@ -46,6 +46,15 @@ exact download URL (below).
 
   The SHA-256 values are the authoritative identifier of what was used; the URL is a
   convenience pointer. Anyone reproducing the work should match these hashes.
+- Official `LA.zip` download: the ASVspoof 2019 page
+  (<https://www.asvspoof.org/index2019.html>) links
+  <https://datashare.ed.ac.uk/bitstreams/a9f87c35-f055-4015-80e2-2fdff0d46269/download>,
+  a file of record 10283/3336. On 28 December 2026 DataShare's own metadata for it read
+  `LA.zip`, 7,640,952,520 bytes, MD5 `30c98f11d8b2bc21f2c257bfd78bb5c5`; no SHA-256 of
+  it was computed that day. `scripts/setup_linux-vm.sh` downloads it only when
+  `VOICE_DETECTOR_DOWNLOAD_LA=1` is set, and unpacks it only if its SHA-256 equals the
+  `LA.zip` value above. That file, not the mirror, is now the documented way to get
+  the data. The mirror URL above stays unrecorded.
 
 ## License and attribution obligations
 
