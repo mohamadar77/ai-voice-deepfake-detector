@@ -1,0 +1,18 @@
+# Edge-silence probes on development audio (#84). This folder is deliberately below
+# configs/: an evaluation freeze pins every configs/*.yaml, and these settings are
+# not part of any frozen protocol.
+version: silence-probes-v1
+declared_on: "2026-12-28"
+sample_rate_hz: 16000  # the frame sizes below are in samples
+# Draws donors and room tone. Never a training run seed (configs/cnn_study.yaml):
+# a run that picked its checkpoint on these donors would then be judged on them.
+seed: 20261228
+cut:  # finer than the frozen silence_trim diagnostic, so less background stays in the core
+  top_db: 30.0
+  frame_length: 400   # 25 ms at 16 kHz
+  hop_length: 160     # 10 ms
+  min_core_seconds: 0.3  # below this a clip is left as it is
+pool:
+  min_segment_seconds: 0.25
+crossfade_seconds: 0.01  # every junction, and every loop of a short segment
+add_seconds: 1.0         # room tone prepended by the add-1s condition
