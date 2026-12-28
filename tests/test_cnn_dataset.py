@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 import torch
+from torch.utils.data import DataLoader
 
 from voice_detector.cnn_dataset import (
     LABEL_MAP,
@@ -17,7 +18,11 @@ from voice_detector.cnn_dataset import (
     _random_crop,
     _repeat_pad,
     compute_norm_stats,
+    segment_to_spectrogram,
 )
+from voice_detector.crop_policy import crop_rng
+from voice_detector.manifest import resolve_local_path
+from voice_detector.preprocessing import load_waveform
 
 
 def _write_wav(path: Path, duration_s: float, sr: int = 16000) -> Path:
@@ -235,3 +240,94 @@ def test_mel_dataset_set_epoch_noop_without_augment() -> None:
         spec = MelSpec(window_seconds=1.0)
         ds = MelDataset(rows, spec, training=True, seed=42)
         ds.set_epoch(5)  # should not raise
+
+
+# -- the training crop, crop-v2 (#162) ---------------------------------------
+# One-second windows of eight-second clips: a crop has 112001 possible places.
+
+
+def _long_clips(folder: Path, n: int = 1, *, seed: int = 20261004) -> MelDataset:
+    rows = _make_rows(folder, n=n, duration_s=8.0)
+    return MelDataset(rows, MelSpec(window_seconds=1.0), seed=seed)
+
+
+def _at_epoch(ds: MelDataset, epoch: int, idx: int = 0) -> torch.Tensor:
+    ds.set_epoch(epoch)
+    return ds[idx]["spectrogram"]
+
+
+def test_a_long_clip_is_cut_at_a_new_place_in_every_epoch(tmp_path: Path) -> None:
+    ds = _long_clips(tmp_path)
+    crops = [_at_epoch(ds, epoch) for epoch in range(6)]
+    assert all(
+        not torch.equal(crops[i], crops[j]) for i in range(6) for j in range(i + 1, 6)
+    )
+    assert torch.equal(_at_epoch(ds, 3), crops[3])
+
+
+def test_the_dataset_cuts_where_the_crop_policy_says(tmp_path: Path) -> None:
+    ds = _long_clips(tmp_path, seed=20261005)
+    row = ds.rows[0]
+    waveform = load_waveform(resolve_local_path(row["local_path"]), ds._audio_config)
+    window = ds.mel_spec.window_samples
+    first = crop_rng(20261005, row["clip_id"], 3).integers(0, waveform.size - window + 1)
+    expected = segment_to_spectrogram(
+        waveform[first : first + window], ds._mel_transform, ds.mean, ds.std
+    )
+    torch.testing.assert_close(_at_epoch(ds, 3), expected)
+
+
+def test_the_crop_of_a_clip_does_not_depend_on_its_place_in_the_list(tmp_path: Path) -> None:
+    forward = _long_clips(tmp_path, n=4)
+    backward = MelDataset(forward.rows[::-1], forward.mel_spec, seed=forward.seed)
+    for ds in (forward, backward):
+        ds.set_epoch(2)
+    by_id = {item["clip_id"]: item["spectrogram"] for item in (backward[i] for i in range(4))}
+    for i in range(4):
+        item = forward[i]
+        assert torch.equal(item["spectrogram"], by_id[item["clip_id"]])
+
+
+def test_a_short_clip_is_the_same_in_every_epoch(tmp_path: Path) -> None:
+    rows = _make_rows(tmp_path, n=1, duration_s=0.5)
+    ds = MelDataset(rows, MelSpec(window_seconds=1.0))
+    assert torch.equal(_at_epoch(ds, 0), _at_epoch(ds, 5))
+
+
+def test_set_epoch_is_kept_and_still_reaches_the_augmentor(tmp_path: Path) -> None:
+    seen: list[int] = []
+
+    class Augment:
+        def set_epoch(self, epoch: int) -> None:
+            seen.append(epoch)
+
+        def __call__(self, waveform: np.ndarray, clip_id: str) -> np.ndarray:
+            return waveform
+
+    rows = _make_rows(tmp_path, n=1)
+    ds = MelDataset(rows, MelSpec(window_seconds=1.0), augment_fn=Augment())
+    assert ds.epoch == 0
+    ds.set_epoch(3)
+    assert ds.epoch == 3 and seen == [3]
+
+
+def test_the_epoch_reaches_dataloader_workers(tmp_path: Path) -> None:
+    ds = _long_clips(tmp_path, n=6)
+
+    def batches(workers: int) -> list[torch.Tensor]:
+        loader = DataLoader(ds, batch_size=3, shuffle=False, num_workers=workers)
+        return [batch["spectrogram"] for batch in loader]
+
+    seen = []
+    for epoch in (0, 1):
+        ds.set_epoch(epoch)
+        in_a_worker, here = batches(1), batches(0)
+        assert all(torch.equal(a, b) for a, b in zip(in_a_worker, here, strict=True))
+        seen.append(torch.cat(in_a_worker))
+    assert not torch.equal(seen[0], seen[1])
+
+
+def test_outside_training_a_clip_is_the_same_in_every_epoch(tmp_path: Path) -> None:
+    rows = _make_rows(tmp_path, n=1, duration_s=8.0)
+    ds = MelDataset(rows, MelSpec(window_seconds=1.0), training=False)
+    assert torch.equal(_at_epoch(ds, 0), _at_epoch(ds, 5))
