@@ -457,3 +457,36 @@ def test_all_paired_speakers_keep_the_earlier_interval():
     worse = {c: (v * 0.5 if c[-1] in "02468" else v) for c, v in scores.items()}
     result = st.paired_difference(clips, worse, scores, BOOT)
     assert [result[k] for k in INTERVAL] == pytest.approx([0.015625, -0.046875, 0.0625, 400, 8])
+
+
+# -- the report states the subset policy that was used (#84) --------------------------
+
+
+@pytest.mark.parametrize(
+    "inputs, smoke_cap, all_spoof, spoof_per_attack",
+    [
+        ({"max_clips": 5}, 5, True, 5),  # smoke implies all spoof, after the cap
+        ({"max_clips": 5, "all_spoof": True}, 5, True, 5),
+        ({"all_spoof": True}, None, True, PER_GROUP),
+        ({}, None, False, 4),  # make_preflight declares 4 spoof clips per attack
+    ],
+)
+def test_the_report_records_the_subset_policy_the_run_used(
+    tmp_path, inputs, smoke_cap, all_spoof, spoof_per_attack
+):
+    pre = gated_preflight(tmp_path)
+    pre.inputs = dataclasses.replace(pre.inputs, **inputs)
+    pre.settings = dataclasses.replace(pre.settings, n_resamples=50)
+    outcome = sp.run_probe_dev(
+        pre.inputs,
+        preflight_fn=lambda _inputs: pre,
+        load_scorer=lambda bundle: FakeScorer(SCALES[bundle.pin.name]),
+        decode=Decodes(),
+    )
+    report = json.loads(pre.report_path.read_text())
+    assert outcome["status"] == report["status"] == ("smoke" if smoke_cap else "complete")
+    subset = report["subset"]
+    assert (subset["all_spoof"], subset["max_clips_per_group"]) == (all_spoof, smoke_cap)
+    counts = {group: entry["n_clips"] for group, entry in subset["groups"].items()}
+    bonafide = smoke_cap or PER_GROUP
+    assert counts == {"bonafide": bonafide, "A01": spoof_per_attack, "A02": spoof_per_attack}

@@ -1383,6 +1383,8 @@ class ProbeResult:
 
     gate: dict[str, dict[str, Any]]
     smoke: bool
+    all_spoof: bool  # the policy the subset was drawn with: asked for, or a smoke run
+    max_clips_per_group: int | None  # the smoke cap applied before the draw
     models: list[str]
     facts: dict[str, ClipFacts]  # every select clip scored by the gate
     subset: list[Mapping[str, Any]]
@@ -1482,8 +1484,10 @@ def run_probes(
 
     say = progress or (lambda message: None)
     settings = pre.settings
-    smoke = pre.inputs.max_clips is not None
-    select = _limit(pre.select, pre.inputs.max_clips) if smoke else list(pre.select)
+    max_clips = pre.inputs.max_clips
+    smoke = max_clips is not None
+    all_spoof = bool(pre.inputs.all_spoof or smoke)
+    select = _limit(pre.select, max_clips) if smoke else list(pre.select)
     require_select_rows(select)
     for label, rows in pre.pool_rows.items():
         require_pool_rows(rows, label)
@@ -1558,7 +1562,7 @@ def run_probes(
             failed=sorted(m for m, e in gate.items() if not e.get("within_tolerance")),
         )
 
-    subset = draw_subset(select, settings, all_spoof=pre.inputs.all_spoof or smoke)
+    subset = draw_subset(select, settings, all_spoof=all_spoof)
     rows_by_id = {str(r["clip_id"]): r for r in subset}
     subset_facts = {c: facts[c] for c in rows_by_id}
     ctx = ConditionContext(settings, pre.trim_rule, decode, rows_by_id)
@@ -1660,6 +1664,8 @@ def run_probes(
     return ProbeResult(
         gate=gate,
         smoke=smoke,
+        all_spoof=all_spoof,
+        max_clips_per_group=max_clips,
         models=models,
         facts=facts,
         subset=subset,
@@ -1826,7 +1832,8 @@ def build_report(pre: Preflight, result: ProbeResult, *, run_id: str) -> dict[st
         entry["n_slw"] += int(fact.silent_last_window)
     subset = {
         "sha256": result.subset_sha256,
-        "all_spoof": bool(pre.inputs.all_spoof),
+        "all_spoof": result.all_spoof,
+        "max_clips_per_group": result.max_clips_per_group,
         "groups": {
             g: {
                 "n_clips": e["n_clips"],
