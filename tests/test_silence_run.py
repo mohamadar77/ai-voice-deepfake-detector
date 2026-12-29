@@ -7,6 +7,7 @@ the column split and the scoring path are exercised end to end.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import random
 from pathlib import Path
@@ -16,6 +17,7 @@ import numpy as np
 import pytest
 
 from voice_detector import silence_probes as sp
+from voice_detector import silence_store as ss
 from voice_detector.preprocessing import window_spans
 
 
@@ -300,14 +302,20 @@ def test_every_condition_holds_the_same_clips_and_skipped_clips_keep_natural(tmp
 
 def test_the_store_holds_every_condition_with_its_hashes(tmp_path):
     result = run(smoke(tmp_path))
-    meta = json.loads((tmp_path / "store" / sp.STORE_META_NAME).read_text())
+    meta = json.loads((tmp_path / "store" / ss.STORE_META_NAME).read_text())
     assert meta["subset_sha256"] == result.subset_sha256
     assert set(meta["donor_sha256"]) == {"shuffle-control", "shuffle-test"}
-    assert set(meta["files_sha256"]) == {sp.FACTS_NAME, *sp.CONDITIONS}
-    natural = sp.read_condition(tmp_path / "store", "natural")
+    assert set(meta["files_sha256"]) == {
+        ss.FACTS_NAME,
+        ss.COLUMN_MEANS_NAME,
+        ss.NATURAL_SELECT_NAME,
+        ss.RUN_NAME,
+        *sp.CONDITIONS,
+    }
+    natural = ss.read_condition(tmp_path / "store", "natural")
     assert len(natural) == len(result.subset) * 2
     assert all(row["edges_left_out_score"] for row in natural if row["clip_id"] != "x")
-    trims = sp.read_condition(tmp_path / "store", "trim-20")
+    trims = ss.read_condition(tmp_path / "store", "trim-20")
     assert all(row["edges_left_out_score"] == "" for row in trims)
 
 
@@ -320,14 +328,20 @@ def test_the_spoof_pool_is_released_and_both_pools_are_described(tmp_path):
         assert "segments_per_group_and_side" in entry
 
 
-def test_a_failed_gate_writes_only_the_parity_table(tmp_path):
+def test_a_failed_gate_keeps_the_predictions_and_the_parity_table_only(tmp_path):
     pre = make_preflight(tmp_path)  # not smoke: the gate is checked
     pre.select = sp._limit(pre.select, PER_GROUP)
     with pytest.raises(sp.ProbeRefused) as caught:
         run(pre)  # the fake bundles record no dev_select_metrics
     assert caught.value.reason == "parity_failed"
-    written = sorted(p.name for p in (tmp_path / "store").iterdir())
-    assert written == [sp.PARITY_NAME, sp.UNFINISHED_NAME]
+    out = tmp_path / "store"
+    written = sorted(p.name for p in out.iterdir())
+    assert written == [ss.PARITY_NAME, ss.STORE_DIR_NAME, ss.UNFINISHED_NAME]
+    kept = out / ss.STORE_DIR_NAME / f"{ss.NATURAL_SELECT_NAME}.csv"
+    assert [p.name for p in kept.parent.iterdir()] == [kept.name]
+    parity = json.loads((out / ss.PARITY_NAME).read_text())
+    assert parity["natural_select_sha256"] == hashlib.sha256(kept.read_bytes()).hexdigest()
+    assert len(kept.read_text().splitlines()) == 1 + 2 * len(pre.select)
     assert not (tmp_path / "report.json").exists()
 
 
@@ -344,7 +358,7 @@ def test_a_nonfinite_score_is_refused(tmp_path):
 
 def test_the_store_holds_one_fact_row_per_select_clip(tmp_path):
     result = run(smoke(tmp_path))
-    rows = sp.read_condition(tmp_path / "store", sp.FACTS_NAME)
+    rows = ss.read_condition(tmp_path / "store", ss.FACTS_NAME)
     assert [r["clip_id"] for r in rows] == sorted(result.facts)
     short = next(r for r in rows if r["clip_id"] == "D_A01_00_short")
     assert short["short_core"] == "1" and short["n_windows"] == "1"
@@ -353,27 +367,27 @@ def test_the_store_holds_one_fact_row_per_select_clip(tmp_path):
 
 def test_a_rerun_sets_the_old_store_aside(tmp_path):
     run(smoke(tmp_path))
-    stale = tmp_path / "store" / sp.STORE_DIR_NAME / "stale.csv"
+    stale = tmp_path / "store" / ss.STORE_DIR_NAME / "stale.csv"
     stale.write_text("from the first run")
     run(smoke(tmp_path))
     assert not stale.exists()
     (aside,) = (tmp_path / "store").glob("previous-*")
-    assert (aside / sp.STORE_DIR_NAME / "stale.csv").is_file()
-    assert (aside / sp.STORE_META_NAME).is_file()
+    assert (aside / ss.STORE_DIR_NAME / "stale.csv").is_file()
+    assert (aside / ss.STORE_META_NAME).is_file()
 
 
 def test_a_changed_store_file_is_refused_on_reading(tmp_path):
     run(smoke(tmp_path))
-    path = tmp_path / "store" / sp.STORE_DIR_NAME / "trim-20.csv"
+    path = tmp_path / "store" / ss.STORE_DIR_NAME / "trim-20.csv"
     path.write_text(path.read_text() + "\n")
     with pytest.raises(sp.ProbeRefused) as caught:
-        sp.read_condition(tmp_path / "store", "trim-20")
+        ss.read_condition(tmp_path / "store", "trim-20")
     assert caught.value.reason == "store_mismatch"
 
 
 def test_the_unfinished_marker_records_the_store_hash(tmp_path):
     result = run(smoke(tmp_path))
-    marker = json.loads((tmp_path / "store" / sp.UNFINISHED_NAME).read_text())
+    marker = json.loads((tmp_path / "store" / ss.UNFINISHED_NAME).read_text())
     assert marker["scores_sha256"] == result.store_sha256
 
 

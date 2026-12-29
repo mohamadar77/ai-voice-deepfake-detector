@@ -23,6 +23,9 @@ from test_silence_run import (
 
 from voice_detector import silence_probes as sp
 from voice_detector import silence_stats as st
+from voice_detector import silence_store as ss
+from voice_detector.bootstrap import BootstrapSpec, grouped_eer_bootstrap
+from voice_detector.eval_supplementary import resample_weights
 from voice_detector.exploration import find_private_content
 from voice_detector.metrics import evaluate_clip_scores
 from voice_detector.scoring import SCORE_DIRECTION
@@ -201,7 +204,7 @@ def test_the_whole_run_writes_a_report_with_no_private_content(tmp_path):
     assert set(model["all_clips"]["h2"]) == {name for name, _, _ in sp.H2_CONTRASTS}
     assert model["all_clips"]["reading"]["reading"] in ("large", "small", "inconclusive")
     assert report["room_tone"]["note"] == sp.ROOM_TONE_NOTE
-    assert not (tmp_path / "store" / sp.UNFINISHED_NAME).exists()
+    assert not (tmp_path / "store" / ss.UNFINISHED_NAME).exists()
 
 
 def test_the_report_does_not_depend_on_row_order(tmp_path):
@@ -223,10 +226,10 @@ def test_the_own_point_is_chosen_once_on_natural(tmp_path):
         threshold = stats["own_5pct_point"]["threshold"]
         natural = {
             r["clip_id"]: float(r["score"])
-            for r in sp.read_condition(store, "natural")
+            for r in ss.read_condition(store, "natural")
             if r["model"] == model
         }
-        groups = {r["clip_id"]: r["group"] for r in sp.read_condition(store, "natural")}
+        groups = {r["clip_id"]: r["group"] for r in ss.read_condition(store, "natural")}
         bona = [c for c in natural if groups[c] == "bonafide"]
         clips = st.Clips(
             tuple(natural), tuple(groups[c] for c in natural), tuple("s" for _ in natural)
@@ -235,7 +238,7 @@ def test_the_own_point_is_chosen_once_on_natural(tmp_path):
         for condition in sp.CONDITIONS:
             rows = {
                 r["clip_id"]: float(r["score"])
-                for r in sp.read_condition(store, condition)
+                for r in ss.read_condition(store, condition)
                 if r["model"] == model
             }
             expected = float(np.mean([rows[c] >= threshold for c in bona]))
@@ -336,7 +339,11 @@ def test_audio_that_differs_from_its_checksum_is_refused(tmp_path):
 def test_a_report_with_private_content_is_refused_and_not_written(tmp_path, leak):
     pre = make_preflight(tmp_path)
     with pytest.raises(sp.ProbeRefused) as caught:
-        sp.write_report(pre, {"models": {"m": {"note": f"worst clip {leak}"}}})
+        sp.write_report(
+            {"models": {"m": {"note": f"worst clip {leak}"}}},
+            report_path=pre.report_path,
+            out_dir=pre.out_dir,
+        )
     assert caught.value.reason == "private_content_in_report"
     assert not pre.report_path.exists()
 
@@ -490,3 +497,84 @@ def test_the_report_records_the_subset_policy_the_run_used(
     counts = {group: entry["n_clips"] for group, entry in subset["groups"].items()}
     bonafide = smoke_cap or PER_GROUP
     assert counts == {"bonafide": bonafide, "A01": spoof_per_attack, "A02": spoof_per_attack}
+
+
+# -- intervals on every value (design 5.1) ----------------------------------------
+
+
+def test_an_eer_interval_is_the_grouped_eer_bootstraps():
+    clips, scores = clips_and_scores()
+    values = st.scores_of(clips, scores)
+    resampler = st.Resampler(BOOT)
+    point, draws = resampler.metric(clips, values, "eer")
+    expected = grouped_eer_bootstrap(
+        ["spoof" if s else "bonafide" for s in clips.is_spoof],
+        values,
+        clips.speakers,
+        spec=BootstrapSpec(
+            BOOT.confidence_level, BOOT.n_resamples, BOOT.seed, "speaker", "percentile"
+        ),
+    )
+    got = resampler.interval(draws)
+    assert point == pytest.approx(expected.point_estimate)
+    interval = (expected.ci_lower, expected.ci_upper)
+    assert (got["ci_lower"], got["ci_upper"]) == pytest.approx(interval)
+
+
+def test_a_resampled_median_is_the_median_of_the_repeated_clips():
+    clips, scores = clips_and_scores(n_speakers=5, per=7)
+    values = st.scores_of(clips, scores)
+    member = clips.is_spoof
+    draws = st.Resampler(BOOT).median(clips, values, member)
+    weights = resample_weights(5, BOOT.n_resamples, BOOT.seed)
+    speaker = np.array([int(s[1:]) for s in clips.speakers])
+    for b in range(0, BOOT.n_resamples, 37):
+        repeated = np.repeat(values[member], weights[b][speaker[member]])
+        assert draws[b] == pytest.approx(np.median(repeated))
+
+
+def test_a_shared_resampler_gives_the_same_report_as_separate_ones():
+    clips, scores = clips_and_scores()
+    other = {c: (v * 0.5 if c[-1] in "02468" else v) for c, v in scores.items()}
+    shared = st.Resampler(BOOT)
+    kwargs = {"own": 0.5, "frozen": 0.0}
+    for condition in (scores, other, scores):
+        assert st.by_group_metrics(clips, condition, scores, boot=shared, **kwargs) == (
+            st.by_group_metrics(clips, condition, scores, boot=BOOT, **kwargs)
+        )
+
+
+@pytest.mark.parametrize("keep", ["none", "bonafide", "one speaker"])
+def test_a_group_without_both_classes_or_speakers_reports_none(keep):
+    clips, scores = clips_and_scores()
+    mask = {
+        "none": [False for _ in clips.ids],
+        "bonafide": [g == "bonafide" for g in clips.groups],
+        "one speaker": [s == "s0" for s in clips.speakers],
+    }[keep]
+    chosen = clips.where(np.array(mask, dtype=bool))
+    out = st.by_group_metrics(chosen, scores, scores, own=0.0, frozen=0.0, boot=BOOT)
+    block = out[st.POOLED]
+    assert block["eer_interval"]["ci_lower"] is None
+    assert (block["eer"] is None) == (keep != "one speaker")
+    if keep == "none":
+        assert block["roc_auc"] is None and block["at_own_5pct_point"]["confusion"]["tn"] == 0
+    if keep == "bonafide":
+        assert block["at_own_5pct_point"]["detection_rate"] is None
+        assert block["at_own_5pct_point"]["false_alarm_rate"] is not None
+    json.dumps(out, allow_nan=False)
+
+
+def test_the_tone_contrast_is_fake_minus_real_on_the_same_clips():
+    ids = ("b0", "b1", "s0", "s1", "b2", "b3", "s2", "s3")
+    clips = st.Clips(ids, ("bonafide", "bonafide", "A01", "A01") * 2, ("x",) * 4 + ("y",) * 4)
+    real = {"b0": 0, "b1": 0, "b2": 0, "b3": 1, "s0": 1, "s1": 1, "s2": 1, "s3": 1}
+    fake = {"b0": 1, "b1": 0, "b2": 0, "b3": 1, "s0": 0, "s1": 0, "s2": 0, "s3": 1}
+    out = st.tone_contrast(clips, fake, real, threshold=0.5, boot=BOOT)
+    assert out["false_alarm_rate"]["difference"] == 0.5 - 0.25
+    assert out["detection_rate"]["difference"] == 0.25 - 1.0
+    assert out["eer"]["difference"] == pytest.approx(
+        st.eer(st.scores_of(clips, fake), clips.is_spoof)
+        - st.eer(st.scores_of(clips, real), clips.is_spoof)
+    )
+    assert out["detection_rate"]["ci_lower"] is not None

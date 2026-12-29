@@ -19,6 +19,7 @@ from test_eval_cli import _cnn_bundle, _lr_bundle, _metrics, _reserved
 
 from voice_detector import edge_policy as ep
 from voice_detector import silence_probes as sp
+from voice_detector import silence_store as ss
 from voice_detector.eval_scoring import ParityTolerances, dev_parity
 from voice_detector.hashing import hash_directory
 from voice_detector.manifest import (
@@ -296,7 +297,7 @@ def test_a_rerun_needs_a_reason_and_chains_the_history(tmp_path):
     out_dir, report = tmp_path / "store", tmp_path / "report.json"
     assert sp.rerun_history(out_dir, report, None) == []
     out_dir.mkdir()
-    (out_dir / sp.STORE_META_NAME).write_text("{}", encoding="utf-8")
+    (out_dir / ss.STORE_META_NAME).write_text("{}", encoding="utf-8")
     refused("already_scored", sp.rerun_history, out_dir, report, None)
     first = sp.rerun_history(out_dir, report, "the store of a failed run")
     assert first[0]["reason"] == "the store of a failed run"
@@ -311,7 +312,7 @@ def test_a_rerun_needs_a_reason_and_chains_the_history(tmp_path):
 def test_an_unfinished_run_counts_as_scored(tmp_path):
     out_dir = tmp_path / "store"
     out_dir.mkdir()
-    (out_dir / sp.UNFINISHED_NAME).write_text(
+    (out_dir / ss.UNFINISHED_NAME).write_text(
         json.dumps({"rerun_history": [], "scores_sha256": None}), encoding="utf-8"
     )
     refused("already_scored", sp.rerun_history, out_dir, tmp_path / "r.json", None)
@@ -395,6 +396,7 @@ class Env:
             reservation_path=self.reservation,
             out_dir=self.tmp / "out" / "store",
             report_path=self.tmp / "out" / "silence_probes.json",
+            all_spoof=True,  # the fixture has too few clips for the declared 500 per attack
             evaluation_protocol_path=PROTOCOL,
             robustness_spec_path=ROBUSTNESS,
             study_config_path=STUDY,
@@ -633,7 +635,7 @@ def test_a_private_rerun_reason_is_refused_before_scoring(env, no_torch, reason_
     store = env.tmp / "out" / "store"
     store.mkdir(parents=True)
     marker = {"rerun_history": [], "scores_sha256": None}
-    (store / sp.UNFINISHED_NAME).write_text(json.dumps(marker))
+    (store / ss.UNFINISHED_NAME).write_text(json.dumps(marker))
     refused("private_content_in_rerun_reason", env.preflight, rerun_reason=reason_text)
 
 
@@ -641,7 +643,7 @@ def test_a_private_reason_in_an_earlier_record_is_refused(env, no_torch):
     store = env.tmp / "out" / "store"
     store.mkdir(parents=True)
     marker = {"rerun_history": [{"reason": "see /Users/x/log"}], "scores_sha256": None}
-    (store / sp.UNFINISHED_NAME).write_text(json.dumps(marker))
+    (store / ss.UNFINISHED_NAME).write_text(json.dumps(marker))
     refused("private_content_in_rerun_reason", env.preflight, rerun_reason="clean reason")
 
 
@@ -779,3 +781,34 @@ def test_invalid_metrics_stop_the_run_before_any_scorer_or_decode(env, no_torch)
         decode=calls.append,
     )
     assert calls == []
+
+
+# -- what would otherwise fail after scoring is refused before it --------------------
+
+
+def test_a_subset_that_cannot_be_drawn_is_refused_in_preflight(env, no_torch):
+    error = refused("subset_invalid", env.preflight, all_spoof=False)
+    assert error.details["declared"] == 500
+
+
+def test_a_report_folder_that_cannot_be_made_is_refused_in_preflight(env, no_torch):
+    (env.tmp / "out").mkdir()
+    (env.tmp / "out" / "file").write_text("not a folder")
+    report = env.tmp / "out" / "file" / "report.json"
+    refused("output_not_writable", env.preflight, report_path=report)
+    assert sorted(p.name for p in (env.tmp / "out").iterdir()) == ["file"]
+
+
+def test_preflight_keeps_the_code_state_for_the_end_of_the_run(env, no_torch):
+    assert env.preflight().code_state() is CLEAN
+
+
+def test_an_attack_name_the_scan_would_refuse_stops_preflight(env, no_torch, monkeypatch):
+    monkeypatch.setattr(sp, "clip_group", lambda row: "LA_0079")
+    monkeypatch.setattr(sp, "plan_subset", lambda *_: ([], [], False))
+    refused("private_content_in_report", env.preflight)
+
+
+def test_report_text_that_the_scan_would_refuse_stops_preflight(env, no_torch, monkeypatch):
+    monkeypatch.setattr(sp, "NOTES", (*sp.NOTES, "see LA_0079"))
+    refused("private_content_in_report", env.preflight)
