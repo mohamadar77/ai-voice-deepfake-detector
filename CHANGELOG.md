@@ -146,6 +146,12 @@ changed.
   `configs/silence/probes.yaml` moves to `silence-probes-v2` (a v1 file is refused), and
   `configs/silence/bundle_pins.yaml` pins the four CNN bundles. `CompactMelCNN` and the CNN
   scorer gain per-column scores; their window scores are unchanged.
+  Corrected before its first run on real data: the paired intervals resample only speakers
+  with a paired clip (`n_speakers` there counts them); the report's `subset.all_spoof` is
+  the policy the draw used, true in a smoke run, and `subset.max_clips_per_group` records
+  the smoke cap (`null` otherwise); and before any audio is decoded, a missing or
+  malformed value inside `dev_select_metrics` is refused as `recorded_metrics_invalid`
+  (a wholly missing, empty or non-mapping block stays `no_select_metrics`).
 - `voice-detector explore-data`: clip measurements, a class comparison and a
   shortcut-only baseline on train and development, with its settings in
   `configs/data_exploration.yaml`. The results are in `reports/data_exploration.md` and
