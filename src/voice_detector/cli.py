@@ -2125,22 +2125,63 @@ def _explore_data(
 def _probe_dev(args: argparse.Namespace) -> int:
     """E0 of the silence probes (#84): development select only; the body is in silence_probes."""
 
-    from voice_detector.silence_probes import ProbeInputs, ProbeRefused, run_probe_dev
-
-    inputs = ProbeInputs(
-        probes_path=args.probes,
-        bundle_dirs=tuple(args.bundle),
-        pins_path=args.bundle_pins,
-        manifest_dir=args.manifest_dir,
-        reservation_path=args.reservation,
-        out_dir=args.out_dir,
-        report_path=args.report,
-        rerun_reason=args.rerun_reason,
-        all_spoof=args.all_spoof,
-        max_clips=args.max_clips,
+    from voice_detector.silence_probes import (
+        ProbeInputs,
+        ProbeRefused,
+        ReportInputs,
+        check_probe_dev,
+        rebuild_report,
+        run_probe_dev,
     )
+
+    scoring = {
+        "--bundle": args.bundle,
+        "--bundle-pins": args.bundle_pins,
+        "--manifest-dir": args.manifest_dir,
+        "--reservation": args.reservation,
+    }
+    progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
+    if args.stage == "report":
+        extra = {
+            **scoring,
+            "--all-spoof": args.all_spoof,
+            "--max-clips": args.max_clips is not None,
+            "--check": args.check,
+        }
+        if used := [flag for flag, value in extra.items() if value]:
+            return _refuse(
+                "arguments_not_used",
+                arguments=used,
+                hint="--stage report reads the settings and the store in --out-dir only",
+            )
+    elif missing := [flag for flag, value in scoring.items() if not value]:
+        return _refuse("missing_arguments", missing=missing)
     try:
-        result = run_probe_dev(inputs, progress=lambda message: print(message, file=sys.stderr))
+        if args.stage == "report":
+            result = rebuild_report(
+                ReportInputs(
+                    probes_path=args.probes,
+                    out_dir=args.out_dir,
+                    report_path=args.report,
+                    rerun_reason=args.rerun_reason,
+                ),
+                progress=progress,
+            )
+        else:
+            inputs = ProbeInputs(
+                probes_path=args.probes,
+                bundle_dirs=tuple(args.bundle),
+                pins_path=args.bundle_pins,
+                manifest_dir=args.manifest_dir,
+                reservation_path=args.reservation,
+                out_dir=args.out_dir,
+                report_path=args.report,
+                rerun_reason=args.rerun_reason,
+                all_spoof=args.all_spoof,
+                max_clips=args.max_clips,
+            )
+            command = check_probe_dev if args.check else run_probe_dev
+            result = command(inputs, progress=progress)
     except ProbeRefused as refusal:
         return _refuse(refusal.reason, **refusal.details)
     print(json.dumps(result, indent=2))
@@ -2734,15 +2775,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     probe.add_argument("--probes", type=Path, required=True, help="configs/silence/probes.yaml")
     probe.add_argument(
-        "--bundle", type=Path, action="append", required=True, help="a pinned CNN bundle; repeat"
+        "--stage",
+        choices=("score", "report"),
+        default="score",
+        help="report: build the report again from the store in --out-dir; scores nothing",
     )
     probe.add_argument(
-        "--bundle-pins", type=Path, required=True, help="configs/silence/bundle_pins.yaml"
+        "--check",
+        action="store_true",
+        help="verify settings, bundles, rows and every checksum; score and write nothing",
     )
-    probe.add_argument("--manifest-dir", type=Path, required=True, help="holds manifest.sqlite")
-    probe.add_argument(
-        "--reservation", type=Path, required=True, help="reports/dev_reservation_frozen.json"
-    )
+    probe.add_argument("--bundle", type=Path, action="append", help="a pinned CNN bundle; repeat")
+    probe.add_argument("--bundle-pins", type=Path, help="configs/silence/bundle_pins.yaml")
+    probe.add_argument("--manifest-dir", type=Path, help="holds manifest.sqlite")
+    probe.add_argument("--reservation", type=Path, help="reports/dev_reservation_frozen.json")
     probe.add_argument(
         "--out-dir",
         type=Path,
@@ -2756,7 +2802,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="aggregate report; must be git-ignored or outside the repository",
     )
     probe.add_argument(
-        "--rerun-reason", default=None, help="required when a report or store already exists"
+        "--rerun-reason",
+        default=None,
+        help="required to score again, or to replace this run's report with --stage report",
     )
     probe.add_argument(
         "--all-spoof",

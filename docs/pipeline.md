@@ -71,6 +71,7 @@ Entry point: `uv run voice-detector <command>` (`src/voice_detector/cli.py`). Ar
 | `eval-report` | Metrics, slices and bootstrap intervals from a scored store | no | store |
 | `eval-supplement` | Post-report supplementary analysis (outside Phase 1; needs explicit authorization on an evaluation store) | no | store |
 | `serve` | FastAPI scorer; `--check` verifies the pinned bundle and exits | uploads only | bundle |
+| `probe-dev` | E0 silence probes of the CNNs on development `select` clips (#84); `--check` verifies and exits, `--stage report` rebuilds the report from the store | score: yes; `--check`: hashes only; report: no | score and `--check`: yes |
 
 ### What `explore-data` refuses
 
@@ -87,6 +88,36 @@ These are the main refusals. Each prints a JSON `reason`, and all but the last e
 | `private_content_in_report` | The same check on the finished reports. The role has been scored, but no report is written |
 
 The committed `reports/data_exploration.json` counts as an earlier run.
+
+### What `probe-dev` refuses
+
+Each prints a JSON `reason`. The first group of rows is checked before any clip is scored
+(`private_content_in_report` can also refuse a finished report). The second group can stop
+a run after scoring has started, because it needs the audio: the run is then recorded with
+that reason as its outcome and must be scored again.
+
+| Reason | Cause |
+| --- | --- |
+| `missing_arguments`, `arguments_not_used`, `invalid_max_clips` | The arguments do not fit the stage |
+| `already_scored`, `private_content_in_rerun_reason`, `unreadable_report` | An earlier attempt needs `--rerun-reason`, the reason or an earlier record names a path, host or ID, or the report at `--report` cannot be read |
+| `output_paths_overlap`, `out_dir_not_ignored`, `report_path_not_ignored`, `output_not_writable` | An output cannot be written, or git would see it |
+| `tracked_files_changed`, `settings_not_tracked`, `probe_settings_invalid`, `unknown_condition`, `trim_rule_drifted`, `parity_tolerances_invalid` | The code or the settings are not the committed ones |
+| `no_bundles`, `missing_bundles`, `duplicate_bundle`, `bundle_not_found`, `bundle_not_pinned`, `bundle_hash_mismatch`, `bundle_invalid`, `bundle_pins_invalid`, `unsupported_model_family`, `mel_mismatch`, `bundle_load_failed` | A bundle is missing, is not a pinned CNN, or does not load |
+| `no_select_metrics`, `recorded_metrics_invalid`, `select_counts_mismatch`, `bundle_provenance_mismatch`, `reservation_mismatch` | A bundle's record does not fit the development reservation |
+| `catalog_not_found`, `catalog_unreadable`, `rows_invalid`, `row_not_select`, `pool_rows_invalid`, `subset_invalid` | The manifest rows are not what E0 reads |
+| `private_content_in_report` | Text the report holds matches the private-content scan, or the host name is only digits |
+
+| After scoring has started | Cause |
+| --- | --- |
+| `audio_checksum_mismatch`, `audio_unreadable` | A file changed, is gone or does not decode (`--check` finds a changed or missing file, not one that does not decode) |
+| `nonfinite_score`, `parity_failed` | A model's score is not a number, or the recorded metrics are not reproduced |
+| `subset_invalid`, `pool_rows_invalid` | No donor can be drawn, or a room-tone pool cannot be built |
+| `code_changed_during_run` | The tree changed while scoring; the scores are saved |
+
+| `--stage report` only | Cause |
+| --- | --- |
+| `store_incomplete`, `store_version`, `store_mismatch` | The store is unfinished, changed, or its files disagree |
+| `settings_changed`, `report_exists` | The settings are not the run's, or a report would be replaced without a reason |
 
 ### What the evaluation commands refuse
 
