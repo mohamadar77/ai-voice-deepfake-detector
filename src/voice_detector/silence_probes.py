@@ -23,7 +23,7 @@ import hashlib
 import json
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +60,9 @@ STORE_DIR_NAME = "store"
 STORE_META_NAME = "store.json"
 PARITY_NAME = "parity.json"
 UNFINISHED_NAME = "unfinished_run.json"
+FACTS_NAME = "facts"
+# The donor draw needs two donors in every group, and a short core never donates.
+MIN_SMOKE_CLIPS = 3
 
 
 class ProbeRefused(ValueError):
@@ -596,6 +599,44 @@ def check_output_paths(out_dir: Path, report_path: Path) -> tuple[Path, Path]:
     return out_dir, report_path
 
 
+def _is_tracked(path: Path, root: Path | None) -> bool:
+    """True only for a file that git tracks in the checkout that is running."""
+
+    if root is None:
+        return False
+    path, root = Path(path).resolve(), root.resolve()
+    if not path.is_relative_to(root):
+        return False
+    relative = path.relative_to(root).as_posix()
+    return _git(root, "ls-files", "--error-unmatch", "--", relative).returncode == 0
+
+
+def check_history_private(reason: str | None, history: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse a reason the report's private-content scan would refuse later.
+
+    The history is chained into the unfinished marker, so a reason found only at
+    report time would block every later run.
+    """
+
+    from voice_detector.exploration import find_private_content
+
+    found = find_private_content(reason or "")
+    if found:
+        raise ProbeRefused(
+            "private_content_in_rerun_reason",
+            found=found,
+            hint="nothing was scored; leave paths, host names and IDs out of the reason",
+        )
+    found = find_private_content(canonical_json(list(history)))
+    if found:
+        raise ProbeRefused(
+            "private_content_in_rerun_reason",
+            found=found,
+            hint="an earlier run's record holds it: keep a copy, move the file away, "
+            "and name the lost run in --rerun-reason",
+        )
+
+
 def rerun_history(out_dir: Path, report_path: Path, reason: str | None) -> list[dict[str, Any]]:
     """Refuse to run again without a reason; chain the reasons (``_rerun_history``)."""
 
@@ -718,6 +759,13 @@ def check_bundles(
                 reservation=list(expected),
             )
         checked.append(CheckedBundle(bundle_dir, pin, descriptor))
+    missing = sorted(n for n, p in pins.items() if p.stage == "phase1" and n not in seen)
+    if missing:
+        raise ProbeRefused(
+            "missing_bundles",
+            missing=missing,
+            hint="a reading needs every pinned Phase 1 CNN: pass --bundle once per pin",
+        )
     return checked
 
 
@@ -843,11 +891,13 @@ def preflight(
     *,
     code_state: Callable[[], Any] | None = None,
     path_exists: Callable[[str], bool] | None = None,
+    is_tracked: Callable[[Path, Path | None], bool] | None = None,
 ) -> Preflight:
     """Every check that needs no audio, in the order the cheapest fail first.
 
     ``code_state`` and ``path_exists`` are replaceable for tests; by default they
-    are git's view of the tracked files and the manifest's file resolver.
+    are git's view of the tracked files and the manifest's file resolver, and
+    ``is_tracked(path, root)`` is git's view of one settings file.
     """
 
     import yaml
@@ -862,10 +912,11 @@ def preflight(
     from voice_detector.manifest import read_manifest_sqlite
     from voice_detector.reservation import parse_frozen_record, verify_frozen_reservation
 
-    if inputs.max_clips is not None and inputs.max_clips < 1:
-        raise ProbeRefused("invalid_max_clips", max_clips=inputs.max_clips)
+    if inputs.max_clips is not None and inputs.max_clips < MIN_SMOKE_CLIPS:
+        raise ProbeRefused("invalid_max_clips", max_clips=inputs.max_clips, minimum=MIN_SMOKE_CLIPS)
     out_dir, report_path = check_output_paths(inputs.out_dir, inputs.report_path)
     history = rerun_history(out_dir, report_path, inputs.rerun_reason)
+    check_history_private(inputs.rerun_reason, history)
 
     if code_state is None:
         from voice_detector.manifest import code_state as code_state_fn
@@ -877,6 +928,26 @@ def preflight(
             "tracked_files_changed",
             changed=list(state.changed) if state.changed is not None else "git cannot say",
             hint="E0 records the commit it ran on; commit or discard tracked changes first",
+        )
+
+    # The criteria must not move: the settings and pins are tracked files (so the
+    # clean-tree check pins their bytes to the commit), and the frozen configs are
+    # read from the checkout that is running, not from the current folder.
+    root = None if state.root is None else Path(state.root)
+    tracked = is_tracked or _is_tracked
+    for path in (inputs.probes_path, inputs.pins_path):
+        if not tracked(Path(path), root):
+            raise ProbeRefused(
+                "settings_not_tracked",
+                file=Path(path).name,
+                hint="pass the committed files under configs/silence/",
+            )
+    if root is not None:
+        inputs = replace(
+            inputs,
+            evaluation_protocol_path=root / inputs.evaluation_protocol_path,
+            robustness_spec_path=root / inputs.robustness_spec_path,
+            study_config_path=root / inputs.study_config_path,
         )
 
     study = yaml.safe_load(Path(inputs.study_config_path).read_text(encoding="utf-8")) or {}
@@ -1064,6 +1135,7 @@ class ClipFacts:
     edge_shares: tuple[float, ...]
     silent_last_window: bool
     short_core: bool  # the probe cut leaves under min_core_seconds: never a donor
+    edge_columns: tuple[int, ...]  # edge columns in each window
 
 
 def clip_facts(
@@ -1093,6 +1165,7 @@ def clip_facts(
         edge_shares=shares,
         silent_last_window=is_silent_last_window(shares, settings),
         short_core=not cut_edges(waveform, settings.edge).usable,
+        edge_columns=tuple(int(n) for n in edge_column_mask(spans, core, geometry).sum(axis=1)),
     )
 
 
@@ -1209,6 +1282,51 @@ def _atomic_write(path: Path, text: str) -> None:
     os.replace(temp, path)
 
 
+FACT_COLUMNS = (
+    "clip_id",
+    "group",
+    "speaker_id",
+    "n_samples",
+    "core_start",
+    "core_stop",
+    "kept_whole",
+    "n_windows",
+    "edge_columns",
+    "silent_last_window",
+    "short_core",
+)
+
+
+def write_facts(out_dir: Path, facts: Mapping[str, Any]) -> str:
+    """One row per ``select`` clip, sorted by ID; ``edge_columns`` is per window, ``;``-joined."""
+
+    import csv
+    import io
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(FACT_COLUMNS)
+    for clip_id in sorted(facts):
+        fact = facts[clip_id]
+        writer.writerow(
+            [
+                clip_id,
+                fact.group,
+                fact.speaker_id,
+                fact.n_samples,
+                *fact.core,
+                int(fact.kept_whole),
+                fact.n_windows,
+                ";".join(str(n) for n in fact.edge_columns),
+                int(fact.silent_last_window),
+                int(fact.short_core),
+            ]
+        )
+    text = buffer.getvalue()
+    _atomic_write(Path(out_dir) / STORE_DIR_NAME / f"{FACTS_NAME}.csv", text)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def write_condition(out_dir: Path, condition: str, records: Sequence[Mapping[str, Any]]) -> str:
     """Write one condition's rows in one step; return the file's hash."""
 
@@ -1229,8 +1347,26 @@ def read_condition(out_dir: Path, condition: str) -> list[dict[str, str]]:
     import csv
 
     path = Path(out_dir) / STORE_DIR_NAME / f"{condition}.csv"
-    with path.open(newline="", encoding="utf-8") as handle:
-        return list(csv.DictReader(handle))
+    meta = json.loads((Path(out_dir) / STORE_META_NAME).read_text(encoding="utf-8"))
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != meta["files_sha256"].get(condition):
+        raise ProbeRefused("store_mismatch", file=path.name)
+    return list(csv.DictReader(data.decode("utf-8").splitlines()))
+
+
+def set_store_aside(out_dir: Path) -> None:
+    """Move an earlier run's store out of the way, so two runs' files never mix."""
+
+    import uuid
+
+    old = [Path(out_dir) / STORE_DIR_NAME, Path(out_dir) / STORE_META_NAME]
+    old = [path for path in old if path.exists()]
+    if not old:
+        return
+    aside = Path(out_dir) / f"previous-{uuid.uuid4().hex[:8]}"
+    aside.mkdir()
+    for path in old:
+        path.rename(aside / path.name)
 
 
 # ---------------------------------------------------------------------------
@@ -1361,6 +1497,7 @@ def run_probes(
         out_dir / UNFINISHED_NAME,
         canonical_json({"rerun_history": pre.rerun_history, "scores_sha256": None}),
     )
+    set_store_aside(out_dir)
 
     scorers = {b.pin.name: load_scorer(b) for b in pre.bundles}
     import os
@@ -1427,7 +1564,10 @@ def run_probes(
     ctx = ConditionContext(settings, pre.trim_rule, decode, rows_by_id)
     donor_sha256 = {}
     for condition in ("shuffle-control", "shuffle-test"):
-        ctx.donors[condition] = draw_donors(subset, subset_facts, settings, condition)
+        try:
+            ctx.donors[condition] = draw_donors(subset, subset_facts, settings, condition)
+        except ValueError as exc:
+            raise ProbeRefused("subset_invalid", condition=condition, detail=str(exc)) from exc
         donor_sha256[condition] = donor_hash(ctx.donors[condition])
 
     def pool(label: str) -> Any:
@@ -1436,12 +1576,14 @@ def run_probes(
                 pre.pool_rows[label], decode, label=label, settings=settings.edge
             )
         except ValueError as exc:
+            if isinstance(exc.__cause__, ProbeRefused):  # e.g. audio_checksum_mismatch
+                raise exc.__cause__ from exc
             raise ProbeRefused("pool_rows_invalid", label=label, detail=str(exc)) from exc
 
     pools: dict[str, dict[str, Any]] = {}
     scores = {"natural": {m: {c: natural[m][c] for c in rows_by_id} for m in models}}
     edits: dict[str, dict[str, str]] = {"natural": {c: "natural" for c in rows_by_id}}
-    store: dict[str, str] = {}
+    store: dict[str, str] = {FACTS_NAME: write_facts(out_dir, facts)}
     for condition in RUN_ORDER:
         if condition == "natural":
             pass
@@ -1510,6 +1652,11 @@ def run_probes(
     }
     meta_text = canonical_json(meta)
     _atomic_write(out_dir / STORE_META_NAME, meta_text)
+    store_sha256 = hashlib.sha256(meta_text.encode()).hexdigest()
+    _atomic_write(
+        out_dir / UNFINISHED_NAME,
+        canonical_json({"rerun_history": pre.rerun_history, "scores_sha256": store_sha256}),
+    )
     return ProbeResult(
         gate=gate,
         smoke=smoke,
@@ -1524,7 +1671,7 @@ def run_probes(
         edits=edits,
         pools=pools,
         seconds=seconds,
-        store_sha256=hashlib.sha256(meta_text.encode()).hexdigest(),
+        store_sha256=store_sha256,
         threads=torch_threads,
     )
 
@@ -1622,7 +1769,7 @@ def model_statistics(
         }
         return {
             "reliance": reliance,
-            "reading": st.reading(reliance, settings.readings),
+            "reading": None if result.smoke else st.reading(reliance, settings.readings),
             "h2": h2,
         }
 
@@ -1721,7 +1868,7 @@ def build_report(pre: Preflight, result: ProbeResult, *, run_id: str) -> dict[st
         "models": models,
         "notes": list(NOTES)
         + (
-            ["Smoke run (--max-clips): not evidence; the gate was not checked."]
+            ["Smoke run (--max-clips): not evidence; no gate check and no reading."]
             if result.smoke
             else []
         ),
@@ -1763,6 +1910,7 @@ def run_probe_dev(
         "report_sha256": digest,
         "store_sha256": result.store_sha256,
         "readings": {
-            m: report["models"][m]["all_clips"]["reading"]["reading"] for m in report["models"]
+            m: None if result.smoke else entry["all_clips"]["reading"]["reading"]
+            for m, entry in report["models"].items()
         },
     }

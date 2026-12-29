@@ -141,24 +141,28 @@ def paired_difference(
 ) -> dict[str, Any]:
     """EER(minuend) − EER(subtrahend) with a paired speaker-grouped percentile interval.
 
-    A clip whose score is None on a side (an edges-left-out score with no window
-    left) is left out of that side's EER and counted.
+    A clip whose score is None on either side (an edges-left-out score with no
+    window left) is left out of both sides, so the two EERs are over the same
+    clips; ``n_excluded`` counts the missing scores of each side. With fewer
+    than two speakers there is no interval.
     """
 
     speakers = sorted(set(clips.speakers))
     index = {s: i for i, s in enumerate(speakers)}
     speaker_idx = np.array([index[s] for s in clips.speakers], dtype=np.int64)
-    weights = resample_weights(len(speakers), boot.n_resamples, boot.seed)
+    weights = (
+        resample_weights(len(speakers), boot.n_resamples, boot.seed) if len(speakers) > 1 else None
+    )
+    both = [scores_of(clips, values) for values in (minuend, subtrahend)]
+    keep = np.isfinite(both[0]) & np.isfinite(both[1])
     sides = []
-    excluded = []
-    for values in (minuend, subtrahend):
-        scores = scores_of(clips, values)
-        keep = np.isfinite(scores)
-        excluded.append(int((~keep).sum()))
-        point = eer(scores[keep], clips.is_spoof[keep])
-        resampled = resampled_metrics(
-            scores[keep], clips.is_spoof[keep], speaker_idx[keep], 0.0, weights, ("eer",)
-        )["eer"]
+    for scores in both:
+        point = eer(scores[keep], clips.is_spoof[keep]) if keep.any() else float("nan")
+        resampled = np.array([])
+        if weights is not None and keep.any():
+            resampled = resampled_metrics(
+                scores[keep], clips.is_spoof[keep], speaker_idx[keep], 0.0, weights, ("eer",)
+            )["eer"]
         sides.append((point, resampled))
     point = sides[0][0] - sides[1][0]
     diffs = sides[0][1] - sides[1][1]
@@ -171,7 +175,11 @@ def paired_difference(
         "n_valid_resamples": int(valid.size),
         "n_speakers": len(speakers),
         "n_clips": len(clips.ids),
-        "n_excluded": {"minuend": excluded[0], "subtrahend": excluded[1]},
+        "n_paired": int(keep.sum()),
+        "n_excluded": {
+            "minuend": int((~np.isfinite(both[0])).sum()),
+            "subtrahend": int((~np.isfinite(both[1])).sum()),
+        },
     }
 
 

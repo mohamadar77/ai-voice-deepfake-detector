@@ -139,8 +139,10 @@ changed.
 - `voice-detector probe-dev` (#84): scores development `select` clips under nine edits of
   their edge silence with the four Phase 1 CNNs, after it reproduces each model's recorded
   `dev_select_metrics`. It writes per-clip scores to a git-ignored folder and an aggregate
-  report without clip or speaker IDs. It refuses evaluation, train and `threshold` rows,
-  unpinned bundles and output paths git does not ignore before any audio is decoded.
+  report without clip or speaker IDs. Only development `select` clips are scored:
+  evaluation, train and `threshold` rows are filtered out and the rows are checked again
+  before decoding. Unpinned or missing Phase 1 bundles, untracked settings or pins files
+  and output paths git does not ignore are refused before any audio is decoded.
   `configs/silence/probes.yaml` moves to `silence-probes-v2` (a v1 file is refused), and
   `configs/silence/bundle_pins.yaml` pins the four CNN bundles. `CompactMelCNN` and the CNN
   scorer gain per-column scores; their window scores are unchanged.

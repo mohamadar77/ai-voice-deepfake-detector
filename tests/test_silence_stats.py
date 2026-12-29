@@ -166,7 +166,6 @@ def _tolerances():
 def full_run(tmp_path: Path, rows=None) -> dict:
     pre = gated_preflight(tmp_path, rows=rows)
     pre.settings = dataclasses.replace(pre.settings, spoof_per_attack=PER_GROUP - 1)
-    pre.select = sorted(pre.select, key=lambda r: str(r["clip_id"]))
     outcome = sp.run_probe_dev(
         pre.inputs,
         preflight_fn=lambda _inputs: pre,
@@ -340,3 +339,36 @@ def test_a_report_with_private_content_is_refused_and_not_written(tmp_path, leak
         sp.write_report(pre, {"models": {"m": {"note": f"worst clip {leak}"}}})
     assert caught.value.reason == "private_content_in_report"
     assert not pre.report_path.exists()
+
+
+# -- review fixes --------------------------------------------------------------------
+
+
+def test_a_clip_missing_on_one_side_is_dropped_from_both():
+    clips, scores = clips_and_scores()
+    some = {c: (None if c == "c0_1" else v) for c, v in scores.items()}
+    result = st.paired_difference(clips, some, scores, BOOT)
+    assert result["difference"] == result["ci_lower"] == result["ci_upper"] == 0.0
+    assert result["n_paired"] == result["n_clips"] - 1
+
+
+def test_one_speaker_gives_a_difference_without_an_interval():
+    clips, scores = clips_and_scores(n_speakers=1)
+    result = st.paired_difference(clips, scores, scores, BOOT)
+    assert result["difference"] == 0.0 and result["ci_lower"] is None
+
+
+def test_a_smoke_run_gives_no_reading(tmp_path):
+    pre = make_preflight(tmp_path, max_clips=PER_GROUP)
+    pre.settings = dataclasses.replace(pre.settings, n_resamples=50)
+    outcome = sp.run_probe_dev(
+        pre.inputs,
+        preflight_fn=lambda _inputs: pre,
+        load_scorer=lambda bundle: FakeScorer(SCALES[bundle.pin.name]),
+        decode=Decodes(),
+    )
+    assert outcome["status"] == "smoke" and set(outcome["readings"].values()) == {None}
+    report = json.loads(pre.report_path.read_text())
+    for entry in report["models"].values():
+        assert entry["all_clips"]["reading"] is None
+        assert entry["without_silent_last_window"]["reading"] is None

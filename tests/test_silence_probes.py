@@ -211,9 +211,10 @@ def test_a_trim_short_of_the_minimum_keeps_the_clip():
 def test_the_pins_are_the_freeze_records_cnn_hashes():
     pins = sp.load_bundle_pins(PINS)
     freeze = json.loads((ROOT / "reports" / "evaluation_freeze_g2.json").read_text())
-    frozen = {c["bundle_hash"] for c in freeze["candidates"]}  # the hash fields only
+    # the candidate_id and bundle_hash fields only
+    frozen = {c["candidate_id"]: c["bundle_hash"] for c in freeze["candidates"]}
     assert len(pins) == 4
-    assert {p.bundle_hash for p in pins.values()} <= frozen
+    assert {n: p.bundle_hash for n, p in pins.items()} == {n: frozen[n] for n in pins}
     assert {p.family for p in pins.values()} == {"clean", "augmented"}
     assert all(p.stage == "phase1" for p in pins.values())
 
@@ -378,7 +379,10 @@ class Env:
     def preflight(self, **changes: Any) -> sp.Preflight:
         state = changes.pop("state", CLEAN)
         return sp.preflight(
-            self.inputs(**changes), code_state=lambda: state, path_exists=lambda _: True
+            self.inputs(**changes),
+            code_state=lambda: state,
+            path_exists=lambda _: True,
+            is_tracked=lambda *_: True,
         )
 
     def edit_record(self, name: str, **fields: Any) -> None:
@@ -492,7 +496,12 @@ def test_changed_tracked_files_are_refused(env):
 
 def test_missing_audio_is_refused(env):
     with pytest.raises(sp.ProbeRefused) as caught:
-        sp.preflight(env.inputs(), code_state=lambda: CLEAN, path_exists=lambda _: False)
+        sp.preflight(
+            env.inputs(),
+            code_state=lambda: CLEAN,
+            path_exists=lambda _: False,
+            is_tracked=lambda *_: True,
+        )
     assert caught.value.reason == "rows_invalid"
     assert "not found" in caught.value.details["detail"]
 
@@ -590,3 +599,50 @@ def test_dev_parity_keeps_its_signature():
         "candidate_ids",
         "tolerances",
     ]
+
+
+# -- review fixes --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("reason_text", ["data moved to /Users/x/data", "LA_D_1234567 failed"])
+def test_a_private_rerun_reason_is_refused_before_scoring(env, no_torch, reason_text):
+    store = env.tmp / "out" / "store"
+    store.mkdir(parents=True)
+    marker = {"rerun_history": [], "scores_sha256": None}
+    (store / sp.UNFINISHED_NAME).write_text(json.dumps(marker))
+    refused("private_content_in_rerun_reason", env.preflight, rerun_reason=reason_text)
+
+
+def test_a_private_reason_in_an_earlier_record_is_refused(env, no_torch):
+    store = env.tmp / "out" / "store"
+    store.mkdir(parents=True)
+    marker = {"rerun_history": [{"reason": "see /Users/x/log"}], "scores_sha256": None}
+    (store / sp.UNFINISHED_NAME).write_text(json.dumps(marker))
+    refused("private_content_in_rerun_reason", env.preflight, rerun_reason="clean reason")
+
+
+@pytest.mark.parametrize("max_clips", [0, 1, 2])
+def test_a_smoke_limit_too_small_for_donors_is_refused(env, no_torch, max_clips):
+    refused("invalid_max_clips", env.preflight, max_clips=max_clips)
+
+
+def test_untracked_settings_are_refused(env, no_torch):
+    # The real git check: the Env's pins file is outside the repository.
+    state = CodeState("c" * 40, (), str(ROOT))
+    refused(
+        "settings_not_tracked",
+        sp.preflight,
+        env.inputs(),
+        code_state=lambda: state,
+        path_exists=lambda _: True,
+    )
+
+
+def test_the_committed_settings_are_tracked():
+    assert sp._is_tracked(PROBES, ROOT) and sp._is_tracked(PINS, ROOT)
+    assert not sp._is_tracked(PROBES, None)
+
+
+def test_a_missing_phase1_bundle_is_refused(env, no_torch):
+    error = refused("missing_bundles", env.preflight, bundle_dirs=(env.bundles / env.names[0],))
+    assert error.details["missing"] == [env.names[1]]

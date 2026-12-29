@@ -303,7 +303,7 @@ def test_the_store_holds_every_condition_with_its_hashes(tmp_path):
     meta = json.loads((tmp_path / "store" / sp.STORE_META_NAME).read_text())
     assert meta["subset_sha256"] == result.subset_sha256
     assert set(meta["donor_sha256"]) == {"shuffle-control", "shuffle-test"}
-    assert set(meta["files_sha256"]) == set(sp.CONDITIONS)
+    assert set(meta["files_sha256"]) == {sp.FACTS_NAME, *sp.CONDITIONS}
     natural = sp.read_condition(tmp_path / "store", "natural")
     assert len(natural) == len(result.subset) * 2
     assert all(row["edges_left_out_score"] for row in natural if row["clip_id"] != "x")
@@ -340,3 +340,53 @@ def test_a_nonfinite_score_is_refused(tmp_path):
     with pytest.raises(sp.ProbeRefused) as caught:
         sp.run_probes(smoke(tmp_path), load_scorer=lambda b: Broken(1.0), decode=Decodes())
     assert caught.value.reason == "nonfinite_score"
+
+
+def test_the_store_holds_one_fact_row_per_select_clip(tmp_path):
+    result = run(smoke(tmp_path))
+    rows = sp.read_condition(tmp_path / "store", sp.FACTS_NAME)
+    assert [r["clip_id"] for r in rows] == sorted(result.facts)
+    short = next(r for r in rows if r["clip_id"] == "D_A01_00_short")
+    assert short["short_core"] == "1" and short["n_windows"] == "1"
+    assert all(len(r["edge_columns"].split(";")) == int(r["n_windows"]) for r in rows)
+
+
+def test_a_rerun_sets_the_old_store_aside(tmp_path):
+    run(smoke(tmp_path))
+    stale = tmp_path / "store" / sp.STORE_DIR_NAME / "stale.csv"
+    stale.write_text("from the first run")
+    run(smoke(tmp_path))
+    assert not stale.exists()
+    (aside,) = (tmp_path / "store").glob("previous-*")
+    assert (aside / sp.STORE_DIR_NAME / "stale.csv").is_file()
+    assert (aside / sp.STORE_META_NAME).is_file()
+
+
+def test_a_changed_store_file_is_refused_on_reading(tmp_path):
+    run(smoke(tmp_path))
+    path = tmp_path / "store" / sp.STORE_DIR_NAME / "trim-20.csv"
+    path.write_text(path.read_text() + "\n")
+    with pytest.raises(sp.ProbeRefused) as caught:
+        sp.read_condition(tmp_path / "store", "trim-20")
+    assert caught.value.reason == "store_mismatch"
+
+
+def test_the_unfinished_marker_records_the_store_hash(tmp_path):
+    result = run(smoke(tmp_path))
+    marker = json.loads((tmp_path / "store" / sp.UNFINISHED_NAME).read_text())
+    assert marker["scores_sha256"] == result.store_sha256
+
+
+def test_a_pool_checksum_mismatch_keeps_its_reason(tmp_path):
+    decode = Decodes()
+    pre = smoke(tmp_path)
+    train = {r["clip_id"] for rows in pre.pool_rows.values() for r in rows}
+
+    def checked(row):
+        if row["clip_id"] in train:
+            raise sp.ProbeRefused("audio_checksum_mismatch", clip_id=row["clip_id"])
+        return decode(row)
+
+    with pytest.raises(sp.ProbeRefused) as caught:
+        run(pre, decode=checked)
+    assert caught.value.reason == "audio_checksum_mismatch"

@@ -2143,7 +2143,7 @@ def _probe_dev(args: argparse.Namespace) -> int:
         result = run_probe_dev(inputs, progress=lambda message: print(message, file=sys.stderr))
     except ProbeRefused as refusal:
         return _refuse(refusal.reason, **refusal.details)
-    print(json.dumps({"status": "ok", **result}, indent=2))
+    print(json.dumps(result, indent=2))
     return 0
 
 
