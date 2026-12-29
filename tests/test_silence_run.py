@@ -336,7 +336,9 @@ def test_a_failed_gate_keeps_the_predictions_and_the_parity_table_only(tmp_path)
     assert caught.value.reason == "parity_failed"
     out = tmp_path / "store"
     written = sorted(p.name for p in out.iterdir())
-    assert written == [ss.PARITY_NAME, ss.STORE_DIR_NAME, ss.UNFINISHED_NAME]
+    assert written == [ss.ATTEMPTS_DIR_NAME, ss.PARITY_NAME, ss.STORE_DIR_NAME]
+    (attempt,) = ss.read_attempts(out)
+    assert attempt["outcome"] == "parity_failed" and attempt["store_sha256"] is None
     kept = out / ss.STORE_DIR_NAME / f"{ss.NATURAL_SELECT_NAME}.csv"
     assert [p.name for p in kept.parent.iterdir()] == [kept.name]
     parity = json.loads((out / ss.PARITY_NAME).read_text())
@@ -385,10 +387,23 @@ def test_a_changed_store_file_is_refused_on_reading(tmp_path):
     assert caught.value.reason == "store_mismatch"
 
 
-def test_the_unfinished_marker_records_the_store_hash(tmp_path):
+def test_the_attempt_record_holds_the_outcome_and_the_store_hash(tmp_path):
     result = run(smoke(tmp_path))
-    marker = json.loads((tmp_path / "store" / ss.UNFINISHED_NAME).read_text())
-    assert marker["scores_sha256"] == result.store_sha256
+    (attempt,) = ss.read_attempts(tmp_path / "store")
+    assert (attempt["outcome"], attempt["store_sha256"]) == ("scored", result.store_sha256)
+    assert attempt["run_id"] == ss.read_run(tmp_path / "store")[0]["run_id"]
+
+
+def test_a_refusal_while_scoring_is_the_attempts_outcome(tmp_path):
+    class Broken(FakeScorer):
+        def score_with_columns(self, waveform):
+            result = super().score_with_columns(waveform)
+            return ColumnScores(result.window_scores * np.nan, result.column_scores, result.spans)
+
+    with pytest.raises(sp.ProbeRefused):
+        sp.run_probes(smoke(tmp_path), load_scorer=lambda b: Broken(1.0), decode=Decodes())
+    (attempt,) = ss.read_attempts(tmp_path / "store")
+    assert attempt["outcome"] == "nonfinite_score"
 
 
 def test_a_pool_checksum_mismatch_keeps_its_reason(tmp_path):

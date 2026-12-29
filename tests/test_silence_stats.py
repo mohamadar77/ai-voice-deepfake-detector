@@ -204,7 +204,8 @@ def test_the_whole_run_writes_a_report_with_no_private_content(tmp_path):
     assert set(model["all_clips"]["h2"]) == {name for name, _, _ in sp.H2_CONTRASTS}
     assert model["all_clips"]["reading"]["reading"] in ("large", "small", "inconclusive")
     assert report["room_tone"]["note"] == sp.ROOM_TONE_NOTE
-    assert not (tmp_path / "store" / ss.UNFINISHED_NAME).exists()
+    (attempt,) = ss.read_attempts(tmp_path / "store")
+    assert attempt["outcome"] == "scored"
 
 
 def test_the_report_does_not_depend_on_row_order(tmp_path):
@@ -342,7 +343,6 @@ def test_a_report_with_private_content_is_refused_and_not_written(tmp_path, leak
         sp.write_report(
             {"models": {"m": {"note": f"worst clip {leak}"}}},
             report_path=pre.report_path,
-            out_dir=pre.out_dir,
         )
     assert caught.value.reason == "private_content_in_report"
     assert not pre.report_path.exists()

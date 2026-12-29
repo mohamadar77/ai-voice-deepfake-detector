@@ -2,8 +2,12 @@
 
 The per-clip files hold clip and speaker IDs, so they are never committed.
 ``store.json`` is written last and names every file with its SHA-256: a report
-is built only from a store that has it and whose files still match. That is what
-lets a report be rebuilt without scoring anything again.
+is built only from a store that has it, whose files still match and whose files
+agree with each other. That is what lets a report be rebuilt without scoring
+anything again.
+
+``attempts/`` holds one record per scoring attempt, written before anything is
+scored and never moved aside: the history of runs is read from there.
 
 No audio and no torch here.
 """
@@ -14,9 +18,11 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
+import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,11 +33,28 @@ STORE_VERSION = "silence-probe-store-v2"
 STORE_DIR_NAME = "store"
 STORE_META_NAME = "store.json"
 PARITY_NAME = "parity.json"
-UNFINISHED_NAME = "unfinished_run.json"
 FACTS_NAME = "facts"
 COLUMN_MEANS_NAME = "column_means"
 NATURAL_SELECT_NAME = "natural_select"
 RUN_NAME = "run"
+ATTEMPTS_DIR_NAME = "attempts"
+ATTEMPT_VERSION = "silence-probe-attempt-v1"
+_ATTEMPT_FILE = re.compile(r"[0-9a-f]{32}\.json")
+
+# The conditions WP3a implements, in the order they run. ``treated`` is WP3b's.
+CONDITIONS = (
+    "natural",
+    "shuffle-control",
+    "shuffle-test",
+    "trim-30",
+    "trim-20",
+    "trim-40",
+    "tone-real",
+    "tone-fake",
+    "add-1s",
+)
+EDITED = "edited"
+SKIP_REASONS = ("short_core", "no_edges", "kept_original")
 
 # Read by WP3c: keep these columns stable.
 STORE_COLUMNS = (
@@ -230,6 +253,15 @@ def read_condition(out_dir: Path, condition: str) -> list[dict[str, str]]:
     return _rows(_verified(out_dir, condition, meta))
 
 
+def subset_digest(pairs: Iterable[tuple[str, str]]) -> str:
+    """The hash of a probe subset, from its ``(clip_id, group)`` pairs."""
+
+    digest = hashlib.sha256()
+    for clip_id, group in sorted(pairs):
+        digest.update(f"{clip_id}|{group}\n".encode())
+    return digest.hexdigest()
+
+
 @dataclass(frozen=True)
 class StoredRun:
     """A finished run read back from its store: all a report is built from.
@@ -250,56 +282,193 @@ class StoredRun:
     edits: Mapping[str, Mapping[str, str]]  # condition, clip
 
 
+def _require(condition: bool, file: str, detail: str) -> None:
+    if not condition:
+        raise ProbeRefused("store_mismatch", file=file, detail=detail)
+
+
+def _finite(text: str, file: str) -> float:
+    value = float(text)
+    _require(math.isfinite(value), file, "a value is not finite")
+    return value
+
+
+def _keyed(
+    rows: Sequence[Mapping[str, str]], file: str
+) -> dict[tuple[str, str], Mapping[str, str]]:
+    """Rows by ``(clip_id, model)``; a repeated pair is refused."""
+
+    keyed = {(row["clip_id"], row["model"]): row for row in rows}
+    _require(len(keyed) == len(rows), file, "a clip and model appear twice")
+    return keyed
+
+
 def load_store(out_dir: Path) -> StoredRun:
-    """Every file of a finished run, each checked against ``store.json``."""
+    """Every file of a finished run, checked against ``store.json`` and each other.
+
+    Each condition must hold exactly one row per subset clip and model, agreeing
+    with ``facts.csv`` on the clip; natural scores must be the ones the gate
+    read; and the subset must hash to what the run recorded. Donor hashes can
+    only be compared between ``run.json`` and ``store.json``: donors are not stored.
+    """
 
     meta, sha256 = _read_meta(out_dir)
+    try:
+        return _load(out_dir, meta, sha256)
+    except ProbeRefused:
+        raise
+    except (KeyError, ValueError, TypeError, AttributeError) as error:
+        raise ProbeRefused(
+            "store_mismatch",
+            file=STORE_META_NAME,
+            detail=f"the store cannot be parsed: {type(error).__name__}",
+        ) from error
+
+
+def _load(out_dir: Path, meta: Mapping[str, Any], sha256: str) -> StoredRun:
     conditions = list(meta["conditions"])
+    _require(
+        sorted(conditions) == sorted(CONDITIONS), STORE_META_NAME, "conditions are not E0's set"
+    )
     texts = {
         name: _verified(out_dir, name, meta)
         for name in (*conditions, FACTS_NAME, COLUMN_MEANS_NAME, NATURAL_SELECT_NAME, RUN_NAME)
     }
     run = json.loads(texts[RUN_NAME])
-    models = run["models"]
+    models = list(run["models"])
+    for key in ("models", "smoke", "subset_sha256", "donor_sha256"):
+        _require(run[key] == meta[key], RUN_NAME, f"{key} differs from store.json")
+    pools = {label: entry["sha256"] for label, entry in run["room_tone"].items()}
+    _require(pools == meta["room_tone_sha256"], RUN_NAME, "room tone differs from store.json")
+
+    rows = _rows(texts[FACTS_NAME])
+    facts = {
+        row["clip_id"]: (row["group"], row["speaker_id"], row["silent_last_window"]) for row in rows
+    }
+    _require(len(facts) == len(rows), FACTS_NAME, "a clip appears twice")
+
+    gate_rows = _keyed(_rows(texts[NATURAL_SELECT_NAME]), NATURAL_SELECT_NAME)
+    _require(
+        set(gate_rows) == {(c, m) for c in facts for m in models},
+        NATURAL_SELECT_NAME,
+        "not one score per select clip and model",
+    )
+
+    natural = _keyed(_rows(texts["natural"]), "natural")
+    ids = tuple(sorted({clip_id for clip_id, _ in natural}))
+    _require(set(ids) <= set(facts), "natural", "a clip is not in facts.csv")
+    if run["all_spoof"]:
+        _require(len(ids) == len(facts), "natural", "all spoof clips were drawn, some are missing")
+    pairs = {(c, m) for c in ids for m in models}
+
     scores: dict[str, dict[str, dict[str, float]]] = {}
     edits: dict[str, dict[str, str]] = {}
     left_out: dict[str, dict[str, float | None]] = {model: {} for model in models}
-    facts: dict[str, tuple[str, str, bool]] = {}
-    for condition in conditions:
+    for condition in ("natural", *(c for c in conditions if c != "natural")):
+        keyed = natural if condition == "natural" else _keyed(_rows(texts[condition]), condition)
+        _require(set(keyed) == pairs, condition, "not one row per subset clip and model")
         scores[condition] = {model: {} for model in models}
         edits[condition] = {}
-        for row in _rows(texts[condition]):
-            clip_id, model = row["clip_id"], row["model"]
-            scores[condition][model][clip_id] = float(row["score"])
-            edits[condition][clip_id] = row["edit"]
-            if condition == "natural":
-                left_out[model][clip_id] = _optional(row["edges_left_out_score"])
-                facts[clip_id] = (
-                    row["group"],
-                    row["speaker_id"],
-                    row["silent_last_window"] == "1",
+        for (clip_id, model), row in keyed.items():
+            _require(row["condition"] == condition, condition, "a row of another condition")
+            clip = (row["group"], row["speaker_id"], row["silent_last_window"])
+            _require(clip == facts[clip_id], condition, "a clip differs from facts.csv")
+            score = _finite(row["score"], condition)
+            how = row["edit"]
+            known = ("natural",) if condition == "natural" else (EDITED, *SKIP_REASONS)
+            _require(how in known, condition, "an unknown edit label")
+            _require(
+                edits[condition].setdefault(clip_id, how) == how,
+                condition,
+                "the models of a clip differ in its edit",
+            )
+            if how in SKIP_REASONS:
+                _require(
+                    score == scores["natural"][model][clip_id],
+                    condition,
+                    "a skipped clip does not keep its natural score",
                 )
+            scores[condition][model][clip_id] = score
+            if condition == "natural":
+                _require(
+                    score == float(gate_rows[clip_id, model]["score"]),
+                    condition,
+                    "a score differs from natural_select.csv",
+                )
+                text = row["edges_left_out_score"]
+                left_out[model][clip_id] = _finite(text, condition) if text else None
+            else:
+                _require(not row["edges_left_out_score"], condition, "an unexpected left-out score")
+
+    means = _keyed(_rows(texts[COLUMN_MEANS_NAME]), COLUMN_MEANS_NAME)
+    _require(set(means) == pairs, COLUMN_MEANS_NAME, "not one row per subset clip and model")
     column_means: dict[str, dict[str, tuple[float | None, float | None]]] = {
         model: {} for model in models
     }
-    for row in _rows(texts[COLUMN_MEANS_NAME]):
-        column_means[row["model"]][row["clip_id"]] = (
-            _optional(row["edge_column_mean"]),
-            _optional(row["speech_column_mean"]),
+    for (clip_id, model), row in means.items():
+        edge, speech = (
+            _finite(row[name], COLUMN_MEANS_NAME) if row[name] else None
+            for name in ("edge_column_mean", "speech_column_mean")
         )
-    ids = tuple(sorted(facts))
+        column_means[model][clip_id] = (edge, speech)
+
+    groups = tuple(facts[c][0] for c in ids)
+    _require(
+        subset_digest(zip(ids, groups, strict=True)) == run["subset_sha256"],
+        RUN_NAME,
+        "the rows do not hash to the recorded subset",
+    )
     return StoredRun(
         run=run,
         sha256=sha256,
         ids=ids,
-        groups=tuple(facts[c][0] for c in ids),
+        groups=groups,
         speakers=tuple(facts[c][1] for c in ids),
-        silent_last_window=tuple(facts[c][2] for c in ids),
+        silent_last_window=tuple(facts[c][2] == "1" for c in ids),
         scores=scores,
         left_out=left_out,
         column_means=column_means,
         edits=edits,
     )
+
+
+# -- the attempt records ------------------------------------------------------
+
+
+def write_attempt(out_dir: Path, record: Mapping[str, Any]) -> None:
+    """Write one attempt's record in one step, as ``attempts/<run_id>.json``."""
+
+    path = Path(out_dir) / ATTEMPTS_DIR_NAME / f"{record['run_id']}.json"
+    atomic_write(path, canonical_json(record))
+
+
+def read_attempts(out_dir: Path) -> list[dict[str, Any]]:
+    """Every attempt recorded in ``out_dir``, oldest name first.
+
+    A record that cannot be read is still an attempt: it comes back with its run
+    ID from the file name and the file's hash, so that it is never left out.
+    """
+
+    folder = Path(out_dir) / ATTEMPTS_DIR_NAME
+    if not folder.is_dir():
+        return []
+    records = []
+    for path in sorted(folder.iterdir()):
+        if not _ATTEMPT_FILE.fullmatch(path.name):
+            continue
+        data = path.read_bytes()
+        try:
+            record = json.loads(data.decode("utf-8"))
+            whole = record["run_id"] == path.stem and all(
+                isinstance(entry, dict) for entry in record["earlier"]
+            )
+        except (ValueError, KeyError, TypeError):
+            whole = False
+        if not whole:
+            digest = hashlib.sha256(data).hexdigest()
+            record = {"run_id": path.stem, "unreadable": True, "sha256": digest}
+        records.append(record)
+    return records
 
 
 def set_store_aside(out_dir: Path) -> None:

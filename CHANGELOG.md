@@ -155,14 +155,16 @@ changed.
   Also before the first real run: the report is built only from the run's store, and
   `--stage report` rebuilds it without scoring; `--check` verifies settings, bundles, rows
   and every audio checksum and writes nothing; the subset draw and the output folders are
-  checked before any clip is scored. The store moves to `silence-probe-store-v2` and the
+  checked before any clip is scored. Each attempt records itself in the store folder before
+  scoring, and the history of runs comes from those records; a store whose files disagree is
+  refused; and input errors are refusals, not tracebacks. The store moves to
+  `silence-probe-store-v2` and the
   report to `silence-probe-report-v2`, which adds ROC AUC, confusion matrices, balanced
   accuracy, macro F1, speaker counts per class, intervals on EER, false alarms, detection
   and score shift, paired differences from natural, the fake-minus-real room-tone contrast
   in place of `tone_fake_minus_tone_real_eer`, and `report_history`. Reliance, readings and
   the other contrasts are computed as before. A tree that changes while scoring is recorded in
-  `run.json` and noted in the report, and the history of earlier runs includes a stored run
-  even when the report on disk is older. [`docs/reproduction.md`](docs/reproduction.md)
+  `run.json` and noted in the report. [`docs/reproduction.md`](docs/reproduction.md)
   gives the procedure.
 - `voice-detector explore-data`: clip measurements, a class comparison and a
   shortcut-only baseline on train and development, with its settings in

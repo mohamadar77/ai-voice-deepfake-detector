@@ -293,29 +293,21 @@ def test_overlapping_outputs_are_refused(tmp_path, out_dir, report):
     refused("output_paths_overlap", sp.check_output_paths, tmp_path / out_dir, tmp_path / report)
 
 
-def test_a_rerun_needs_a_reason_and_chains_the_history(tmp_path):
+def test_any_store_file_makes_a_reason_necessary(tmp_path):
     out_dir, report = tmp_path / "store", tmp_path / "report.json"
     assert sp.rerun_history(out_dir, report, None) == []
     out_dir.mkdir()
     (out_dir / ss.STORE_META_NAME).write_text("{}", encoding="utf-8")
     refused("already_scored", sp.rerun_history, out_dir, report, None)
-    first = sp.rerun_history(out_dir, report, "the store of a failed run")
-    assert first[0]["reason"] == "the store of a failed run"
-    report.write_text(
-        json.dumps({"provenance": {"run_id": "run-1"}, "rerun_history": first}), encoding="utf-8"
-    )
-    second = sp.rerun_history(out_dir, report, "again")
-    assert [entry["reason"] for entry in second] == ["the store of a failed run", "again"]
-    assert second[-1]["previous_run_id"] == "run-1"
+    (entry,) = sp.rerun_history(out_dir, report, "the store of a failed run")
+    assert entry["untraced"] is True and len(entry["store_sha256"]) == 64
 
 
-def test_an_unfinished_run_counts_as_scored(tmp_path):
-    out_dir = tmp_path / "store"
-    out_dir.mkdir()
-    (out_dir / ss.UNFINISHED_NAME).write_text(
-        json.dumps({"rerun_history": [], "scores_sha256": None}), encoding="utf-8"
-    )
-    refused("already_scored", sp.rerun_history, out_dir, tmp_path / "r.json", None)
+@pytest.mark.parametrize("content", ["{", "[]", "{}", '{"provenance": {"run_id": 7}}'])
+def test_a_report_that_cannot_be_read_is_refused(tmp_path, content):
+    report = tmp_path / "report.json"
+    report.write_text(content, encoding="utf-8")
+    refused("unreadable_report", sp.rerun_history, tmp_path / "store", report, "again")
 
 
 # -- bundles and the whole preflight (tests 5 and 7, and 4.5) --------------------
@@ -630,20 +622,21 @@ def test_dev_parity_keeps_its_signature():
 # -- review fixes --------------------------------------------------------------------
 
 
+def attempt(env: Env, *, earlier: list) -> None:
+    """One recorded attempt in the run's output folder, so that a reason is needed."""
+
+    record = {"run_id": "a" * 32, "reason": None, "earlier": earlier}
+    ss.write_attempt(env.tmp / "out" / "store", record)
+
+
 @pytest.mark.parametrize("reason_text", ["data moved to /Users/x/data", "LA_D_1234567 failed"])
 def test_a_private_rerun_reason_is_refused_before_scoring(env, no_torch, reason_text):
-    store = env.tmp / "out" / "store"
-    store.mkdir(parents=True)
-    marker = {"rerun_history": [], "scores_sha256": None}
-    (store / ss.UNFINISHED_NAME).write_text(json.dumps(marker))
+    attempt(env, earlier=[])
     refused("private_content_in_rerun_reason", env.preflight, rerun_reason=reason_text)
 
 
 def test_a_private_reason_in_an_earlier_record_is_refused(env, no_torch):
-    store = env.tmp / "out" / "store"
-    store.mkdir(parents=True)
-    marker = {"rerun_history": [{"reason": "see /Users/x/log"}], "scores_sha256": None}
-    (store / ss.UNFINISHED_NAME).write_text(json.dumps(marker))
+    attempt(env, earlier=[{"run_id": "b" * 32, "reason": "see /Users/x/log"}])
     refused("private_content_in_rerun_reason", env.preflight, rerun_reason="clean reason")
 
 
@@ -812,3 +805,8 @@ def test_an_attack_name_the_scan_would_refuse_stops_preflight(env, no_torch, mon
 def test_report_text_that_the_scan_would_refuse_stops_preflight(env, no_torch, monkeypatch):
     monkeypatch.setattr(sp, "NOTES", (*sp.NOTES, "see LA_0079"))
     refused("private_content_in_report", env.preflight)
+
+
+def test_a_catalog_that_cannot_be_read_is_refused(env, no_torch):
+    (env.manifest_dir / "manifest.sqlite").write_bytes(b"not a database" * 100)
+    refused("catalog_unreadable", env.preflight)

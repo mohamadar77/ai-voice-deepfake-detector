@@ -10,6 +10,10 @@ swaps room tone), scores them through the normal CNN scoring path and writes:
 
 ``--check`` verifies everything a run depends on and writes nothing.
 
+Every scoring attempt writes its own record in the store folder before anything
+is scored; the history of runs is read from those records and from a report
+already at the report path, never guessed from the files a run leaves behind.
+
 It reproduces each model's recorded ``dev_select_metrics`` first (the gate) and
 edits nothing unless every model passes.
 
@@ -26,10 +30,12 @@ import hashlib
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,21 +46,29 @@ from voice_detector.edge_policy import (
     load_edge_settings,
 )
 from voice_detector.silence_store import (
+    ATTEMPT_VERSION,
+    ATTEMPTS_DIR_NAME,
     COLUMN_MEANS_NAME,
+    CONDITIONS,
+    EDITED,
     FACTS_NAME,
     NATURAL_SELECT_NAME,
     PARITY_NAME,
     RUN_NAME,
+    SKIP_REASONS,
+    STORE_DIR_NAME,
     STORE_META_NAME,
     STORE_VERSION,
-    UNFINISHED_NAME,
     ProbeRefused,
     StoredRun,
     atomic_write,
     canonical_json,
     load_store,
+    read_attempts,
     read_run,
     set_store_aside,
+    subset_digest,
+    write_attempt,
     write_column_means,
     write_condition,
     write_facts,
@@ -66,18 +80,6 @@ from voice_detector.silence_store import (
 PINS_VERSION = "silence-bundle-pins-v1"
 REPORT_VERSION = "silence-probe-report-v2"
 
-# The conditions WP3a implements, in the order they run. ``treated`` is WP3b's.
-CONDITIONS = (
-    "natural",
-    "shuffle-control",
-    "shuffle-test",
-    "trim-30",
-    "trim-20",
-    "trim-40",
-    "tone-real",
-    "tone-fake",
-    "add-1s",
-)
 TRIM_CONDITIONS = ("trim-30", "trim-20", "trim-40")
 # The trim the published silence_trim diagnostic used; it must equal the frozen rule.
 FROZEN_TRIM = "trim-30"
@@ -624,102 +626,196 @@ def _is_tracked(path: Path, root: Path | None) -> bool:
     return _git(root, "ls-files", "--error-unmatch", "--", relative).returncode == 0
 
 
-def check_history_private(reason: str | None, history: Sequence[Mapping[str, Any]]) -> None:
+def check_history_private(
+    reason: str | None,
+    history: Sequence[Mapping[str, Any]],
+    *,
+    hostname: str | None = None,
+) -> None:
     """Refuse a reason the report's private-content scan would refuse later.
 
-    The history is chained into the unfinished marker, so a reason found only at
-    report time would block every later run.
+    ``hostname`` is the host that scored, checked besides this one.
     """
 
-    from voice_detector.exploration import find_private_content
-
-    found = find_private_content(reason or "")
+    found = _private(reason or "", hostname)
     if found:
         raise ProbeRefused(
             "private_content_in_rerun_reason",
             found=found,
             hint="nothing was scored; leave paths, host names and IDs out of the reason",
         )
-    found = find_private_content(canonical_json(list(history)))
+    found = _private(canonical_json(list(history)), hostname)
     if found:
         raise ProbeRefused(
             "private_content_in_rerun_reason",
             found=found,
-            hint="an earlier run's record holds it: keep a copy, move the file away, "
-            "and name the lost run in --rerun-reason",
+            hint="an earlier record holds it: edit that text in the record named by its "
+            "run ID, and keep the file",
         )
 
 
-def rerun_history(out_dir: Path, report_path: Path, reason: str | None) -> list[dict[str, Any]]:
-    """Refuse to run again without a reason; chain the reasons.
+def _private(text: str, hostname: str | None) -> list[str]:
+    from voice_detector.exploration import find_private_content
 
-    ``_rerun_history`` reads the unfinished marker, else the report, else the
-    store. The report can be older than the stored run (``--stage report`` to
-    another path or from an older store, or a deleted report), so without a
-    marker a finished store is read too and its run is never left out.
+    found = set(find_private_content(text))
+    if hostname:
+        found |= set(find_private_content(text, hostname=hostname))
+    return sorted(found)
+
+
+@dataclass(frozen=True)
+class EarlierReport:
+    """What a report already at the report path says about runs and rebuilds."""
+
+    sha256: str
+    run_id: str
+    commit: str | None
+    trail: list[dict[str, Any]]  # every run it records, its own included
+    report_history: list[dict[str, Any]]
+
+
+def read_report(report_path: Path) -> EarlierReport | None:
+    """The report at ``report_path``; None without one, refused if it cannot be read."""
+
+    report_path = Path(report_path)
+    if not report_path.exists():
+        return None
+    try:
+        data = report_path.read_bytes()
+        report = json.loads(data.decode("utf-8"))
+        provenance = report["provenance"]
+        run_id = provenance["run_id"]
+        trail = list(report["rerun_history"])
+        history = list(report.get("report_history", []))
+        if not isinstance(run_id, str) or not all(isinstance(e, dict) for e in trail + history):
+            raise ValueError("not a probe-dev report")
+        own = {
+            "run_id": run_id,
+            "started_at": provenance.get("started_at"),
+            "reason": provenance.get("rerun_reason"),
+            "git_commit": provenance.get("git_commit"),
+            "store_sha256": provenance.get("store_sha256"),
+            "outcome": "scored",
+        }
+        commit = provenance.get("report_git_commit")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ProbeRefused(
+            "unreadable_report",
+            report=str(report_path),
+            hint="keep a copy, move the file away and repeat the same command",
+        ) from error
+    digest = hashlib.sha256(data).hexdigest()
+    return EarlierReport(digest, run_id, commit, [*trail, own], history)
+
+
+def merge_history(*trails: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One entry per run ID, oldest first, filled from every trail that names it.
+
+    The first value of a field wins, except that a readable record replaces an
+    unreadable one. Entries without a run ID are kept once each.
     """
 
-    from voice_detector.exploration import ExplorationRefused, _rerun_history
-
-    out_dir, report_path = Path(out_dir), Path(report_path)
-    try:
-        history = _rerun_history(
-            report_path, out_dir / STORE_META_NAME, out_dir / UNFINISHED_NAME, reason
-        )
-    except ExplorationRefused as refusal:
-        raise ProbeRefused(refusal.reason, **refusal.details) from refusal
-    if not history or (out_dir / UNFINISHED_NAME).is_file():
-        return history
-    if not (out_dir / STORE_META_NAME).is_file():
-        return history
-    return _with_stored_run(history, out_dir, report_path, reason)
-
-
-def _recorded(trail: Sequence[Mapping[str, Any]], run_id: str, store_sha256: str = "") -> bool:
-    return any(
-        entry.get("previous_run_id") == run_id
-        or (store_sha256 and entry.get("previous_scores_sha256") == store_sha256)
-        for entry in trail
+    merged: dict[str, dict[str, Any]] = {}
+    unnamed: list[dict[str, Any]] = []
+    for trail in trails:
+        for entry in trail:
+            run_id = entry.get("run_id")
+            if run_id is None:
+                if dict(entry) not in unnamed:
+                    unnamed.append(dict(entry))
+            elif run_id not in merged or merged[run_id].get("unreadable"):
+                merged[run_id] = dict(entry)
+            elif not entry.get("unreadable"):
+                for key, value in entry.items():
+                    if merged[run_id].get(key) is None:
+                        merged[run_id][key] = value
+    entries = [*unnamed, *merged.values()]
+    return sorted(
+        entries, key=lambda e: (str(e.get("started_at") or ""), str(e.get("run_id") or ""))
     )
 
 
-def _with_stored_run(
-    history: list[dict[str, Any]], out_dir: Path, report_path: Path, reason: str | None
-) -> list[dict[str, Any]]:
-    """``history`` if it already holds the stored run, else that run's trail and it.
+def _record_trails(records: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
+    """The records' own entries first, then the history each one saw at its start."""
 
-    A store that cannot be read is still a run: its hash joins the trail.
-    """
+    own = [{k: v for k, v in r.items() if k not in ("earlier", "schema_version")} for r in records]
+    return [own, *(r.get("earlier", []) for r in records)]
 
-    previous = report_run = report_store = None
-    if report_path.is_file():  # _rerun_history has read these fields
-        previous = json.loads(report_path.read_text(encoding="utf-8"))
-        report_run = previous["provenance"]["run_id"]
-        # A run whose report failed is in a trail by this hash, not by its ID.
-        report_store = previous["provenance"].get("store_sha256")
+
+def _stored_entries(out_dir: Path) -> tuple[list[list[Mapping[str, Any]]], str | None]:
+    """The finished store's run and its history, or the hash of one that cannot be read."""
+
+    if not (out_dir / STORE_META_NAME).is_file():
+        return [], None
     try:
         run, store_sha256 = read_run(out_dir)
-    except (ProbeRefused, ValueError, KeyError, TypeError):
-        store_sha256 = _sha256(out_dir / STORE_META_NAME)
-        if report_store == store_sha256 or any(
-            e.get("previous_scores_sha256") == store_sha256 for e in history
-        ):
-            return history
-        lost = {"previous_run_id": None, "previous_scores_sha256": store_sha256}
-        return [*history, {**lost, "reason": reason}]
-    if previous is not None and _recorded(previous["rerun_history"], run["run_id"], store_sha256):
-        return history  # the report is of a later run, which knows this one
-    trail = list(run["rerun_history"])
-    entry = {"previous_run_id": run["run_id"], "reason": reason}
-    if report_run == run["run_id"]:
-        entry["previous_report_sha256"] = _sha256(report_path)
-    else:
-        entry["previous_scores_sha256"] = store_sha256
-        if previous is not None and not _recorded(trail, report_run, report_store):
-            # A report of a run the stored trail does not know: keep both.
-            trail += [e for e in previous["rerun_history"] if e not in trail]
-            trail.append(history[-1])
-    return [*trail, entry]
+        own = {
+            "run_id": run["run_id"],
+            "started_at": run.get("started_at"),
+            "reason": run.get("rerun_reason"),
+            "git_commit": run.get("git_commit"),
+            "store_sha256": store_sha256,
+            "outcome": "scored",
+        }
+        return [[own], [dict(e) for e in run["rerun_history"]]], None
+    except (ProbeRefused, OSError, ValueError, KeyError, TypeError):
+        return [], _sha256(out_dir / STORE_META_NAME)
+
+
+def rerun_history(out_dir: Path, report_path: Path, reason: str | None) -> list[dict[str, Any]]:
+    """Every earlier attempt, one entry each; refused without a reason if there is one.
+
+    Read from the attempt records of ``out_dir``, the finished store there and
+    the report at ``report_path``. Files that show an attempt but name none are
+    listed as one untraced entry.
+    """
+
+    out_dir = Path(out_dir)
+    records = read_attempts(out_dir)
+    report = read_report(report_path)
+    left = [n for n in (STORE_META_NAME, PARITY_NAME, STORE_DIR_NAME) if (out_dir / n).exists()]
+    left += sorted(p.name for p in out_dir.glob("previous-*"))
+    if not (records or report or left):
+        return []
+    if not reason:
+        detail: dict[str, Any] = {
+            "hint": "an earlier run scored, or started to score, the select role; "
+            "pass --rerun-reason to run it again"
+        }
+        if report is not None:
+            detail["report"] = str(report_path)
+        if records:
+            detail["attempts"] = len(records)
+        if left:
+            detail["left_in_out_dir"] = left
+        raise ProbeRefused("already_scored", **detail)
+    stored, lost_sha256 = _stored_entries(out_dir)
+    history = merge_history(
+        *_record_trails(records), *stored, report.trail if report is not None else []
+    )
+    if lost_sha256 and not any(e.get("store_sha256") == lost_sha256 for e in history):
+        history.insert(0, {"run_id": None, "untraced": True, "store_sha256": lost_sha256})
+    return history or [{"run_id": None, "untraced": True}]
+
+
+def report_rerun_history(
+    out_dir: Path, run: Mapping[str, Any], displaced: Sequence[Mapping[str, Any]]
+) -> tuple[list[dict[str, Any]], bool]:
+    """``(every other attempt, whether this run's own record was found)`` for a report.
+
+    Later attempts are listed too, so that building an older run's report cannot
+    hide them. For a store moved aside, the records are in the folder above:
+    they are read if they hold this run. ``displaced`` is what a report about to
+    be replaced records.
+    """
+
+    records = read_attempts(out_dir)
+    parent = Path(out_dir).parent
+    if (parent / ATTEMPTS_DIR_NAME / f"{run['run_id']}.json").is_file():
+        records += read_attempts(parent)
+    found = any(r["run_id"] == run["run_id"] for r in records)
+    merged = merge_history(*_record_trails(records), run["rerun_history"], displaced)
+    return [e for e in merged if e.get("run_id") != run["run_id"]], found
 
 
 # ---------------------------------------------------------------------------
@@ -1064,12 +1160,26 @@ def check_report_text(
     from voice_detector.manifest import package_version
     from voice_detector.runtime import scoring_library_versions
 
+    host = socket.gethostname()
+    if any(name.isdigit() for name in (host, host.split(".")[0])):
+        raise ProbeRefused(
+            "private_content_in_report",
+            kinds=["hostname"],
+            hint="a host name of digits only matches the report's numbers; run elsewhere",
+        )
     found = find_private_content(
         canonical_json(
             {
+                "words": REPORT_WORDS.split(),
                 "experiment": EXPERIMENT,
                 "groups": ["pooled", *sorted({clip_group(row) for row in select})],
-                "notes": [*NOTES, SMOKE_NOTE, CODE_CHANGED_NOTE, ROOM_TONE_NOTE],
+                "notes": [
+                    *NOTES,
+                    SMOKE_NOTE,
+                    CODE_CHANGED_NOTE,
+                    NO_RECORDS_NOTE,
+                    ROOM_TONE_NOTE,
+                ],
                 "conditions": list(settings.conditions),
                 "models": [b.pin.name for b in bundles],
                 "package_version": package_version(),
@@ -1194,7 +1304,10 @@ def preflight(
     catalog = Path(inputs.manifest_dir) / "manifest.sqlite"
     if not catalog.is_file():
         raise ProbeRefused("catalog_not_found", hint="rebuild the manifest with build-manifest")
-    rows, _ = read_manifest_sqlite(catalog)
+    try:
+        rows, _ = read_manifest_sqlite(catalog)
+    except (sqlite3.Error, ValueError, KeyError) as exc:
+        raise ProbeRefused("catalog_unreadable", detail=f"{type(exc).__name__}: {exc}") from exc
     try:
         verify_frozen_reservation(rows, reservation)
     except ValueError as exc:
@@ -1324,10 +1437,7 @@ def draw_subset(
 
 
 def subset_hash(rows: Sequence[Mapping[str, Any]]) -> str:
-    digest = hashlib.sha256()
-    for row in sorted(rows, key=lambda r: str(r["clip_id"])):
-        digest.update(f"{row['clip_id']}|{clip_group(row)}\n".encode())
-    return digest.hexdigest()
+    return subset_digest((str(row["clip_id"]), clip_group(row)) for row in rows)
 
 
 @dataclass(frozen=True)
@@ -1413,9 +1523,6 @@ def draw_donors(
 # ---------------------------------------------------------------------------
 # Conditions
 # ---------------------------------------------------------------------------
-
-EDITED = "edited"
-SKIP_REASONS = ("short_core", "no_edges", "kept_original")
 
 
 @dataclass
@@ -1512,6 +1619,10 @@ def verified_decoder(sample_rate_hz: int) -> Callable[[Mapping[str, Any]], Any]:
             raise ProbeRefused(
                 "audio_checksum_mismatch", clip_id=str(row["clip_id"]), detail=str(exc)
             ) from exc
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ProbeRefused(
+                "audio_unreadable", clip_id=str(row["clip_id"]), detail=type(exc).__name__
+            ) from exc
 
     return decode
 
@@ -1526,6 +1637,26 @@ def load_pinned_scorer(bundle: CheckedBundle) -> Any:
         expected_bundle_hash=bundle.pin.bundle_hash,
         expected_threshold=bundle.descriptor.threshold,
     )
+
+
+def _load_scorers(
+    bundles: Sequence[CheckedBundle], load_scorer: Callable[[CheckedBundle], Any]
+) -> dict[str, Any]:
+    """Each bundle's scorer by name; whatever a load raises becomes a refusal."""
+
+    scorers = {}
+    for bundle in bundles:
+        try:
+            scorers[bundle.pin.name] = load_scorer(bundle)
+        except ProbeRefused:
+            raise
+        except Exception as exc:  # torch and the loader raise many kinds
+            raise ProbeRefused(
+                "bundle_load_failed",
+                bundle=bundle.pin.name,
+                detail=f"{type(exc).__name__}: {exc}",
+            ) from exc
+    return scorers
 
 
 def _geometry(bundles: Sequence[CheckedBundle]) -> ColumnGeometry:
@@ -1567,17 +1698,12 @@ def run_probes(
     """Score the gate, then every condition, and write the store the report reads.
 
     Nothing is decoded before the rows are checked again here, and nothing is
-    written before every scorer has loaded. If any model misses its recorded
-    ``dev_select_metrics``, the natural scores and the parity table are kept, no
-    ``store.json`` is written and the run is refused with ``parity_failed``.
+    written before every scorer has loaded. The attempt is then recorded, and
+    its record is given the outcome when scoring ends or refuses. If any model
+    misses its recorded ``dev_select_metrics``, the natural scores and the parity
+    table are kept, no ``store.json`` is written and the run is refused with
+    ``parity_failed``.
     """
-
-    import time
-
-    import numpy as np
-
-    from voice_detector.edge_policy import build_room_tone_pool
-    from voice_detector.eval_scoring import parity_passed
 
     say = progress or (lambda message: None)
     settings = pre.settings
@@ -1592,21 +1718,81 @@ def run_probes(
         decode = verified_decoder(settings.edge.sample_rate_hz)
 
     # A scorer that cannot load must not leave a run behind.
-    scorers = {b.pin.name: load_scorer(b) for b in pre.bundles}
+    scorers = _load_scorers(pre.bundles, load_scorer)
 
     from voice_detector.runtime import configure_torch
 
     torch_threads = torch_threads or os.cpu_count() or 1
     configure_torch(torch_threads, deterministic=True)  # a no-op without torch
-    models = list(scorers)
 
+    replaced = read_report(pre.report_path)
+    attempt = {
+        "schema_version": ATTEMPT_VERSION,
+        "run_id": uuid.uuid4().hex,
+        "started_at": datetime.now(UTC).isoformat(timespec="microseconds"),
+        "reason": pre.inputs.rerun_reason,
+        "smoke": smoke,
+        "max_clips": max_clips,
+        "all_spoof": all_spoof,
+        "git_commit": pre.commit,
+        "probes_sha256": settings.sha256,
+        "replaced_report": None
+        if replaced is None
+        else {"run_id": replaced.run_id, "sha256": replaced.sha256},
+        "outcome": None,  # stays so if the process dies or raises unexpectedly
+        "store_sha256": None,
+        "earlier": pre.rerun_history,
+    }
     out_dir = pre.out_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
-    atomic_write(
-        out_dir / UNFINISHED_NAME,
-        canonical_json({"rerun_history": pre.rerun_history, "scores_sha256": None}),
-    )
+    write_attempt(out_dir, attempt)
     set_store_aside(out_dir)
+    try:
+        result = _score_run(
+            pre,
+            attempt,
+            scorers=scorers,
+            select=select,
+            subset=subset,
+            all_spoof=all_spoof,
+            geometry=geometry,
+            decode=decode,
+            say=say,
+            torch_threads=torch_threads,
+        )
+    except ProbeRefused as refusal:
+        write_attempt(out_dir, {**attempt, "outcome": refusal.reason})
+        raise
+    write_attempt(out_dir, {**attempt, "outcome": "scored", "store_sha256": result.store_sha256})
+    return result
+
+
+def _score_run(
+    pre: Preflight,
+    attempt: Mapping[str, Any],
+    *,
+    scorers: Mapping[str, Any],
+    select: Sequence[Mapping[str, Any]],
+    subset: list[Mapping[str, Any]],
+    all_spoof: bool,
+    geometry: ColumnGeometry,
+    decode: Callable[[Mapping[str, Any]], Any],
+    say: Callable[[str], None],
+    torch_threads: int,
+) -> ProbeResult:
+    """The scoring of a recorded attempt, up to its ``store.json``."""
+
+    import time
+
+    import numpy as np
+
+    from voice_detector.edge_policy import build_room_tone_pool
+    from voice_detector.eval_scoring import parity_passed
+
+    settings = pre.settings
+    max_clips = pre.inputs.max_clips
+    smoke = max_clips is not None
+    models = list(scorers)
+    out_dir = pre.out_dir
 
     def score(waveform: Any, clip_id: str, condition: str) -> dict[str, Any]:
         out = {}
@@ -1764,6 +1950,7 @@ def run_probes(
             donor_sha256=donor_sha256,
             threads=torch_threads,
             code_state_after=after,
+            attempt=attempt,
         ),
     )
     meta = {
@@ -1777,10 +1964,6 @@ def run_probes(
         "files_sha256": dict(sorted(store.items())),
     }
     store_sha256 = write_meta(out_dir, meta)
-    atomic_write(
-        out_dir / UNFINISHED_NAME,
-        canonical_json({"rerun_history": pre.rerun_history, "scores_sha256": store_sha256}),
-    )
     return ProbeResult(
         gate=gate,
         smoke=smoke,
@@ -1815,6 +1998,7 @@ def _run_record(
     donor_sha256: Mapping[str, str],
     threads: int,
     code_state_after: Mapping[str, Any] | None,
+    attempt: Mapping[str, Any],
 ) -> dict[str, Any]:
     """``run.json``: what the report needs about the run, fixed when it scored.
 
@@ -1827,7 +2011,10 @@ def _run_record(
 
     bundles = {b.pin.name: b for b in pre.bundles}
     return {
-        "run_id": uuid.uuid4().hex,
+        "run_id": attempt["run_id"],
+        "started_at": attempt["started_at"],
+        "rerun_reason": attempt["reason"],
+        "replaced_report": attempt["replaced_report"],
         "smoke": smoke,
         "all_spoof": all_spoof,
         "max_clips_per_group": pre.inputs.max_clips,
@@ -1857,7 +2044,7 @@ def _run_record(
         "donor_sha256": dict(donor_sha256),
         "room_tone": dict(pools),
         "gate": dict(gate),
-        "rerun_history": pre.rerun_history,
+        "rerun_history": attempt["earlier"],
     }
 
 
@@ -1872,6 +2059,35 @@ CODE_CHANGED_NOTE = (
     "The commit or the tracked files changed while this run scored: see "
     "provenance.code_state_after_scoring."
 )
+NO_RECORDS_NOTE = (
+    "No record of this run's attempt was found beside its store, so later attempts may be "
+    "missing from rerun_history."
+)
+# Every fixed word of a report and of run.json, so that preflight can refuse a host
+# of that name before scoring; a test builds runs and fails if one is missing.
+REPORT_WORDS = """
+    add-1s all_spoof at_frozen_threshold at_own_5pct_point attempt_records_found
+    balanced_accuracy bonafide bootstrap bundle_hash bundle_hashes checked chosen_on ci_lower
+    ci_upper clean column_means column_split complete conditions confusion confusion_delta
+    cpu_count cpu_model detection_rate detection_rate_interval difference donor_sha256
+    edge_column_mean edges_left_out edges_left_out_minus_natural edited edits eer eer_abs_delta
+    eer_interval experiment false false_alarm_rate false_alarm_rate_interval family fn fp
+    frozen_threshold git_commit groups h2 hardware inconclusive issue kept_original label large
+    large_attacks large_pooled lead library_versions macro_f1 max_clips_per_group
+    median_score_shift median_score_shift_interval minuend minus_natural n_bonafide n_clips
+    n_clips_excluded n_clips_with_edges n_excluded n_paired n_segments n_silent_last_window
+    n_speakers n_speakers_bonafide n_speakers_spoof n_spoof n_valid_resamples no_edges note
+    notes null own_5pct_point package_version pooled pools previous_report_commit
+    previous_report_sha256 previous_run_id probes_sha256 q00 q10 q100 q25 q50 q75 q90 reason
+    reliance replaced_report report_git_commit report_history report_library_versions
+    rerun_reason roc_auc roc_auc_abs_delta room_tone run_id sample_rate_hz schema_version
+    seconds_per_condition seed seeds segment_seconds_quantiles segments_per_group_and_side
+    settings_sha256 sha256 short_core shuffle-control shuffle-control_minus_natural shuffle-test
+    silence-probe-report-v2 small speech_column_mean spoof started_at status store_sha256
+    subset_sha256 subtrahend target_fpr tn tone-fake tone-real torch_threads total_seconds tp
+    tracked_files_clean trail trim-20 trim-30 trim-30_minus_edges_left_out trim-40 true unknown
+    unreadable untraced within_tolerance without_silent_last_window
+"""
 NOTES = (
     "The trims run on the probe subset, not on the F10 clip set, so their EERs are not "
     "the published silence_trim numbers.",
@@ -2015,13 +2231,15 @@ def build_report(
     settings: ProbeSettings,
     *,
     report_commit: str,
+    rerun_history: Sequence[Mapping[str, Any]],
     report_history: Sequence[Mapping[str, Any]],
+    attempt_records_found: bool,
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """The report of a stored run.
 
-    ``rerun_history`` describes runs that scored; ``report_history`` the reports
-    of this run that a rebuild replaced.
+    ``rerun_history`` lists every other scoring attempt, earlier or later;
+    ``report_history`` the reports a rebuild replaced or explained.
     """
 
     from voice_detector.runtime import scoring_library_versions
@@ -2060,6 +2278,9 @@ def build_report(
         "experiment": EXPERIMENT,
         "provenance": {
             "run_id": run["run_id"],
+            "started_at": run["started_at"],
+            "rerun_reason": run["rerun_reason"],
+            "attempt_records_found": attempt_records_found,
             "git_commit": run["git_commit"],
             "report_git_commit": report_commit,
             "tracked_files_clean": run["tracked_files_clean"],
@@ -2075,7 +2296,7 @@ def build_report(
             "store_sha256": stored.sha256,
             "donor_sha256": run["donor_sha256"],
         },
-        "rerun_history": run["rerun_history"],
+        "rerun_history": list(rerun_history),
         "report_history": list(report_history),
         "subset": subset,
         "room_tone": {"pools": run["room_tone"], "note": ROOM_TONE_NOTE},
@@ -2086,85 +2307,93 @@ def build_report(
             *NOTES,
             *([SMOKE_NOTE] if run["smoke"] else []),
             *([CODE_CHANGED_NOTE] if _code_changed(run) else []),
+            *([] if attempt_records_found else [NO_RECORDS_NOTE]),
         ],
     }
 
 
 def write_report(
-    report: Mapping[str, Any],
-    *,
-    report_path: Path,
-    out_dir: Path,
-    store_sha256: str | None = None,
-    hostname: str | None = None,
+    report: Mapping[str, Any], *, report_path: Path, hostname: str | None = None
 ) -> str:
     """Scan the text for private content, then write it atomically; return its hash.
 
-    ``hostname`` is the host that scored, checked besides this one. The marker of
-    an unfinished run goes only if it is the run of ``store_sha256``.
+    ``hostname`` is the host that scored, checked besides this one.
     """
 
-    from voice_detector.exploration import find_private_content
-
     text = canonical_json(report)
-    found = set(find_private_content(text))
-    if hostname:
-        found |= set(find_private_content(text, hostname=hostname))
+    found = _private(text, hostname)
     if found:
-        raise ProbeRefused("private_content_in_report", kinds=sorted(found))
+        raise ProbeRefused("private_content_in_report", kinds=found)
     atomic_write(report_path, text)
-    marker = out_dir / UNFINISHED_NAME
-    if store_sha256 and marker.is_file():
-        try:
-            scored = json.loads(marker.read_text(encoding="utf-8"))["scores_sha256"]
-        except (ValueError, KeyError, TypeError):
-            scored = None  # not ours to remove; the next run refuses it
-        if scored == store_sha256:
-            marker.unlink()
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _replacement(reason: str, report: EarlierReport | None) -> dict[str, Any]:
+    """A ``report_history`` entry: why, and the report replaced, if there was one."""
+
+    return {
+        "reason": reason,
+        "previous_run_id": None if report is None else report.run_id,
+        "previous_report_sha256": None if report is None else report.sha256,
+        "previous_report_commit": None if report is None else report.commit,
+    }
 
 
 def replaced_reports(
     report_path: Path, run: Mapping[str, Any], reason: str | None
-) -> list[dict[str, Any]]:
-    """The ``report_history`` of a rebuild; refuse to replace a report without a reason.
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(report_history, the runs the report there records)`` for a rebuild.
 
-    Nothing is replaced when there is no report, or when the report there is the
-    one the stored run already recorded as the run before it.
+    No reason is needed when there is no report, or when the report there is the
+    very file the run found when it started. Any other is replaced only with a
+    reason. A reason is always recorded, and earlier entries are always kept.
     """
 
-    if not report_path.is_file():
-        return []
-    digest = _sha256(report_path)
-    if any(e.get("previous_report_sha256") == digest for e in run["rerun_history"]):
-        return []
-    try:
-        previous = json.loads(report_path.read_text(encoding="utf-8"))
-        previous_run = previous["provenance"]["run_id"]
-        previous_commit = previous["provenance"].get("report_git_commit")
-        same = previous_run == run["run_id"]
-        earlier = list(previous.get("report_history", [])) if same else []
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
-        raise ProbeRefused(
-            "unreadable_report",
-            report=str(report_path),
-            hint="keep a copy, move the file away and build the report again",
-        ) from error
-    if not reason:
+    report = read_report(report_path)
+    replaced = run["replaced_report"]
+    expected = report is None or (replaced is not None and replaced["sha256"] == report.sha256)
+    if not expected and not reason:
         raise ProbeRefused(
             "report_exists",
             report=str(report_path),
             hint="pass --rerun-reason to replace it; --stage report scores nothing",
         )
-    return [
-        *earlier,
-        {
-            "reason": reason,
-            "previous_run_id": previous_run,
-            "previous_report_sha256": digest,
-            "previous_report_commit": previous_commit,
-        },
-    ]
+    history = [] if report is None else list(report.report_history)
+    if reason:
+        history.append(_replacement(reason, report))
+    return history, [] if report is None else report.trail
+
+
+def check_run_text(
+    run: Mapping[str, Any],
+    rerun_history: Sequence[Mapping[str, Any]],
+    report_history: Sequence[Mapping[str, Any]],
+) -> None:
+    """Scan what the report will hold, apart from its numbers, before statistics.
+
+    A rebuild can run on another host than the one preflight checked.
+    """
+
+    fixed = [*NOTES, SMOKE_NOTE, CODE_CHANGED_NOTE, NO_RECORDS_NOTE, ROOM_TONE_NOTE]
+    parts = (
+        (
+            "a word every report holds matches: build it on a host with another name",
+            {"words": REPORT_WORDS.split(), "notes": fixed},
+        ),
+        (
+            "run.json in the store holds it",
+            {key: value for key, value in run.items() if key != "hostname"},
+        ),
+        (
+            "an earlier record or report holds it: edit that text in the record named by "
+            "its run ID, and keep the file",
+            {"rerun_history": list(rerun_history), "report_history": list(report_history)},
+        ),
+    )
+    for hint, part in parts:
+        found = _private(canonical_json(part), run["hostname"])
+        if found:
+            raise ProbeRefused("private_content_in_report", kinds=found, hint=hint)
 
 
 def _publish(
@@ -2175,22 +2404,21 @@ def _publish(
     out_dir: Path,
     report_commit: str,
     report_history: Sequence[Mapping[str, Any]],
+    displaced: Sequence[Mapping[str, Any]],
     progress: Callable[[str], None] | None,
 ) -> dict[str, Any]:
+    history, found = report_rerun_history(out_dir, stored.run, displaced)
+    check_run_text(stored.run, history, report_history)
     report = build_report(
         stored,
         settings,
         report_commit=report_commit,
+        rerun_history=history,
         report_history=report_history,
+        attempt_records_found=found,
         progress=progress,
     )
-    digest = write_report(
-        report,
-        report_path=report_path,
-        out_dir=out_dir,
-        store_sha256=stored.sha256,
-        hostname=stored.run["hostname"],
-    )
+    digest = write_report(report, report_path=report_path, hostname=stored.run["hostname"])
     return {
         "status": report["status"],
         "report": str(report_path),
@@ -2239,13 +2467,21 @@ def run_probe_dev(
                 scored_at=pre.commit,
                 now=stored.run["code_state_after_scoring"]["commit"],
             )
+        # A report there is replaced without asking for a reason after scoring. One
+        # that the run did not find when it started is recorded as replaced.
+        there = read_report(pre.report_path)
+        report_history = [] if there is None else list(there.report_history)
+        found_at_start = stored.run["replaced_report"] or {}
+        if there is not None and there.sha256 != found_at_start.get("sha256"):
+            report_history.append(_replacement("written while the run scored", there))
         return _publish(
             stored,
             pre.settings,
             report_path=pre.report_path,
             out_dir=pre.out_dir,
             report_commit=pre.commit,
-            report_history=[],
+            report_history=report_history,
+            displaced=[] if there is None else there.trail,
             progress=progress,
         )
     except ProbeRefused as refusal:
@@ -2305,8 +2541,8 @@ def rebuild_report(
             now=settings.sha256,
             hint="build the report with the probes.yaml the run used",
         )
-    history = replaced_reports(report_path, run, inputs.rerun_reason)
-    check_history_private(inputs.rerun_reason, history)
+    report_history, displaced = replaced_reports(report_path, run, inputs.rerun_reason)
+    check_history_private(inputs.rerun_reason, report_history, hostname=run["hostname"])
     check_writable(out_dir, report_path)
     return _publish(
         stored,
@@ -2314,7 +2550,8 @@ def rebuild_report(
         report_path=report_path,
         out_dir=out_dir,
         report_commit=str(state.commit),
-        report_history=history,
+        report_history=report_history,
+        displaced=displaced,
         progress=progress,
     )
 
@@ -2324,7 +2561,13 @@ def verify_checksum(row: Mapping[str, Any]) -> None:
 
     from voice_detector.manifest import resolve_local_path
 
-    if _sha256(resolve_local_path(str(row["local_path"]))) != row["checksum_sha256"]:
+    try:
+        digest = _sha256(resolve_local_path(str(row["local_path"])))
+    except OSError as exc:
+        raise ProbeRefused(
+            "audio_unreadable", clip_id=str(row["clip_id"]), detail=type(exc).__name__
+        ) from exc
+    if digest != row["checksum_sha256"]:
         raise ProbeRefused("audio_checksum_mismatch", clip_id=str(row["clip_id"]))
 
 
@@ -2346,8 +2589,7 @@ def check_probe_dev(
     pre = (preflight_fn or preflight)(inputs)
     _, subset, _ = plan_subset(pre.select, pre.settings, pre.inputs)
     _geometry(pre.bundles)
-    for bundle in pre.bundles:
-        load_scorer(bundle)
+    _load_scorers(pre.bundles, load_scorer)
     rows = [*pre.select, *(row for pool in pre.pool_rows.values() for row in pool)]
     for i, row in enumerate(rows):
         verify(row)

@@ -91,22 +91,33 @@ The committed `reports/data_exploration.json` counts as an earlier run.
 
 ### What `probe-dev` refuses
 
-Each prints a JSON `reason`. Every row down to `private_content_in_report` is checked before
-any clip is scored; that last one can also refuse a finished report.
+Each prints a JSON `reason`. The first group of rows is checked before any clip is scored
+(`private_content_in_report` can also refuse a finished report). The second group can stop
+a run after scoring has started, because it needs the audio: the run is then recorded with
+that reason as its outcome and must be scored again.
 
 | Reason | Cause |
 | --- | --- |
 | `missing_arguments`, `arguments_not_used`, `invalid_max_clips` | The arguments do not fit the stage |
-| `already_scored`, `private_content_in_rerun_reason` | An earlier run needs `--rerun-reason`, or the reason names a path, host or ID |
+| `already_scored`, `private_content_in_rerun_reason`, `unreadable_report` | An earlier attempt needs `--rerun-reason`, the reason or an earlier record names a path, host or ID, or the report at `--report` cannot be read |
 | `output_paths_overlap`, `out_dir_not_ignored`, `report_path_not_ignored`, `output_not_writable` | An output cannot be written, or git would see it |
 | `tracked_files_changed`, `settings_not_tracked`, `probe_settings_invalid`, `unknown_condition`, `trim_rule_drifted`, `parity_tolerances_invalid` | The code or the settings are not the committed ones |
-| `no_bundles`, `missing_bundles`, `duplicate_bundle`, `bundle_not_found`, `bundle_not_pinned`, `bundle_hash_mismatch`, `bundle_invalid`, `bundle_pins_invalid`, `unsupported_model_family`, `mel_mismatch` | A bundle is missing or is not a pinned CNN |
+| `no_bundles`, `missing_bundles`, `duplicate_bundle`, `bundle_not_found`, `bundle_not_pinned`, `bundle_hash_mismatch`, `bundle_invalid`, `bundle_pins_invalid`, `unsupported_model_family`, `mel_mismatch`, `bundle_load_failed` | A bundle is missing, is not a pinned CNN, or does not load |
 | `no_select_metrics`, `recorded_metrics_invalid`, `select_counts_mismatch`, `bundle_provenance_mismatch`, `reservation_mismatch` | A bundle's record does not fit the development reservation |
-| `catalog_not_found`, `rows_invalid`, `row_not_select`, `pool_rows_invalid`, `subset_invalid` | The manifest rows are not what E0 reads |
-| `private_content_in_report` | Text the report holds matches the private-content scan |
-| `audio_checksum_mismatch`, `nonfinite_score`, `parity_failed` | While scoring (the first also from `--check`): no report is written |
+| `catalog_not_found`, `catalog_unreadable`, `rows_invalid`, `row_not_select`, `pool_rows_invalid`, `subset_invalid` | The manifest rows are not what E0 reads |
+| `private_content_in_report` | Text the report holds matches the private-content scan, or the host name is only digits |
+
+| After scoring has started | Cause |
+| --- | --- |
+| `audio_checksum_mismatch`, `audio_unreadable` | A file changed, is gone or does not decode (`--check` finds a changed or missing file, not one that does not decode) |
+| `nonfinite_score`, `parity_failed` | A model's score is not a number, or the recorded metrics are not reproduced |
+| `subset_invalid`, `pool_rows_invalid` | No donor can be drawn, or a room-tone pool cannot be built |
 | `code_changed_during_run` | The tree changed while scoring; the scores are saved |
-| `store_incomplete`, `store_version`, `store_mismatch`, `settings_changed`, `report_exists`, `unreadable_report` | `--stage report`: the store is unfinished or changed, the settings are not the run's, or a report would be replaced without a reason |
+
+| `--stage report` only | Cause |
+| --- | --- |
+| `store_incomplete`, `store_version`, `store_mismatch` | The store is unfinished, changed, or its files disagree |
+| `settings_changed`, `report_exists` | The settings are not the run's, or a report would be replaced without a reason |
 
 ### What the evaluation commands refuse
 

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
+import re
+import shutil
 import socket
 import types
 from pathlib import Path
@@ -25,6 +28,7 @@ from test_silence_stats import cli_args, gated_preflight, run_cli
 from voice_detector import silence_probes as sp
 from voice_detector import silence_stats as st
 from voice_detector import silence_store as ss
+from voice_detector.exploration import find_private_content
 
 CLEAN = types.SimpleNamespace(commit="c0ffee", changed=(), root=None)
 SAME = ("models", "subset", "edits", "gate", "room_tone", "rerun_history", "notes")
@@ -52,6 +56,19 @@ def prepared(tmp_path: Path, **inputs) -> sp.Preflight:
     pre.settings = sp.load_probe_settings(probes, sample_rate_hz=SR)
     pre.inputs = dataclasses.replace(pre.inputs, probes_path=probes, **inputs)
     return pre
+
+
+def next_run(pre: sp.Preflight, reason: str) -> None:
+    """What preflight establishes for another run on the same paths."""
+
+    pre.inputs = dataclasses.replace(pre.inputs, rerun_reason=reason)
+    pre.rerun_history = sp.rerun_history(pre.out_dir, pre.report_path, reason)
+
+
+def smoke_prepared(tmp_path: Path) -> sp.Preflight:
+    """A smoke run, whose gate and reading entries differ from a full run's."""
+
+    return prepared(tmp_path, max_clips=PER_GROUP)
 
 
 def score(pre: sp.Preflight, **kwargs) -> dict:
@@ -88,39 +105,55 @@ def refused(reason: str, call, *args, **kwargs) -> sp.ProbeRefused:
     return caught.value
 
 
-@pytest.fixture
-def broken_statistics(monkeypatch):
-    """Statistics fail after scoring until the returned function is called."""
+def statistics_fail() -> pytest.MonkeyPatch:
+    """Make the statistics fail after scoring, until ``undo`` is called."""
 
     def fail(*_args, **_kwargs):
         raise RuntimeError("statistics failed")
 
-    monkeypatch.setattr(st, "own_threshold", fail)
-    return monkeypatch.undo
+    patch = pytest.MonkeyPatch()
+    patch.setattr(st, "own_threshold", fail)
+    return patch
 
 
-def marker(pre: sp.Preflight) -> Path:
-    return pre.out_dir / ss.UNFINISHED_NAME
+def score_without_report(pre: sp.Preflight) -> None:
+    patch = statistics_fail()
+    try:
+        with pytest.raises(RuntimeError):
+            score(pre)
+    finally:
+        patch.undo()
+
+
+def stored(pre: sp.Preflight) -> str:
+    return ss.read_run(pre.out_dir)[0]["run_id"]
+
+
+def attempts(pre: sp.Preflight) -> list[dict]:
+    return sorted(ss.read_attempts(pre.out_dir), key=lambda r: r["started_at"])
+
+
+def reasons(history: list[dict]) -> list[str | None]:
+    return [entry.get("reason") for entry in history]
 
 
 # -- a failure after scoring loses nothing ----------------------------------------
 
 
-def test_a_report_rebuilds_without_scoring_after_a_failure(tmp_path, broken_statistics):
+def test_a_report_rebuilds_without_scoring_after_a_failure(tmp_path):
     pre = prepared(tmp_path / "a")
-    with pytest.raises(RuntimeError):
-        score(pre)
-    assert marker(pre).exists() and not pre.report_path.exists()
-    broken_statistics()
+    score_without_report(pre)
+    assert not pre.report_path.exists()
 
     outcome = rebuild(pre)  # no reason: nothing is scored and no report is replaced
 
     report = report_of(pre)
     assert outcome["status"] == report["status"] == "complete"
     assert report["rerun_history"] == [] and report["report_history"] == []
-    assert not marker(pre).exists()
     provenance = report["provenance"]
     assert (provenance["git_commit"], provenance["report_git_commit"]) == ("unknown", "c0ffee")
+    assert provenance["attempt_records_found"] is True
+    assert [a["outcome"] for a in attempts(pre)] == ["scored"]
     clean = prepared(tmp_path / "b")
     score(clean)
     assert {k: report[k] for k in SAME} == {k: report_of(clean)[k] for k in SAME}
@@ -131,7 +164,8 @@ def test_a_scan_refusal_after_scoring_keeps_the_scores(tmp_path, monkeypatch):
     monkeypatch.setattr(sp, "ROOM_TONE_NOTE", "from LA_0079")
     error = refused("private_content_in_report", score, pre)
     assert "--stage report" in error.details["scores_saved"]
-    assert not pre.report_path.exists() and marker(pre).exists()
+    assert not pre.report_path.exists()
+    assert [a["outcome"] for a in attempts(pre)] == ["scored"]  # scoring did end
     monkeypatch.undo()
     assert rebuild(pre)["status"] == "complete"
 
@@ -156,28 +190,72 @@ def test_a_rebuild_over_its_own_report_needs_a_reason_and_is_not_a_rerun(tmp_pat
         }
     ]
     rebuild(pre, "again")
-    assert [e["reason"] for e in report_of(pre)["report_history"]] == ["new column", "again"]
+    assert reasons(report_of(pre)["report_history"]) == ["new column", "again"]
 
 
-def test_a_newer_unfinished_run_rebuilds_over_the_older_report(tmp_path, monkeypatch):
+def test_a_reason_is_recorded_when_nothing_is_replaced(tmp_path):
+    pre = prepared(tmp_path)
+    score_without_report(pre)
+    rebuild(pre, "statistics had failed")
+    assert report_of(pre)["report_history"] == [
+        {
+            "reason": "statistics had failed",
+            "previous_run_id": None,
+            "previous_report_sha256": None,
+            "previous_report_commit": None,
+        }
+    ]
+
+
+def test_a_newer_unfinished_run_rebuilds_over_the_older_report(tmp_path):
     pre = prepared(tmp_path)
     score(pre)
     older = report_of(pre)["provenance"]["run_id"]
-    pre.rerun_history = sp.rerun_history(pre.out_dir, pre.report_path, "second run")
+    next_run(pre, "second run")
+    score_without_report(pre)
 
-    def fail(*_args, **_kwargs):
-        raise RuntimeError("statistics failed")
-
-    monkeypatch.setattr(st, "own_threshold", fail)
-    with pytest.raises(RuntimeError):
-        score(pre)
-    monkeypatch.undo()
-
-    rebuild(pre)  # the older report is already in the newer run's history
+    rebuild(pre)  # the report there is the one this run found when it started
     report = report_of(pre)
     assert report["provenance"]["run_id"] != older
-    assert [e["reason"] for e in report["rerun_history"]] == ["second run"]
+    assert report["provenance"]["rerun_reason"] == "second run"
+    assert [e["run_id"] for e in report["rerun_history"]] == [older]
     assert report["report_history"] == []
+
+
+def test_a_report_rewritten_after_a_run_started_is_not_replaced_without_a_reason(tmp_path):
+    pre = prepared(tmp_path)
+    score(pre)
+    first = stored(pre)
+    next_run(pre, "second")
+    score_without_report(pre)
+    (aside,) = pre.out_dir.glob("previous-*")
+    rebuild(pre, "show the first run", out_dir=aside)
+    second = attempts(pre)[-1]["run_id"]
+    shown = report_of(pre)
+    assert [e["run_id"] for e in shown["rerun_history"]] == [second]
+
+    refused("report_exists", rebuild, pre)
+    digest = hashlib.sha256(pre.report_path.read_bytes()).hexdigest()
+    rebuild(pre, "back to the second")
+    report = report_of(pre)
+    assert [e["run_id"] for e in report["rerun_history"]] == [first]
+    assert reasons(report["report_history"]) == ["show the first run", "back to the second"]
+    assert report["report_history"][-1]["previous_report_sha256"] == digest
+
+
+def test_a_newer_report_is_never_replaced_silently(tmp_path):
+    pre = prepared(tmp_path)
+    score(pre)
+    next_run(pre, "second")
+    score(pre)
+    second = stored(pre)
+    (aside,) = pre.out_dir.glob("previous-*")
+
+    refused("report_exists", rebuild, pre, out_dir=aside)
+    rebuild(pre, "show the first", out_dir=aside)
+    report = report_of(pre)
+    assert [e["run_id"] for e in report["rerun_history"]] == [second]
+    assert report["provenance"]["run_id"] not in [e["run_id"] for e in report["rerun_history"]]
 
 
 def test_another_runs_report_is_not_replaced_without_a_reason(tmp_path):
@@ -187,6 +265,17 @@ def test_another_runs_report_is_not_replaced_without_a_reason(tmp_path):
     first.report_path.write_bytes(second.report_path.read_bytes())
     refused("report_exists", rebuild, first)
     assert report_of(first) == report_of(second)
+    rebuild(first, "mine")
+    assert [e["run_id"] for e in report_of(first)["rerun_history"]] == [stored(second)]
+
+
+def test_a_scoring_run_keeps_the_report_history_it_replaces(tmp_path):
+    pre = prepared(tmp_path)
+    score(pre)
+    rebuild(pre, "rebuilt once")
+    next_run(pre, "second")
+    score(pre)
+    assert reasons(report_of(pre)["report_history"]) == ["rebuilt once"]
 
 
 def test_a_failed_gate_gives_no_report_from_the_store(tmp_path):
@@ -203,17 +292,6 @@ def test_a_stored_gate_that_did_not_pass_gives_no_report(tmp_path, monkeypatch):
     monkeypatch.setattr("voice_detector.eval_scoring.parity_passed", lambda _gate: False)
     refused("parity_failed", rebuild, pre)
     assert not pre.report_path.exists()
-
-
-def test_the_marker_of_another_run_is_kept(tmp_path):
-    out = tmp_path / "out"
-    out.mkdir()
-    marker_file = out / ss.UNFINISHED_NAME
-    marker_file.write_text(json.dumps({"rerun_history": [], "scores_sha256": "a" * 64}))
-    sp.write_report({}, report_path=tmp_path / "r.json", out_dir=out, store_sha256="b" * 64)
-    assert marker_file.exists()
-    sp.write_report({}, report_path=tmp_path / "r.json", out_dir=out, store_sha256="a" * 64)
-    assert not marker_file.exists()
 
 
 @pytest.mark.parametrize(
@@ -255,6 +333,7 @@ def test_code_that_changes_during_a_run_is_refused_and_stays_on_record(tmp_path,
     pre.code_state = lambda: after  # the run recorded commit "unknown"
     error = refused("code_changed_during_run", score, pre)
     assert error.details["now"] == after.commit and not pre.report_path.exists()
+    assert [a["outcome"] for a in attempts(pre)] == ["scored"]
     rebuild(pre)
     report = report_of(pre)
     assert report["provenance"]["code_state_after_scoring"] == {
@@ -273,65 +352,18 @@ def test_an_unchanged_tree_adds_no_note(tmp_path):
     assert sp.CODE_CHANGED_NOTE not in report["notes"]
 
 
-def test_a_failure_after_scoring_says_the_scores_are_saved(tmp_path, broken_statistics):
+def test_a_failure_after_scoring_says_the_scores_are_saved(tmp_path):
     said: list[str] = []
-    with pytest.raises(RuntimeError):
-        score(prepared(tmp_path), progress=said.append)
+    patch = statistics_fail()
+    try:
+        with pytest.raises(RuntimeError):
+            score(prepared(tmp_path), progress=said.append)
+    finally:
+        patch.undo()
     assert any("--stage report" in line for line in said)
 
 
-# -- no scored run drops out of the history ----------------------------------------
-
-
-def damage(pre: sp.Preflight) -> str:
-    """Break the stored run.json; return the hash of the unchanged store.json."""
-
-    run_file = pre.out_dir / ss.STORE_DIR_NAME / "run.json"
-    run_file.write_text(run_file.read_text() + "\n")
-    return hashlib.sha256((pre.out_dir / ss.STORE_META_NAME).read_bytes()).hexdigest()
-
-
-def test_a_damaged_store_still_counts_beside_an_older_report(tmp_path):
-    pre, other = prepared(tmp_path / "a"), prepared(tmp_path / "b")
-    score(pre)
-    score(other)
-    pre.report_path.write_bytes(other.report_path.read_bytes())
-    digest = damage(pre)
-
-    history = sp.rerun_history(pre.out_dir, pre.report_path, "second")
-    assert [e.get("previous_scores_sha256") for e in history] == [None, digest]
-
-
-def test_a_damaged_store_with_its_own_report_is_listed_once(tmp_path):
-    pre = prepared(tmp_path)
-    score(pre)
-    damage(pre)
-
-    assert len(sp.rerun_history(pre.out_dir, pre.report_path, "second")) == 1
-
-
-def test_a_run_recorded_by_its_store_hash_is_not_listed_again(tmp_path, monkeypatch):
-    pre = prepared(tmp_path)
-    score(pre)
-    pre.rerun_history = again(pre, "second")
-
-    def fail(*_args, **_kwargs):
-        raise RuntimeError("statistics failed")
-
-    monkeypatch.setattr(st, "own_threshold", fail)
-    with pytest.raises(RuntimeError):
-        score(pre)  # recorded by the next run through its marker: a hash, no ID
-    monkeypatch.undo()
-    pre.rerun_history = again(pre, "third")
-    score(pre)
-    second = next(
-        folder
-        for folder in pre.out_dir.glob("previous-*")
-        if [e["reason"] for e in ss.read_run(folder)[0]["rerun_history"]] == ["second"]
-    )
-    rebuild(pre, "show the failed run", out_dir=second)
-
-    assert [e["reason"] for e in again(pre, "fourth")] == ["second", "third", "fourth"]
+# -- no scoring attempt drops out of the history -----------------------------------
 
 
 def again(pre: sp.Preflight, reason: str) -> list[dict]:
@@ -340,110 +372,150 @@ def again(pre: sp.Preflight, reason: str) -> list[dict]:
     return sp.rerun_history(pre.out_dir, pre.report_path, reason)
 
 
-def run_id_of_store(pre: sp.Preflight) -> str:
-    return ss.read_run(pre.out_dir)[0]["run_id"]
-
-
 def two_runs(pre: sp.Preflight) -> tuple[str, str]:
     score(pre)
-    first = run_id_of_store(pre)
-    pre.rerun_history = again(pre, "second")
+    first = stored(pre)
+    next_run(pre, "second")
     score(pre)
-    return first, run_id_of_store(pre)
+    return first, stored(pre)
 
 
-def recorded(history: list[dict]) -> list[tuple[str, str]]:
-    return [(entry["previous_run_id"], entry["reason"]) for entry in history]
+def ids(history: list[dict]) -> list[str | None]:
+    return [entry["run_id"] for entry in history]
 
 
-def test_a_report_rebuilt_elsewhere_keeps_its_run_in_the_history(tmp_path, monkeypatch):
-    pre = prepared(tmp_path)
-    score(pre)
-    first = run_id_of_store(pre)
-    pre.rerun_history = again(pre, "second")
-
-    def fail(*_args, **_kwargs):
-        raise RuntimeError("statistics failed")
-
-    monkeypatch.setattr(st, "own_threshold", fail)
-    with pytest.raises(RuntimeError):
-        score(pre)
-    monkeypatch.undo()
-    second = run_id_of_store(pre)
-    rebuild(pre, report=tmp_path / "elsewhere.json")  # removes the marker
-
-    assert recorded(again(pre, "third")) == [(first, "second"), (second, "third")]
+def damage(path: Path) -> None:
+    path.write_text(path.read_text()[:-20])
 
 
-def test_an_older_store_rebuilt_over_the_report_keeps_the_newer_run(tmp_path):
+def fail_the_gate(pre: sp.Preflight, reason: str) -> str:
+    next_run(pre, reason)
+    recorded = pre.bundles[0].descriptor.run_record["dev_select_metrics"]
+    recorded["eer"] += 0.5
+    refused("parity_failed", score, pre)
+    recorded["eer"] -= 0.5
+    return attempts(pre)[-1]["run_id"]
+
+
+def test_each_entry_holds_that_attempts_own_record(tmp_path):
     pre = prepared(tmp_path)
     first, second = two_runs(pre)
+    history = again(pre, "third")
+    assert ids(history) == [first, second] and reasons(history) == [None, "second"]
+    assert [e["outcome"] for e in history] == ["scored", "scored"]
+    assert history[1]["replaced_report"]["run_id"] == first
+    assert "earlier" not in history[1]
+
+
+def test_a_later_failed_gate_is_listed_when_an_older_run_is_rebuilt(tmp_path):
+    pre = prepared(tmp_path)
+    score(pre)
+    failed = fail_the_gate(pre, "after a change")
     (aside,) = pre.out_dir.glob("previous-*")
-    rebuild(pre, "show the first run", out_dir=aside)
+    aside = aside.rename(pre.out_dir / "run1")  # the folder's name does not matter
 
-    assert recorded(again(pre, "third")) == [(first, "second"), (second, "third")]
+    rebuild(pre, "show run 1", out_dir=aside)
+
+    (entry,) = report_of(pre)["rerun_history"]
+    assert (entry["run_id"], entry["outcome"]) == (failed, "parity_failed")
 
 
-def test_a_deleted_report_keeps_the_whole_trail(tmp_path):
+def test_a_store_copied_away_says_that_later_runs_may_be_missing(tmp_path):
     pre = prepared(tmp_path)
-    first, second = two_runs(pre)
+    score(pre)
+    copy = tmp_path / "copy"
+    shutil.copytree(pre.out_dir, copy, ignore=shutil.ignore_patterns(ss.ATTEMPTS_DIR_NAME))
     pre.report_path.unlink()
 
-    assert recorded(again(pre, "third")) == [(first, "second"), (second, "third")]
+    rebuild(pre, out_dir=copy)
+
+    report = report_of(pre)
+    assert report["provenance"]["attempt_records_found"] is False
+    assert sp.NO_RECORDS_NOTE in report["notes"]
 
 
-def test_the_usual_history_names_the_report_it_supersedes(tmp_path):
+def test_the_history_survives_without_the_attempt_folder(tmp_path):
     pre = prepared(tmp_path)
-    score(pre)
-    digest = hashlib.sha256(pre.report_path.read_bytes()).hexdigest()
-    assert again(pre, "second") == [
-        {
-            "previous_run_id": run_id_of_store(pre),
-            "previous_report_sha256": digest,
-            "reason": "second",
-        }
-    ]
+    first, second = two_runs(pre)
+    shutil.rmtree(pre.out_dir / ss.ATTEMPTS_DIR_NAME)
+    pre.report_path.unlink()
+    assert sorted(ids(again(pre, "third"))) == sorted([first, second])
 
 
-def test_a_report_of_a_later_run_elsewhere_is_chained_once(tmp_path):
+def test_a_damaged_record_is_still_listed_and_blocks_nothing(tmp_path):
     pre = prepared(tmp_path)
+    first = fail_the_gate(pre, "first")  # no store or report names this attempt
+    damage(pre.out_dir / ss.ATTEMPTS_DIR_NAME / f"{first}.json")
+    (pre.out_dir / ss.ATTEMPTS_DIR_NAME / "notes.txt").write_text("not a record")
+
+    (entry,) = again(pre, "second")
+
+    assert entry["run_id"] == first and entry["unreadable"] is True and len(entry["sha256"]) == 64
+    next_run(pre, "second")
     score(pre)
-    first = run_id_of_store(pre)
-    other = prepared(tmp_path / "other")
-    other.report_path = pre.report_path
-    other.rerun_history = sp.rerun_history(other.out_dir, pre.report_path, "other folder")
-    score(other)
-    second = run_id_of_store(other)
-
-    assert recorded(again(pre, "third")) == [(first, "other folder"), (second, "third")]
+    assert [e["run_id"] for e in report_of(pre)["rerun_history"]] == [first]
 
 
-def test_a_report_of_an_unrelated_run_is_recorded_beside_the_stored_one(tmp_path):
+def test_a_damaged_store_and_a_deleted_report_keep_the_older_runs(tmp_path):
+    pre = prepared(tmp_path)
+    first, second = two_runs(pre)
+    damage(pre.out_dir / ss.STORE_DIR_NAME / "run.json")
+    pre.report_path.unlink()
+    assert sorted(ids(again(pre, "third"))) == sorted([first, second])
+
+
+def test_files_that_name_no_attempt_still_ask_for_a_reason(tmp_path):
+    pre = prepared(tmp_path)
+    fail_the_gate(pre, "first")
+    shutil.rmtree(pre.out_dir / ss.ATTEMPTS_DIR_NAME)
+    assert sorted(p.name for p in pre.out_dir.iterdir()) == [ss.PARITY_NAME, ss.STORE_DIR_NAME]
+    refused("already_scored", sp.rerun_history, pre.out_dir, pre.report_path, None)
+    assert again(pre, "lost run") == [{"run_id": None, "untraced": True}]
+
+
+def test_a_successful_run_from_another_folder_is_not_dropped(tmp_path):
     pre, other = prepared(tmp_path / "a"), prepared(tmp_path / "b")
-    score(pre)
+    other.report_path = pre.report_path
+    score_without_report(pre)
     score(other)
-    pre.report_path.write_bytes(other.report_path.read_bytes())
-
-    assert recorded(again(pre, "third")) == [
-        (run_id_of_store(other), "third"),
-        (run_id_of_store(pre), "third"),
-    ]
+    history = again(pre, "third")
+    assert sorted(ids(history)) == sorted([attempts(pre)[0]["run_id"], stored(other)])
 
 
-def test_the_scoring_host_is_refused_wherever_the_report_is_built(tmp_path):
-    out = tmp_path / "out"
-    refused(
-        "private_content_in_report",
-        sp.write_report,
-        {"note": "scored on gpu-box-7"},
-        report_path=tmp_path / "report.json",
-        out_dir=out,
-        hostname="gpu-box-7.local",
-    )
-    assert socket.gethostname() and not (tmp_path / "report.json").exists()
+def test_a_run_from_another_folder_survives_its_reports_deletion(tmp_path):
+    a, b = prepared(tmp_path / "a"), prepared(tmp_path / "b")
+    b.report_path = a.report_path
+    score(a)
+    next_run(b, "other folder")
+    score_without_report(b)
+    a.report_path.unlink()
+
+    history = again(b, "third")
+
+    assert sorted(ids(history)) == sorted([stored(a), attempts(b)[0]["run_id"]])
 
 
-def test_a_scorer_that_cannot_load_leaves_no_run_behind(tmp_path):
+@pytest.mark.parametrize("stop", ["after the record", "before the outcome"])
+def test_an_interrupted_attempt_is_still_listed(tmp_path, monkeypatch, stop):
+    pre = prepared(tmp_path)
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    if stop == "after the record":
+        monkeypatch.setattr(sp, "set_store_aside", interrupt)
+    else:
+        monkeypatch.setattr(sp, "write_facts", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        score(pre)
+    monkeypatch.undo()
+
+    refused("already_scored", sp.rerun_history, pre.out_dir, pre.report_path, None)
+    (entry,) = again(pre, "resume")
+    assert entry["run_id"] == attempts(pre)[0]["run_id"] and entry["outcome"] is None
+
+
+def test_a_scorer_that_cannot_load_leaves_no_attempt_behind(tmp_path):
     pre = prepared(tmp_path)
     score(pre)
     before = sorted(p.relative_to(pre.out_dir) for p in pre.out_dir.rglob("*"))
@@ -451,10 +523,20 @@ def test_a_scorer_that_cannot_load_leaves_no_run_behind(tmp_path):
     def cannot_load(_bundle):
         raise OSError("bad weights")
 
-    with pytest.raises(OSError, match="bad weights"):
-        score(pre, load_scorer=cannot_load)
-    assert not marker(pre).exists()
+    error = refused("bundle_load_failed", score, pre, load_scorer=cannot_load)
+    assert "bad weights" in error.details["detail"]
     assert sorted(p.relative_to(pre.out_dir) for p in pre.out_dir.rglob("*")) == before
+
+
+def test_the_scoring_host_is_refused_wherever_the_report_is_built(tmp_path):
+    refused(
+        "private_content_in_report",
+        sp.write_report,
+        {"note": "scored on gpu-box-7"},
+        report_path=tmp_path / "report.json",
+        hostname="gpu-box-7.local",
+    )
+    assert socket.gethostname() and not (tmp_path / "report.json").exists()
 
 
 # -- the report holds what design 5.1 lists ---------------------------------------
@@ -607,3 +689,307 @@ def test_scoring_without_its_inputs_is_refused_as_json(tmp_path):
     payload = json.loads(done.stdout)
     assert payload["reason"] == "missing_arguments"
     assert payload["missing"] == ["--bundle", "--bundle-pins", "--manifest-dir", "--reservation"]
+
+
+# -- a store whose files disagree is refused ---------------------------------------
+
+
+def rewrite(pre: sp.Preflight, name: str, change) -> None:
+    """Change one stored file and its hash, as a faulty writer would."""
+
+    out = pre.out_dir
+    meta = json.loads((out / ss.STORE_META_NAME).read_text())
+    path = out / ss.STORE_DIR_NAME / f"{name}.{'json' if name == 'run' else 'csv'}"
+    text = change(path.read_text())
+    assert text != path.read_text(), "the change did nothing"
+    path.write_text(text)
+    meta["files_sha256"][name] = hashlib.sha256(text.encode()).hexdigest()
+    (out / ss.STORE_META_NAME).write_text(sp.canonical_json(meta))
+
+
+def cell(column: str, value: str, *, row: int = -1):
+    """Set one cell of one data row."""
+
+    def change(text: str) -> str:
+        lines = text.splitlines()
+        header = lines[0].split(",")
+        row_index = row if row >= 0 else len(lines) - 1
+        cells = lines[row_index].split(",")
+        cells[header.index(column)] = value
+        lines[row_index] = ",".join(cells)
+        return "\n".join(lines) + "\n"
+
+    return change
+
+
+def drop_last(text: str) -> str:
+    return "\n".join(text.splitlines()[:-1]) + "\n"
+
+
+def repeat_last(text: str) -> str:
+    return text + text.splitlines()[-1] + "\n"
+
+
+def run_field(key: str, value):
+    def change(text: str) -> str:
+        run = json.loads(text)
+        run[key] = value
+        return sp.canonical_json(run)
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "name, change",
+    [
+        ("add-1s", drop_last),
+        ("add-1s", repeat_last),
+        ("add-1s", cell("condition", "trim-20")),
+        ("add-1s", cell("group", "A02", row=1)),  # row 1 is an A01 clip
+        ("add-1s", cell("speaker_id", "other")),
+        ("add-1s", cell("score", "nan")),
+        ("add-1s", cell("edit", "invented")),
+        ("add-1s", cell("edit", "no_edges")),
+        ("add-1s", cell("edges_left_out_score", "0.5")),
+        ("natural", cell("edit", "edited")),
+        ("natural", cell("score", "12.5")),
+        ("natural_select", drop_last),
+        ("column_means", drop_last),
+        ("facts", repeat_last),
+        ("run", run_field("subset_sha256", "0" * 64)),
+        ("run", run_field("smoke", True)),
+        ("run", run_field("models", ["m_a"])),
+        ("run", run_field("room_tone", {})),
+        ("run", run_field("all_spoof", True)),
+    ],
+)
+def test_a_store_whose_files_disagree_gives_no_report(tmp_path, name, change):
+    pre = prepared(tmp_path)
+    score(pre)
+    pre.report_path.unlink()
+    rewrite(pre, name, change)
+    refused("store_mismatch", rebuild, pre)
+    assert not pre.report_path.exists()
+
+
+def test_an_edit_label_that_every_model_agrees_on_must_be_a_known_one(tmp_path):
+    pre = prepared(tmp_path)
+    score(pre)
+    pre.report_path.unlink()
+    clip = ss.read_condition(pre.out_dir, "add-1s")[-1]["clip_id"]
+
+    def invent(text: str) -> str:
+        lines = [
+            line.replace(",edited,", ",invented,") if f",{clip}," in line else line
+            for line in text.splitlines()
+        ]
+        return "\n".join(lines) + "\n"
+
+    rewrite(pre, "add-1s", invent)
+    error = refused("store_mismatch", rebuild, pre)
+    assert error.details["detail"] == "an unknown edit label"
+
+
+def test_a_clip_removed_from_every_file_is_caught_by_the_subset_hash(tmp_path):
+    pre = prepared(tmp_path)
+    score(pre)
+    pre.report_path.unlink()
+    clip = ss.read_condition(pre.out_dir, "natural")[-1]["clip_id"]  # an A02 or bona fide clip
+
+    def without(text: str) -> str:
+        return "".join(
+            line for line in text.splitlines(keepends=True) if clip not in line.split(",")[:2]
+        )
+
+    for name in (*sp.CONDITIONS, "column_means"):
+        rewrite(pre, name, without)
+    error = refused("store_mismatch", rebuild, pre)
+    assert error.details["detail"] == "the rows do not hash to the recorded subset"
+
+
+def test_a_skipped_clip_must_keep_its_natural_score(tmp_path):
+    pre = prepared(tmp_path, all_spoof=True)  # draws the clip with the short core
+    score(pre)
+    pre.report_path.unlink()
+    rows = ss.read_condition(pre.out_dir, "trim-30")
+    index = next(i for i, row in enumerate(rows) if row["edit"] == "kept_original")
+    rewrite(pre, "trim-30", cell("score", "7.0", row=index + 1))
+    refused("store_mismatch", rebuild, pre)
+
+
+# -- nothing that can be checked early is left for after the statistics -------------
+
+
+def report_words(text: str) -> set[str]:
+    """The words the private-content scan could match as a host name."""
+
+    out = set()
+    for word in re.findall(r"(?<![\w-])[\w-]+(?![\w-])", text.lower()):
+        with contextlib.suppress(ValueError):
+            float(word)
+            continue
+        if not re.fullmatch(r"[0-9a-f]{16,}", word) and not re.match(r"\d{4}-\d\d-\d\dt", word):
+            out.add(word)
+    return out
+
+
+def test_every_word_of_a_report_is_scanned_before_scoring(tmp_path, monkeypatch):
+    seen: list[str] = []
+    real = find_private_content
+    monkeypatch.setattr(
+        "voice_detector.exploration.find_private_content",
+        lambda text, **kwargs: seen.append(text) or real(text, **kwargs),
+    )
+    full = prepared(tmp_path / "full")
+    score(full)
+    next_run(full, "again")
+    rebuild(full, "shown again")
+    smoke = smoke_prepared(tmp_path / "smoke")
+    score(smoke)
+    words = report_words(full.report_path.read_text() + smoke.report_path.read_text())
+    # What a rebuild scans before its statistics: run.json without the host name.
+    for pre in (full, smoke):
+        run = {k: v for k, v in ss.read_run(pre.out_dir)[0].items() if k != "hostname"}
+        words |= report_words(sp.canonical_json(run))
+
+    seen.clear()
+    sp.check_report_text(full.settings, full.bundles, full.select)
+    (early,) = seen
+
+    assert sorted(words - report_words(early) - {"shown", "again", "c0ffee"}) == []
+
+
+@pytest.mark.parametrize("host", ["20", "84.local", "seed", "complete", "clean.example.org"])
+def test_a_host_name_the_report_would_match_stops_preflight(tmp_path, monkeypatch, host):
+    pre = prepared(tmp_path)
+    monkeypatch.setattr(socket, "gethostname", lambda: host)
+    refused("private_content_in_report", sp.check_report_text, pre.settings, [], pre.select)
+
+
+@pytest.mark.parametrize("where", ["reason", "stored text"])
+def test_a_rebuild_elsewhere_refuses_the_scoring_host_before_statistics(
+    tmp_path, monkeypatch, where
+):
+    pre = prepared(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(socket, "gethostname", lambda: "gpu-box-7")
+        score(pre)
+        if where == "stored text":
+            pre.report_path.unlink()
+            rewrite(pre, "run", run_field("package_version", "built on gpu-box-7"))
+    ran: list[int] = []
+    monkeypatch.setattr(st, "own_threshold", lambda *a, **k: ran.append(1))
+    if where == "reason":
+        refused("private_content_in_rerun_reason", rebuild, pre, "moved from gpu-box-7")
+    else:
+        refused("private_content_in_report", rebuild, pre)
+    assert ran == []
+
+
+# -- errors are refusals -----------------------------------------------------------
+
+
+def test_a_store_without_its_fields_is_refused(tmp_path):
+    pre = prepared(tmp_path)
+    score(pre)
+    pre.report_path.unlink()
+    meta_path = pre.out_dir / ss.STORE_META_NAME
+    meta = json.loads(meta_path.read_text())
+    del meta["conditions"]
+    meta_path.write_text(json.dumps(meta))
+    refused("store_mismatch", rebuild, pre)
+
+
+def test_audio_that_cannot_be_read_or_decoded_is_refused(tmp_path):
+    missing = {"clip_id": "D_x", "local_path": str(tmp_path / "gone.flac")}
+    missing["checksum_sha256"] = "0" * 64
+    refused("audio_unreadable", sp.verify_checksum, missing)
+    refused("audio_unreadable", sp.verified_decoder(SR), missing)
+    path = tmp_path / "bad.flac"
+    path.write_bytes(b"not audio")
+    bad = {"clip_id": "D_y", "local_path": str(path)}
+    bad["checksum_sha256"] = hashlib.sha256(b"not audio").hexdigest()
+    refused("audio_unreadable", sp.verified_decoder(SR), bad)
+
+
+def test_check_refuses_a_scorer_that_cannot_load(tmp_path):
+    pre, _ = with_files(tmp_path)
+
+    def cannot_load(_bundle):
+        raise RuntimeError("bad weights")
+
+    error = refused(
+        "bundle_load_failed",
+        sp.check_probe_dev,
+        pre.inputs,
+        preflight_fn=lambda _inputs: pre,
+        load_scorer=cannot_load,
+    )
+    assert error.details["bundle"] == "m_a"
+
+
+def test_the_command_refuses_a_malformed_report_as_json(tmp_path):
+    report = tmp_path / "out" / "report.json"
+    report.parent.mkdir()
+    report.write_text("{")
+    done = run_cli("probe-dev", *cli_args(tmp_path), "--rerun-reason", "x")
+    assert done.returncode == 1, done.stderr
+    assert json.loads(done.stdout)["reason"] == "unreadable_report"
+
+
+def test_an_unreadable_report_does_not_ask_for_a_new_run(tmp_path):
+    pre = prepared(tmp_path)
+    score(pre)
+    pre.report_path.write_text("{")
+    error = refused("unreadable_report", rebuild, pre)
+    assert "repeat the same command" in error.details["hint"]
+
+
+def test_a_report_written_while_a_run_scores_is_recorded_as_replaced(tmp_path, monkeypatch):
+    other = prepared(tmp_path / "other")
+    score(other)
+    pre = prepared(tmp_path / "a")
+    real = sp.write_meta
+
+    def write_meta(*args):
+        pre.report_path.write_bytes(other.report_path.read_bytes())
+        return real(*args)
+
+    monkeypatch.setattr(sp, "write_meta", write_meta)
+    score(pre)
+
+    (entry,) = report_of(pre)["report_history"]
+    assert entry["previous_run_id"] == stored(other)
+    digest = hashlib.sha256(other.report_path.read_bytes()).hexdigest()
+    assert entry["previous_report_sha256"] == digest
+
+
+def test_a_refused_history_text_says_where_to_look(tmp_path, monkeypatch):
+    pre = prepared(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(socket, "gethostname", lambda: "gpu-box-7")
+        score(pre)
+    monkeypatch.setattr(socket, "gethostname", lambda: "box-b")
+    next_run(pre, "moved from gpu-box-7")
+    with monkeypatch.context() as patch:
+        patch.setattr(socket, "gethostname", lambda: "box-b")
+        score(pre)
+    (aside,) = pre.out_dir.glob("previous-*")
+
+    error = refused("private_content_in_report", rebuild, pre, "show the first", out_dir=aside)
+
+    assert "record named by its run ID" in error.details["hint"]
+
+
+@pytest.mark.parametrize("host", ["eer", "speakers"])
+def test_a_rebuild_host_named_like_a_report_word_is_refused_before_statistics(
+    tmp_path, monkeypatch, host
+):
+    pre = prepared(tmp_path)
+    score(pre)
+    pre.report_path.unlink()
+    ran: list[int] = []
+    monkeypatch.setattr(st, "own_threshold", lambda *a, **k: ran.append(1))
+    monkeypatch.setattr(socket, "gethostname", lambda: host)
+    refused("private_content_in_report", rebuild, pre)
+    assert ran == []
