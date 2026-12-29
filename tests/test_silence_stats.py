@@ -312,3 +312,31 @@ def test_importing_the_modules_and_the_parser_imports_no_torch():
         [sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT, check=False
     )
     assert done.returncode == 0, done.stderr
+
+
+# -- refusals after decoding starts ------------------------------------------------
+
+
+def test_audio_that_differs_from_its_checksum_is_refused(tmp_path):
+    import hashlib
+
+    import soundfile
+
+    path = tmp_path / "clip.flac"
+    soundfile.write(path, synth("D_bonafide_01"), 16000)
+    row = {"clip_id": "D_x", "local_path": str(path)}
+    decode = sp.verified_decoder(16000)
+    good = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert decode({**row, "checksum_sha256": good}).size > 0
+    with pytest.raises(sp.ProbeRefused) as caught:
+        decode({**row, "checksum_sha256": "0" * 64})
+    assert caught.value.reason == "audio_checksum_mismatch"
+
+
+@pytest.mark.parametrize("leak", ["LA_D_1234567", "LA_0079", "/Users/someone/data/x.flac"])
+def test_a_report_with_private_content_is_refused_and_not_written(tmp_path, leak):
+    pre = make_preflight(tmp_path)
+    with pytest.raises(sp.ProbeRefused) as caught:
+        sp.write_report(pre, {"models": {"m": {"note": f"worst clip {leak}"}}})
+    assert caught.value.reason == "private_content_in_report"
+    assert not pre.report_path.exists()
