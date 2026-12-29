@@ -372,3 +372,88 @@ def test_a_smoke_run_gives_no_reading(tmp_path):
     for entry in report["models"].values():
         assert entry["all_clips"]["reading"] is None
         assert entry["without_silent_last_window"]["reading"] is None
+
+
+# -- the bootstrap population is the paired speakers (#84) ---------------------------
+
+
+def with_unpaired_speakers(n_paired: int, names: tuple[str, ...], side: int = 0):
+    """``clips_and_scores`` plus speakers whose clips have no score on one side.
+
+    The extra speaker names sort before ``s0``, so counting them would move every
+    paired speaker's place in the draw.
+    """
+
+    clips, scores = clips_and_scores(n_speakers=n_paired)
+    ids, groups, speakers = list(clips.ids), list(clips.groups), list(clips.speakers)
+    minuend = {c: (v * 0.5 if c[-1] in "02468" else v) for c, v in scores.items()}
+    subtrahend = dict(scores)
+    for name in names:
+        for i, group in enumerate(("bonafide", "A01", "A02")):
+            clip_id = f"{name}_{i}"
+            ids.append(clip_id)
+            groups.append(group)
+            speakers.append(name)
+            minuend[clip_id], subtrahend[clip_id] = 0.5, 0.5
+            (minuend, subtrahend)[side][clip_id] = None
+    return st.Clips(tuple(ids), tuple(groups), tuple(speakers)), minuend, subtrahend
+
+
+INTERVAL = ("difference", "ci_lower", "ci_upper", "n_valid_resamples", "n_speakers")
+
+
+@pytest.mark.parametrize("side", [0, 1])
+def test_a_speaker_without_paired_clips_is_not_resampled(side):
+    clips, minuend, subtrahend = with_unpaired_speakers(8, ("a0", "a1", "a2"), side)
+    result = st.paired_difference(clips, minuend, subtrahend, BOOT)
+    paired = clips.where(np.array([not s.startswith("a") for s in clips.speakers]))
+    expected = st.paired_difference(paired, minuend, subtrahend, BOOT)
+    assert {k: result[k] for k in INTERVAL} == {k: expected[k] for k in INTERVAL}
+    assert result["n_speakers"] == 8
+    assert result["n_clips"] == len(clips.ids) and result["n_paired"] == len(paired.ids)
+
+
+def test_one_paired_speaker_among_many_gets_no_interval():
+    clips, minuend, subtrahend = with_unpaired_speakers(1, ("a0", "a1", "a2", "a3", "a4", "a5"))
+    result = st.paired_difference(clips, minuend, subtrahend, BOOT)
+    assert result["difference"] is not None and result["n_speakers"] == 1
+    assert result["ci_lower"] is None and result["ci_upper"] is None
+    assert result["n_valid_resamples"] == 0
+
+
+def test_two_paired_speakers_get_an_interval():
+    clips, scores = clips_and_scores(n_speakers=2)
+    worse = {c: (v * 0.5 if c[-1] in "02468" else v) for c, v in scores.items()}
+    result = st.paired_difference(clips, worse, scores, BOOT)
+    assert result["n_speakers"] == 2 and result["ci_lower"] is not None
+
+
+def test_a_speaker_with_bona_fide_clips_only_is_still_resampled():
+    clips, scores = clips_and_scores(n_speakers=2)
+    keep = np.array(
+        [s == "s0" or g == "bonafide" for s, g in zip(clips.speakers, clips.groups, strict=True)]
+    )
+    result = st.paired_difference(clips.where(keep), scores, scores, BOOT)
+    assert result["n_speakers"] == 2 and result["ci_lower"] is not None
+
+
+def test_no_paired_clip_gives_no_difference_and_no_speaker():
+    clips, scores = clips_and_scores()
+    result = st.paired_difference(clips, dict.fromkeys(scores), scores, BOOT)
+    assert result["difference"] is None and result["ci_lower"] is None
+    assert result["n_speakers"] == 0 and result["n_paired"] == 0
+
+
+def test_the_paired_bootstrap_is_deterministic():
+    clips, minuend, subtrahend = with_unpaired_speakers(8, ("a0",))
+    first = st.paired_difference(clips, minuend, subtrahend, BOOT)
+    assert st.paired_difference(clips, minuend, subtrahend, BOOT) == first
+
+
+def test_all_paired_speakers_keep_the_earlier_interval():
+    """Values from c6af9d0, before the population fix."""
+
+    clips, scores = clips_and_scores()
+    worse = {c: (v * 0.5 if c[-1] in "02468" else v) for c, v in scores.items()}
+    result = st.paired_difference(clips, worse, scores, BOOT)
+    assert [result[k] for k in INTERVAL] == pytest.approx([0.015625, -0.046875, 0.0625, 400, 8])
