@@ -10,10 +10,10 @@ Work goes from cheap to expensive: the DF metadata, the source file map and the 
 manifest are fully checked before any audio is read, and ``load_df_trials`` can check
 the metadata alone. The output folder appears only when the build has succeeded.
 
-The order of the metadata's first nine fields is known from the first reading of the real
-files; the last four are not used. What was not recorded, the caller states: the layout of
-each file map (``SourceMapLayout``), the names of the codecs and vocoder classes, and what
-a bona fide trial holds in the attack and vocoder fields (``expected_df_eval``).
+The order of the metadata's first nine fields is fixed here; the last four are not used.
+The caller states the layout of each file map (``SourceMapLayout``), the names of the
+codecs and vocoder classes, and what a bona fide trial holds in the attack and vocoder
+fields (``expected_df_eval``). ``docs/data.md`` gives the values of the real release.
 
 Input that fails a check raises ``DfManifestRefused`` with a ``reason`` and its evidence.
 Errors of the file system itself, such as a full disk, are raised as they are.
@@ -120,8 +120,8 @@ def expected_df_eval(
 ) -> DfExpectations:
     """The counts of the real release, as read from its keys on 24 December 2026.
 
-    Only the number of codecs and vocoder classes was recorded, so their names and the
-    two bona fide values have to be given, as they are spelt in ``trial_metadata.txt``.
+    The names of the codecs and vocoder classes and the two bona fide values have to be
+    given, as they are spelt in ``trial_metadata.txt``.
     """
 
     codecs, vocoders = frozenset(codecs), frozenset(vocoders)
@@ -175,18 +175,24 @@ class DfTrial:
 
 @dataclass(frozen=True)
 class SourceMapLayout:
-    """Where a file map row holds the trial and its recording; fields count from 0."""
+    """Where a file map row holds the trial and its recording; fields count from 0.
+
+    The real maps name the recording of a bona fide trial and the source recording of a
+    converted one in different fields, so there may be several. A row fills at most one.
+    """
 
     n_fields: int
     trial_field: int
-    recording_field: int
+    recording_fields: tuple[int, ...]
     header_rows: int
     delimiter: str | None  # ``None`` for any run of whitespace
 
     def __post_init__(self) -> None:
-        columns = (self.trial_field, self.recording_field)
-        if len(set(columns)) != 2 or not all(0 <= c < self.n_fields for c in columns):
-            raise ValueError(f"the two fields must be different and below n_fields: {self}")
+        columns = (self.trial_field, *self.recording_fields)
+        if not self.recording_fields or len(set(columns)) != len(columns):
+            raise ValueError(f"one trial field and other recording fields are needed: {self}")
+        if not all(0 <= c < self.n_fields for c in columns):
+            raise ValueError(f"every field must be below n_fields: {self}")
         if self.header_rows < 0:
             raise ValueError("header_rows must not be negative")
 
@@ -247,7 +253,11 @@ def parse_source_map(text: str, layout: SourceMapLayout, name: str) -> dict[str,
         if clip_id in recordings:
             raise DfManifestRefused("duplicate_map_entry", file=name, line=number, trial=clip_id)
         try:
-            recordings[clip_id] = normalize_recording(fields[layout.recording_field])
+            named = [normalize_recording(fields[c]) for c in layout.recording_fields]
+            found = [recording for recording in named if recording is not None]
+            if len(found) > 1:
+                raise ValueError(f"more than one recording: {found}")
+            recordings[clip_id] = found[0] if found else None
         except ValueError as error:
             raise DfManifestRefused(
                 "source_map_layout", file=name, line=number, detail=str(error)

@@ -194,14 +194,15 @@ The per-clip table, the scores and the figures stay local.
 
 ## ASVspoof 2021 DF: transfer test data (Phase 2)
 
-Status (29 December 2026): the builder is written and tested on synthetic data only. No
-DF audio has been downloaded and no DF manifest exists. The metadata was downloaded and
-read on 24 December and the copies were lost the next day, so it has to be fetched again.
+Status (29 December 2026): the builder is written and tested on synthetic data, and its
+metadata check (`load_df_trials`) passes on the real keys and file map. No DF audio has been
+downloaded and no DF manifest exists. The metadata was first read on 24 December and
+downloaded again on 29 December, with the same fingerprints.
 
 | Item | Source | Size | Fingerprint | Stated licence |
 | --- | --- | --- | --- | --- |
 | Keys, `DF-keys-full.tar.gz` | [asvspoof.org](https://www.asvspoof.org/asvspoof2021/DF-keys-full.tar.gz) | 25,985,925 bytes | MD5 `dabbc5628de4fcef53036c99ac7ab93a`; SHA-256 `426f93e1cdaf507bf36c355c00c0567137ba1fe8bc177b17281eeae6f4d870a6` | ODC-By (ASVspoof 2021 page) |
-| File map to VCTK, VCC 2018 and VCC 2020 | [ASVspoof 2021 page](https://www.asvspoof.org/index2021.html) | 16,862,221 bytes | SHA-256 `a4188df4be1157cd242c6f176d416e59b53086e168de9926b629d4e1d9edfa92` | ODC-By |
+| File map to VCTK, VCC 2018 and VCC 2020, `ASVspoof2019_2021_VCTK_VCC_MetaInfo.tar.gz` | [ASVspoof 2021 page](https://www.asvspoof.org/index2021.html) | 16,862,221 bytes | SHA-256 `a4188df4be1157cd242c6f176d416e59b53086e168de9926b629d4e1d9edfa92` | ODC-By |
 | Audio | [Zenodo record 4835108](https://zenodo.org/records/4835108) | 34.5 GB | Not downloaded | ODbL 1.0 |
 
 The licences of the VCC source recordings have not been checked. No audio is
@@ -231,19 +232,36 @@ catch a missing entry only where a recording is expected; the summary gives the 
 absent trials. Every DF file is decoded in full with the scoring decoder and must be
 16 kHz mono.
 
-Not recorded in that first reading, and to be checked against the real files before a
-build: the layout of the file map, the names of the nine codec conditions and five vocoder
-classes, what bona fide trials hold in the attack and vocoder fields, and the layout of the
-audio archives. The caller states the first three. Verify the downloads against the
-fingerprints above before unpacking them, then record the SHA-256 of the unpacked text
-files here: the builder stores those, and they have no reference value yet.
+Verify the downloads against the fingerprints above before unpacking them. The builder
+stores the SHA-256 of the three unpacked text files it reads, which must be:
+
+| Unpacked file | SHA-256 |
+| --- | --- |
+| `keys/DF/CM/trial_metadata.txt` | `70e0e7d5964562cb0166e79143f73beaeaf77ee18e799fa4156355a57006d800` |
+| `ASVspoof2021_DF_VCTK_MetaInfo.tsv` | `f9faba9e43870b5cf30493332d30b7b98f602ea306989c9eabdde87a68fb70e4` |
+| `ASVspoof2021_DF_VCC_MetaInfo.tsv` | `ac89dc6525c8f339800553c4006743e967efaed14ec33c6298bb722c667367fd` |
+
+What the caller states about them, as read on 29 December 2026:
+
+- **File maps.** Both are tab-separated with one header row and five fields, counted from 0:
+  the trial is field 0, the recording of a bona fide trial is field 1, and the source
+  recording of a converted one is field 4. No row fills both, and a row that does is
+  refused. Every `eval` trial has a row.
+- **Codec conditions.** `nocodec`, `low_mp3`, `high_mp3`, `low_m4a`, `high_m4a`, `low_ogg`,
+  `high_ogg`, `mp3m4a` and `oggm4a`.
+- **Vocoder classes.** `neural_vocoder_autoregressive`, `neural_vocoder_nonautoregressive`,
+  `traditional_vocoder`, `waveform_concatenation` and `unknown`.
+- **Bona fide trials.** The attack is `-` and the vocoder is `bonafide`.
+
+Still to be checked before a build: the names, format and layout of the audio files, and
+that the 2019 speakers, spelt like `LA_0001`, match those of the LA manifest.
 
 Counts read from the keys and file map on 24 December 2026: 611,829 metadata rows, of
 which 533,928 are `eval` trials (all `notrim`) from 93 speakers.
 
 | Source | Bona fide | Spoof | Source recordings |
 | --- | --- | --- | --- |
-| 2019 LA (`asvspoof`) | 7,939 | 73,856, of which 56,997 without a recording | Number not recorded |
+| 2019 LA (`asvspoof`) | 7,939 | 73,856, of which 56,997 without a recording | 2,144 |
 | VCC 2018 | 3,780 | 182,403 | 420 |
 | VCC 2020 | 3,150 | 262,800 | 350 |
 

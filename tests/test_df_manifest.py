@@ -1,7 +1,8 @@
 """Tests for the ASVspoof 2021 DF manifest builder.
 
 Everything is synthetic: metadata and file map rows made here, and tiny generated FLAC
-files. The codec, vocoder and recording names are examples, not the real release's.
+files. The file map has the columns of the real one; the codec, vocoder and recording
+names are examples, not the real release's.
 """
 
 from __future__ import annotations
@@ -27,8 +28,9 @@ from voice_detector.evaluation import BootstrapSpec, SliceDefinition
 from voice_detector.tags import clip_tags_sha256, read_clip_tags
 
 LAYOUT = df.SourceMapLayout(
-    n_fields=2, trial_field=0, recording_field=1, header_rows=0, delimiter=None
+    n_fields=5, trial_field=0, recording_fields=(1, 4), header_rows=1, delimiter="\t"
 )
+MAP_HEADER = ["ASVspoof_ID", "VCTK_ID", "TTS_VC_target_speaker", "TTS_text", "VC_source_VCTK_ID"]
 SPEAKERS = {
     "asvspoof": ("LA_0201", "LA_0202"),
     "vcc2018": ("V18_A", "V18_B"),
@@ -46,15 +48,20 @@ EXPECTED = df.DfExpectations(
     codecs=frozenset({"nocodec", "codec_a"}),
     vocoders=frozenset({"class_a", "class_b"}),
     bonafide_attack="-",
-    bonafide_vocoder="-",
+    bonafide_vocoder="bonafide",
 )
+
+
+def _map_text(rows: list[list[str]]) -> str:
+    return "".join("\t".join(row) + "\n" for row in [MAP_HEADER, *rows])
 
 
 def _metadata() -> tuple[list[list[str]], list[list[str]]]:
     """Rows of the trial metadata and of the file map.
 
     Every speaker has one real and one fake trial per codec. A converted voice comes
-    from the other speaker's recording; the fakes of the 2019 part have no recording.
+    from the other speaker's recording; the fakes of the 2019 part are text-to-speech and
+    have no recording.
     """
 
     trials: list[list[str]] = []
@@ -66,16 +73,20 @@ def _metadata() -> tuple[list[list[str]], list[list[str]]]:
                     fake = label == "spoof"
                     clip_id = f"DF_E_{len(trials):03d}"
                     attack = ("A07" if source == "asvspoof" else f"{source}_T1") if fake else "-"
-                    vocoder = ("class_a" if source == "asvspoof" else "class_b") if fake else "-"
+                    vocoder = "class_a" if source == "asvspoof" else "class_b"
                     trials.append([
                         speaker, clip_id, codec, source, attack, label, "notrim", "eval",
-                        vocoder, "-", "-", "-", "-",
+                        vocoder if fake else "bonafide", "-", "-", "-", "-",
                     ])
                     if source == "asvspoof":
-                        raw = "-" if fake else f"{speaker}/r1"
+                        suffix = ""
+                    if not fake:
+                        row = [clip_id, f"{speaker}/r1{suffix}", "-", "-", "-"]
+                    elif source == "asvspoof":
+                        row = [clip_id, "-", speaker, "A text to speak.", "-"]
                     else:
-                        raw = f"{other if fake else speaker}/r1{suffix}"
-                    recordings.append([clip_id, raw])
+                        row = [clip_id, "-", speaker, "-", f"{other}/r1{suffix}"]
+                    recordings.append(row)
     for subset, trim in (("progress", "notrim"), ("hidden", "trim")):
         trials.append([
             "V99", f"DF_{subset}", "other_codec", "other", "-", "bonafide", trim, subset,
@@ -117,7 +128,7 @@ def made(tmp_path: Path) -> SimpleNamespace:
 
     def build(trials=trials, recordings=recordings, **changes):
         metadata_path.write_text("".join(" ".join(row) + "\n" for row in trials))
-        map_path.write_text("".join(" ".join(row) + "\n" for row in recordings))
+        map_path.write_text(_map_text(recordings))
         return df.build_df_manifest(**{
             "metadata_path": metadata_path,
             "source_maps": [(map_path, LAYOUT)],
@@ -261,10 +272,11 @@ def test_several_maps_with_their_own_layouts_and_audio_folders(made):
     second_dir.mkdir()
     second_map = second_dir / made.map_path.name  # the same file name in another folder
     (made.audio / "DF_E_005.flac").rename(second_dir / "DF_E_005.flac")
-    second_map.write_text(
-        "recording,trial\n" + "".join(f"{b},{a}\n" for a, b in made.recordings[8:])
+    named = [(row[0], row[4] if row[1] == "-" else row[1]) for row in made.recordings[8:]]
+    second_map.write_text("recording,trial\n" + "".join(f"{b},{a}\n" for a, b in named))
+    layout = df.SourceMapLayout(
+        2, trial_field=1, recording_fields=(0,), header_rows=1, delimiter=","
     )
-    layout = df.SourceMapLayout(2, trial_field=1, recording_field=0, header_rows=1, delimiter=",")
     made.build(
         recordings=made.recordings[:8],
         source_maps=[(made.map_path, LAYOUT), (second_map, layout)],
@@ -324,23 +336,60 @@ def test_a_recording_has_one_spelling(raw, expected):
 
 
 def test_the_caller_states_the_map_layout():
-    layout = df.SourceMapLayout(3, trial_field=2, recording_field=0, header_rows=1, delimiter=",")
+    layout = df.SourceMapLayout(
+        3, trial_field=2, recording_fields=(0,), header_rows=1, delimiter=","
+    )
     text = "recording,x,trial\nr/1_HUB, y ,DF_1\n\n-,y,DF_2\n"
     assert df.parse_source_map(text, layout, "m") == {"DF_1": "r_1", "DF_2": None}
-    for wrong in ((2, 0, 0, 0, None), (2, 0, 2, 0, None), (2, -1, 0, 0, None), (2, 0, 1, -1, None)):
-        with pytest.raises(ValueError):
-            df.SourceMapLayout(*wrong)
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        (2, 0, (), 0, None),
+        (2, 0, (0,), 0, None),
+        (3, 0, (1, 1), 0, None),
+        (2, 0, (2,), 0, None),
+        (3, 0, (1, 3), 0, None),
+        (2, -1, (0,), 0, None),
+        (2, 0, (1,), -1, None),
+    ],
+)
+def test_an_impossible_map_layout_is_refused(wrong):
+    with pytest.raises(ValueError):
+        df.SourceMapLayout(*wrong)
+
+
+def test_the_recording_is_read_from_whichever_column_holds_it():
+    text = _map_text([
+        ["DF_1", "p1_001", "-", "-", "-"],
+        ["DF_2", "-", "p2", "-", "p1/002_HUB"],
+        ["DF_3", "-", "p2", "A text to speak.", "-"],
+    ])
+    assert df.parse_source_map(text, LAYOUT, "m") == {
+        "DF_1": "p1_001", "DF_2": "p1_002", "DF_3": None,
+    }
+
+
+@pytest.mark.parametrize("column", [1, 4])
+def test_reading_only_one_recording_column_is_refused(made, column):
+    made.build(out_dir=made.tmp / "good")  # writes the inputs
+    layout = dataclasses.replace(LAYOUT, recording_fields=(column,))
+    with pytest.raises(df.DfManifestRefused, match="counts_mismatch"):
+        df.load_df_trials(made.metadata_path, [(made.map_path, layout)], EXPECTED)
 
 
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        (lambda m: [*m, ["DF_E_000", "x"]], "duplicate_map_entry"),
+        (lambda m: [*m, m[0]], "duplicate_map_entry"),
         (lambda m: [["DF_E_000"], *m[1:]], "source_map_layout"),
-        (lambda m: [["DF_E_000", "_HUB"], *m[1:]], "source_map_layout"),
+        (lambda m: _with(m, 0, 1, "_HUB"), "source_map_layout"),
+        (lambda m: _with(m, 9, 1, "V18_A/r1"), "source_map_layout"),  # both columns filled
+        (lambda m: _with(m, 9, 1, "V18_B/r1"), "source_map_layout"),  # the same one twice
         (lambda m: m[1:], "counts_mismatch"),  # a real trial without a recording
-        (lambda m: _with(m, 9, 1, "-"), "counts_mismatch"),  # a VCC fake without one
-        (lambda m: _with(m, 1, 1, "V18_A/r1"), "counts_mismatch"),  # a 2019 fake with one
+        (lambda m: _with(m, 9, 4, "-"), "counts_mismatch"),  # a VCC fake without one
+        (lambda m: _with(m, 1, 4, "V18_A/r1"), "counts_mismatch"),  # a 2019 fake with one
         (lambda m: _with(m, 0, 1, "V18_A/r1"), "recording_in_two_sources"),
         # As many recordings as expected, but one occurs on fakes only.
         (lambda m: _with(_with(m, 8, 1, "V18_B/r1"), 10, 1, "V18_B/r1"), "counts_mismatch"),
@@ -352,7 +401,7 @@ def test_a_wrong_file_map_is_refused(made, change, reason):
 
 def test_a_trial_in_two_maps_or_a_map_given_twice_is_refused(made):
     second = made.tmp / "map2.txt"
-    second.write_text("DF_E_000 x\n")
+    second.write_text(_map_text([["DF_E_000", "x", "-", "-", "-"]]))
     for path in (second, made.map_path):
         maps = [(made.map_path, LAYOUT), (path, LAYOUT)]
         _refused(made, "duplicate_map_entry", source_maps=maps)
