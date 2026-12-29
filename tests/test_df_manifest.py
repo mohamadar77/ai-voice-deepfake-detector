@@ -1,0 +1,619 @@
+"""Tests for the ASVspoof 2021 DF manifest builder.
+
+Everything is synthetic: metadata and file map rows made here, and tiny generated FLAC
+files. The codec, vocoder and recording names are examples, not the real release's.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import errno
+import hashlib
+import json
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import soundfile as sf
+from conftest import full_manifest_rows, manifest_row
+
+from voice_detector import df_manifest as df
+from voice_detector import manifest as mm
+from voice_detector import reservation
+from voice_detector.eval_preflight import check_declared_values, check_slices, check_tags
+from voice_detector.evaluation import BootstrapSpec, SliceDefinition
+from voice_detector.tags import clip_tags_sha256, read_clip_tags
+
+LAYOUT = df.SourceMapLayout(
+    n_fields=2, trial_field=0, recording_field=1, header_rows=0, delimiter=None
+)
+SPEAKERS = {
+    "asvspoof": ("LA_0201", "LA_0202"),
+    "vcc2018": ("V18_A", "V18_B"),
+    "vcc2020": ("V20_A", "V20_B"),
+}
+EXPECTED = df.DfExpectations(
+    metadata_rows=26,
+    clips={(source, label): 4 for source in SPEAKERS for label in ("bonafide", "spoof")},
+    clips_without_recording={("asvspoof", "spoof"): 4},
+    speakers=6,
+    vcc_speakers=4,
+    vcc_spoof_speakers=4,
+    vcc_recordings={"vcc2018": 2, "vcc2020": 2},
+    la_no_codec_clips={"bonafide": 2, "spoof": 2},
+    codecs=frozenset({"nocodec", "codec_a"}),
+    vocoders=frozenset({"class_a", "class_b"}),
+    bonafide_attack="-",
+    bonafide_vocoder="-",
+)
+
+
+def _metadata() -> tuple[list[list[str]], list[list[str]]]:
+    """Rows of the trial metadata and of the file map.
+
+    Every speaker has one real and one fake trial per codec. A converted voice comes
+    from the other speaker's recording; the fakes of the 2019 part have no recording.
+    """
+
+    trials: list[list[str]] = []
+    recordings: list[list[str]] = []
+    for source, speakers in SPEAKERS.items():
+        for speaker, other in (speakers, speakers[::-1]):
+            for codec, suffix in (("nocodec", "_HUB"), ("codec_a", "_SPO")):
+                for label in ("bonafide", "spoof"):
+                    fake = label == "spoof"
+                    clip_id = f"DF_E_{len(trials):03d}"
+                    attack = ("A07" if source == "asvspoof" else f"{source}_T1") if fake else "-"
+                    vocoder = ("class_a" if source == "asvspoof" else "class_b") if fake else "-"
+                    trials.append([
+                        speaker, clip_id, codec, source, attack, label, "notrim", "eval",
+                        vocoder, "-", "-", "-", "-",
+                    ])
+                    if source == "asvspoof":
+                        raw = "-" if fake else f"{speaker}/r1"
+                    else:
+                        raw = f"{other if fake else speaker}/r1{suffix}"
+                    recordings.append([clip_id, raw])
+    for subset, trim in (("progress", "notrim"), ("hidden", "trim")):
+        trials.append([
+            "V99", f"DF_{subset}", "other_codec", "other", "-", "bonafide", trim, subset,
+            "-", "-", "-", "-", "-",
+        ])
+    return trials, recordings
+
+
+def _write_flac(path: Path, *, rate: int = 16000, channels: int = 1, seed: int = 0) -> None:
+    samples = np.random.default_rng(seed).normal(0, 0.1, (rate // 4, channels))
+    sf.write(str(path), samples, rate, subtype="PCM_16", format="FLAC")
+
+
+@pytest.fixture
+def made(tmp_path: Path) -> SimpleNamespace:
+    """A complete synthetic input, and ``build`` to run the builder on it."""
+
+    trials, recordings = _metadata()
+    audio = tmp_path / "audio"
+    audio.mkdir()
+    for seed, row in enumerate(trials):
+        if row[7] == "eval":
+            _write_flac(audio / f"{row[1]}.flac", seed=seed)
+    _write_flac(audio / "DF_progress.flac")
+
+    spec = reservation.load_reservation_spec(
+        Path(__file__).parents[1] / "configs/dev_reservation.yaml"
+    )
+    second = manifest_row("LA_E_3", speaker_id="LA_0202", official_split="evaluation")
+    plan = reservation.plan_reservation([*full_manifest_rows(), second], spec)
+    la_rows = [{**row, "local_path": f"la/{row['clip_id']}.flac"} for row in plan.rows]
+    la_catalog = mm.write_manifest_sqlite(
+        la_rows,
+        tmp_path / "la.sqlite",
+        meta={"reservation_forced": "false", "dataset": "ASVspoof 2019 LA"},
+    )
+    out = tmp_path / "phase2" / "manifest"
+    metadata_path, map_path = tmp_path / "trial_metadata.txt", tmp_path / "map.txt"
+
+    def build(trials=trials, recordings=recordings, **changes):
+        metadata_path.write_text("".join(" ".join(row) + "\n" for row in trials))
+        map_path.write_text("".join(" ".join(row) + "\n" for row in recordings))
+        return df.build_df_manifest(**{
+            "metadata_path": metadata_path,
+            "source_maps": [(map_path, LAYOUT)],
+            "audio_dirs": [audio],
+            "la_catalog": la_catalog,
+            "la_manifest_hash": mm.compute_manifest_hash(la_rows),
+            "out_dir": out,
+            "expected": EXPECTED,
+            **changes,
+        })
+
+    return SimpleNamespace(
+        build=build, trials=trials, recordings=recordings, audio=audio, out=out,
+        la_rows=la_rows, la_catalog=la_catalog, tmp=tmp_path,
+        metadata_path=metadata_path, map_path=map_path,
+    )
+
+
+def _refused(made, reason: str, **build) -> dict:
+    """The build is refused with ``reason`` and leaves nothing behind."""
+
+    with pytest.raises(df.DfManifestRefused) as caught:
+        made.build(**build)
+    assert caught.value.reason == reason, caught.value
+    json.dumps(caught.value.details)  # the command prints them
+    assert not made.out.exists()
+    assert not made.out.parent.exists() or not list(made.out.parent.iterdir())
+    return caught.value.details
+
+
+def _with(rows: list[list[str]], index: int, field: int, value: str) -> list[list[str]]:
+    changed = [list(row) for row in rows]
+    changed[index][field] = value
+    return changed
+
+
+# --- a good build -----------------------------------------------------------
+
+
+def test_the_manifest_holds_la_development_and_the_df_eval_trials(made):
+    result = made.build()
+    rows, meta = mm.read_manifest_sqlite(made.out / "manifest.sqlite")
+    by_split = {split: [r for r in rows if r["official_split"] == split] for split in
+                ("train", "development", "evaluation")}
+
+    assert not by_split["train"]
+    wanted = [r for r in made.la_rows if r["official_split"] == "development"]
+    assert by_split["development"] == sorted(wanted, key=lambda r: r["clip_id"])
+    evaluation = {r["clip_id"]: r for r in by_split["evaluation"]}
+    assert set(evaluation) == {t[1] for t in made.trials if t[7] == "eval"}
+    assert all(r["development_role"] is None for r in evaluation.values())
+
+    fake = evaluation["DF_E_009"]  # V18_A's voice, converted from V18_B's recording
+    assert (fake["speaker_id"], fake["label"], fake["attack_id"], fake["source_id"]) == (
+        "V18_A", "spoof", "vcc2018_T1", "V18_B_r1",
+    )
+    path = made.audio / "DF_E_009.flac"
+    assert fake["checksum_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert (fake["duration_seconds"], fake["sample_rate_hz"], fake["channels"]) == (0.25, 16000, 1)
+    assert fake["local_path"] == str(path.resolve())
+
+    assert result["manifest_hash"] == meta["manifest_hash"] == mm.compute_manifest_hash(rows)
+    assert result["total_clips"] == len(rows) == int(meta["total_clips"])
+    assert meta["reservation_forced"] == "false"
+    assert "2021 DF" in meta["dataset"]
+    assert result["df_counts"]["rows_left_out"] == {"hidden/trim": 1, "progress/notrim": 1}
+    summary = (made.out / "manifest_summary.json").read_text()
+    assert summary == meta["summary_json"]
+    assert json.loads(summary)["clip_tags_sha256"] == result["clip_tags_sha256"]
+    assert str(made.tmp) not in (made.out / "manifest.csv").read_text()
+
+
+def test_df_audio_paths_do_not_depend_on_the_la_root(made, monkeypatch):
+    monkeypatch.setenv(mm.LA_ROOT_ENV_VAR, "/somewhere/LA")
+    made.build()
+    rows, _ = mm.read_manifest_sqlite(made.out / "manifest.sqlite")
+    paths = {r["clip_id"]: mm.resolve_local_path(r["local_path"]) for r in rows}
+    assert paths["DF_E_000"].is_file()
+    assert paths["LA_0001_D_B0"] == Path("/somewhere/LA/la/LA_0001_D_B0.flac")
+
+
+def test_the_tags_pass_the_checks_of_the_evaluation_commands(made):
+    result = made.build()
+    catalog = made.out / "manifest.sqlite"
+    rows, _ = mm.read_manifest_sqlite(catalog)
+    tags = read_clip_tags(catalog)
+
+    check_tags(rows, tags, result["clip_tags_sha256"])
+    check_declared_values(
+        {"clip_tags": {"values": {
+            "source": list(SPEAKERS),
+            "codec": sorted(EXPECTED.codecs),
+            "vocoder": sorted(EXPECTED.vocoders),
+        }}},
+        tags,
+    )
+    filters = {
+        "vcc": {"where": {"source": ["vcc2018", "vcc2020"]}},
+        "la_nocodec": {"where": {"source": ["asvspoof"], "codec": ["nocodec"]}},
+        "class_b": {"spoof_where": {"vocoder": ["class_b"]}},
+    }
+    counts = check_slices(
+        [SliceDefinition(name, "", f, "", "evaluation") for name, f in filters.items()],
+        "vcc",
+        BootstrapSpec(0.95, 50, 1, "speaker_id", "percentile"),
+        rows,
+        tags,
+    )
+    assert (counts["vcc"]["n_bonafide"], counts["vcc"]["n_spoof"]) == (8, 8)
+    assert counts["vcc"]["n_source_recordings"] == 4
+    assert counts["la_nocodec"]["n_clips_without_source_recording"] == 2
+    assert counts["class_b"]["n_spoof"] == 8
+
+
+def test_a_missing_value_is_null_in_the_tags(made):
+    made.build()
+    conn = sqlite3.connect(made.out / "manifest.sqlite")
+    query = "SELECT attack_id, vocoder, source_recording FROM clip_tags WHERE clip_id = ?"
+    assert conn.execute(query, ("DF_E_000",)).fetchone() == (None, None, "LA_0201_r1")
+    assert conn.execute(query, ("DF_E_001",)).fetchone() == ("A07", "class_a", None)
+    conn.close()
+
+
+def test_the_output_does_not_depend_on_the_order_of_the_inputs(made):
+    first = made.build()
+    second = made.build(
+        trials=made.trials[::-1], recordings=made.recordings[::-1], out_dir=made.tmp / "again"
+    )
+    for name in ("manifest_hash", "clip_tags_sha256", "df_counts"):
+        assert first[name] == second[name]
+    csv = [(d / "manifest.csv").read_bytes() for d in (made.out, made.tmp / "again")]
+    assert csv[0] == csv[1]
+    # The hash covers the tags and nothing else.
+    changed = read_clip_tags(made.out / "manifest.sqlite")
+    changed["DF_E_009"] = dataclasses.replace(changed["DF_E_009"], codec="nocodec_2")
+    assert clip_tags_sha256(changed) != first["clip_tags_sha256"]
+
+
+def test_several_maps_with_their_own_layouts_and_audio_folders(made):
+    second_dir = made.tmp / "part2"
+    second_dir.mkdir()
+    second_map = second_dir / made.map_path.name  # the same file name in another folder
+    (made.audio / "DF_E_005.flac").rename(second_dir / "DF_E_005.flac")
+    second_map.write_text(
+        "recording,trial\n" + "".join(f"{b},{a}\n" for a, b in made.recordings[8:])
+    )
+    layout = df.SourceMapLayout(2, trial_field=1, recording_field=0, header_rows=1, delimiter=",")
+    made.build(
+        recordings=made.recordings[:8],
+        source_maps=[(made.map_path, LAYOUT), (second_map, layout)],
+        audio_dirs=[made.audio, second_dir],
+    )
+    assert len(read_clip_tags(made.out / "manifest.sqlite")) == 24
+    summary = json.loads((made.out / "manifest_summary.json").read_text())
+    assert {m["sha256"] for m in summary["df_source_maps"]} == {
+        mm.file_checksum(made.map_path), mm.file_checksum(second_map)
+    }
+
+
+def test_bona_fide_trials_may_carry_another_placeholder(made):
+    trials = [list(row) for row in made.trials]
+    for row in trials:
+        if row[5] == "bonafide":
+            row[4], row[8] = "real", "natural"
+    expected = dataclasses.replace(EXPECTED, bonafide_attack="real", bonafide_vocoder="natural")
+    changed = made.build(trials=trials, expected=expected, out_dir=made.tmp / "other")
+    assert changed["clip_tags_sha256"] == made.build()["clip_tags_sha256"]
+    # A fake is never without an attack, whatever the real ones carry.
+    details = _refused_again(made, trials=_with(trials, 1, 4, "-"), expected=expected)
+    assert details["attack"] == "-"
+
+
+def _refused_again(made, **build) -> dict:
+    with pytest.raises(df.DfManifestRefused, match="attack_label_conflict") as caught:
+        made.build(out_dir=made.tmp / "third", **build)
+    return caught.value.details
+
+
+def test_absent_map_entries_and_repeated_audio_are_reported(made):
+    (made.audio / "DF_E_001.flac").write_bytes((made.audio / "DF_E_000.flac").read_bytes())
+    fakes = {row[1] for row in made.trials if row[3] == "asvspoof" and row[5] == "spoof"}
+    result = made.build(recordings=[row for row in made.recordings if row[0] not in fakes])
+    assert result["df_counts"]["clips_absent_from_map"] == 4
+    summary = json.loads((made.out / "manifest_summary.json").read_text())
+    assert summary["df_repeated_audio"] == 1
+
+
+# --- the file map -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("a/b", "a_b"),
+        ("a/b_HUB", "a_b"),
+        ("a_b_SPO", "a_b"),
+        ("a_HUB_b", "a_HUB_b"),
+        ("a_SPO_HUB", "a_SPO"),
+        ("-", None),
+    ],
+)
+def test_a_recording_has_one_spelling(raw, expected):
+    assert df.normalize_recording(raw) == expected
+
+
+def test_the_caller_states_the_map_layout():
+    layout = df.SourceMapLayout(3, trial_field=2, recording_field=0, header_rows=1, delimiter=",")
+    text = "recording,x,trial\nr/1_HUB, y ,DF_1\n\n-,y,DF_2\n"
+    assert df.parse_source_map(text, layout, "m") == {"DF_1": "r_1", "DF_2": None}
+    for wrong in ((2, 0, 0, 0, None), (2, 0, 2, 0, None), (2, -1, 0, 0, None), (2, 0, 1, -1, None)):
+        with pytest.raises(ValueError):
+            df.SourceMapLayout(*wrong)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda m: [*m, ["DF_E_000", "x"]], "duplicate_map_entry"),
+        (lambda m: [["DF_E_000"], *m[1:]], "source_map_layout"),
+        (lambda m: [["DF_E_000", "_HUB"], *m[1:]], "source_map_layout"),
+        (lambda m: m[1:], "counts_mismatch"),  # a real trial without a recording
+        (lambda m: _with(m, 9, 1, "-"), "counts_mismatch"),  # a VCC fake without one
+        (lambda m: _with(m, 1, 1, "V18_A/r1"), "counts_mismatch"),  # a 2019 fake with one
+        (lambda m: _with(m, 0, 1, "V18_A/r1"), "recording_in_two_sources"),
+        # As many recordings as expected, but one occurs on fakes only.
+        (lambda m: _with(_with(m, 8, 1, "V18_B/r1"), 10, 1, "V18_B/r1"), "counts_mismatch"),
+    ],
+)
+def test_a_wrong_file_map_is_refused(made, change, reason):
+    _refused(made, reason, recordings=change(made.recordings))
+
+
+def test_a_trial_in_two_maps_or_a_map_given_twice_is_refused(made):
+    second = made.tmp / "map2.txt"
+    second.write_text("DF_E_000 x\n")
+    for path in (second, made.map_path):
+        maps = [(made.map_path, LAYOUT), (path, LAYOUT)]
+        _refused(made, "duplicate_map_entry", source_maps=maps)
+
+
+# --- the trial metadata -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda t: [t[0][:12], *t[1:]], "metadata_layout"),
+        (lambda t: [[*t[0], "x"], *t[1:]], "metadata_layout"),
+        (lambda t: [*t, t[0]], "duplicate_trial"),
+        (lambda t: _with(t, 24, 1, "DF_E_000"), "duplicate_trial"),  # in another subset
+        (lambda t: _with(t, 0, 7, "Eval"), "unknown_value"),
+        (lambda t: _with(t, 0, 3, "vcc2022"), "unknown_value"),
+        (lambda t: _with(t, 0, 2, "codec_b"), "unknown_value"),
+        (lambda t: _with(t, 1, 8, "class_c"), "unknown_value"),
+        (lambda t: _with(t, 1, 8, "-"), "unknown_value"),  # a fake without a vocoder class
+        (lambda t: _with(t, 0, 8, "class_a"), "unknown_value"),  # a real one with a class
+        (lambda t: _with(t, 0, 5, "genuine"), "unknown_value"),
+        (lambda t: _with(t, 0, 4, "A07"), "attack_label_conflict"),
+        (lambda t: _with(t, 1, 4, "-"), "attack_label_conflict"),
+        (lambda t: _with(t, 0, 0, "-"), "speaker_missing"),
+        (lambda t: _with(t, 0, 6, "trim"), "counts_mismatch"),  # left out, so one too few
+        (lambda t: t[1:], "counts_mismatch"),
+        (lambda t: t[:-1], "counts_mismatch"),
+        (lambda t: _with(t, 0, 0, "LA_0203"), "counts_mismatch"),
+    ],
+)
+def test_wrong_trial_metadata_is_refused(made, change, reason):
+    _refused(made, reason, trials=change(made.trials))
+
+
+@pytest.mark.parametrize(
+    "field",
+    [f.name for f in dataclasses.fields(df.DfExpectations) if f.type != "str"],
+)
+def test_every_expected_count_is_checked(made, field):
+    value = getattr(EXPECTED, field)
+    if isinstance(value, int):
+        wrong = value + 1
+    elif isinstance(value, frozenset):
+        wrong = value | {"not_present"}
+    else:
+        first = next(iter(value))
+        wrong = {**value, first: value[first] + 1}
+    details = _refused(
+        made, "counts_mismatch", expected=dataclasses.replace(EXPECTED, **{field: wrong})
+    )
+    assert field in details
+
+
+def test_the_metadata_can_be_checked_without_audio(made):
+    made.build()
+    checked = df.load_df_trials(made.metadata_path, [(made.map_path, LAYOUT)], EXPECTED)
+    assert len(checked.trials) == 24
+    assert checked.counts["clips"]["vcc2018/spoof"] == 4
+    assert checked.metadata_sha256 == mm.file_checksum(made.metadata_path)
+    assert checked.source_maps == (
+        {"file": "map.txt", "sha256": mm.file_checksum(made.map_path)},
+    )
+
+
+def test_the_real_release_needs_its_codec_and_vocoder_names():
+    codecs = ["nocodec", *(f"c{i}" for i in range(8))]
+    vocoders = [f"v{i}" for i in range(5)]
+    real = {"bonafide_attack": "-", "bonafide_vocoder": "x"}
+    # Plan section 6. A typo in the module would look like a fault of the real files.
+    assert df.expected_df_eval(codecs, vocoders, **real) == df.DfExpectations(
+        metadata_rows=611829,
+        clips={
+            ("asvspoof", "bonafide"): 7939,
+            ("asvspoof", "spoof"): 73856,
+            ("vcc2018", "bonafide"): 3780,
+            ("vcc2018", "spoof"): 182403,
+            ("vcc2020", "bonafide"): 3150,
+            ("vcc2020", "spoof"): 262800,
+        },
+        clips_without_recording={("asvspoof", "spoof"): 56997},
+        speakers=93,
+        vcc_speakers=26,
+        vcc_spoof_speakers=14,
+        vcc_recordings={"vcc2018": 420, "vcc2020": 350},
+        la_no_codec_clips={"bonafide": 386, "spoof": 3453},
+        codecs=frozenset(codecs),
+        vocoders=frozenset(vocoders),
+        **real,
+    )
+    for wrong in ((codecs[:8], vocoders), (codecs, vocoders[:4]), (["c8", *codecs[1:]], vocoders)):
+        with pytest.raises(ValueError, match="9 codec"):
+            df.expected_df_eval(*wrong, **real)
+
+
+# --- the LA manifest --------------------------------------------------------
+
+
+def _la(made, change) -> dict:
+    """Builder arguments for an LA manifest with changed rows and a matching hash."""
+
+    rows = [change(dict(row)) for row in made.la_rows]
+    catalog = mm.write_manifest_sqlite(rows, made.tmp / "la2.sqlite")
+    return {"la_catalog": catalog, "la_manifest_hash": mm.compute_manifest_hash(rows)}
+
+
+def _split(split: str, **fields):
+    return lambda row: {**row, **fields} if row["official_split"] == split else row
+
+
+def _dev(**fields):
+    return _split("development", **fields)
+
+
+def test_another_la_manifest_is_refused(made):
+    details = _refused(made, "la_manifest_hash_mismatch", la_manifest_hash="0" * 64)
+    assert details["got"] == mm.compute_manifest_hash(made.la_rows)
+    _refused(made, "la_catalog_not_found", la_catalog=made.tmp / "none.sqlite")
+    text, empty = made.tmp / "text.sqlite", made.tmp / "empty.sqlite"
+    text.write_text("not a database, but long enough to be read as a broken one" * 20)
+    sqlite3.connect(empty).close()
+    empty.touch()
+    for catalog in (text, empty):
+        _refused(made, "la_catalog_invalid", la_catalog=catalog)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (_dev(development_role=None), "la_rows_incomplete"),
+        (_dev(speaker_id=None), "la_rows_incomplete"),
+        (_dev(local_path=None), "la_rows_incomplete"),
+        (_dev(official_split="train", development_role=None), "la_development_empty"),
+        (_dev(duration_seconds=0), "la_rows_invalid"),
+        (_dev(speaker_id="V18_A"), "speaker_overlap"),
+        (_split("train", speaker_id="V18_A"), "speaker_overlap"),
+        (_split("train", speaker_id=None), "la_speakers_unknown"),
+        (_split("train", official_split="evaluation"), "la_speakers_unknown"),
+        (_split("evaluation", speaker_id="LA_0201"), "la_speaker_not_in_evaluation"),
+        (
+            lambda r: {**r, "clip_id": "DF_E_000"} if r["clip_id"] == "LA_0001_D_B0" else r,
+            "clip_id_overlap",
+        ),
+    ],
+)
+def test_unusable_la_rows_are_refused_before_audio_is_read(made, change, reason, monkeypatch):
+    monkeypatch.setattr(df, "_find_audio", None)
+    _refused(made, reason, **_la(made, change))
+
+
+# --- the audio --------------------------------------------------------------
+
+
+def _cut(path: Path) -> None:
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 2])
+
+
+def _damage(path: Path) -> None:
+    """The header stays good, so only a full decode finds it."""
+
+    data = bytearray(path.read_bytes())
+    middle = len(data) // 2
+    data[middle : middle + 50] = bytes(50)
+    path.write_bytes(bytes(data))
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        _cut,
+        _damage,
+        lambda path: path.write_bytes(b""),
+        lambda path: path.write_bytes(b"not audio"),
+        lambda path: _write_flac(path, rate=8000),
+        lambda path: _write_flac(path, channels=2),
+        lambda path: sf.write(str(path), np.zeros(0), 16000, format="FLAC"),
+    ],
+    ids=["cut", "damaged", "empty_file", "not_audio", "8_kHz", "stereo", "no_samples"],
+)
+def test_bad_audio_is_refused(made, spoil):
+    names = [f"DF_E_{i:03d}" for i in range(3, 10)]
+    for name in names:
+        spoil(made.audio / f"{name}.flac")
+    details = _refused(made, "audio_unreadable")
+    assert details["n"] == 7
+    assert [text.split(":")[0] for text in details["files"]] == names  # every one of them
+
+
+def test_missing_or_repeated_audio_is_refused(made):
+    copy = made.tmp / "copy"
+    copy.mkdir()
+    _write_flac(copy / "DF_E_001.flac")
+    assert _refused(made, "audio_found_twice", audio_dirs=[made.audio, copy])["n"] == 1
+    _refused(made, "audio_dir_not_found", audio_dirs=[made.tmp / "none"])
+    (made.audio / "DF_E_001.flac").unlink()
+    assert _refused(made, "audio_missing")["examples"] == ["DF_E_001"]
+
+
+# --- the output -------------------------------------------------------------
+
+
+def test_an_existing_output_is_refused_and_kept(made):
+    made.build()
+    before = {p.name: p.read_bytes() for p in made.out.iterdir()}
+    with pytest.raises(df.DfManifestRefused, match="output_exists"):
+        made.build()
+    assert {p.name: p.read_bytes() for p in made.out.iterdir()} == before
+    assert list(made.out.parent.iterdir()) == [made.out]
+
+
+def test_an_output_that_appears_during_the_build_is_kept(made, monkeypatch):
+    def write(rows, path):
+        made.out.mkdir()
+        (made.out / "manifest.sqlite").write_text("another build")
+        return path
+
+    monkeypatch.setattr(df, "write_manifest_csv", write)
+    with pytest.raises(df.DfManifestRefused, match="output_exists"):
+        made.build()
+    assert [p.name for p in made.out.iterdir()] == ["manifest.sqlite"]
+    assert list(made.out.parent.iterdir()) == [made.out]
+
+
+@pytest.mark.parametrize("step", ["write_clip_tags", "write_manifest_csv", "read_clip_tags"])
+def test_a_build_that_fails_while_writing_leaves_nothing(made, monkeypatch, step):
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(df, step, fail)
+    with pytest.raises(OSError, match="disk full"):
+        made.build()
+    assert not list(made.out.parent.iterdir())
+
+
+def test_what_was_written_is_checked_before_it_is_published(made, monkeypatch):
+    write_rows, write_tags = df.write_manifest_sqlite, df.write_clip_tags
+    monkeypatch.setattr(
+        df, "write_manifest_sqlite", lambda rows, *a, **k: write_rows(rows[1:], *a, **k)
+    )
+    _refused(made, "self_check_failed")
+    monkeypatch.setattr(df, "write_manifest_sqlite", write_rows)
+    monkeypatch.setattr(
+        df, "write_clip_tags", lambda path, tags: write_tags(path, dict(list(tags.items())[1:]))
+    )
+    _refused(made, "self_check_failed")
+
+
+def test_a_failed_move_is_not_reported_as_an_existing_output(made, monkeypatch):
+    def replace(self, target):
+        raise OSError(errno.EXDEV, "another device")
+
+    monkeypatch.setattr(Path, "replace", replace)
+    with pytest.raises(OSError, match="another device"):
+        made.build()
+    assert not list(made.out.parent.iterdir())
+
+
+def test_missing_inputs_are_refused(made):
+    _refused(made, "input_not_found", metadata_path=made.tmp / "none.txt")
+    _refused(made, "input_not_found", source_maps=[(made.tmp / "none.txt", LAYOUT)])
+    binary = made.tmp / "keys.tar.gz"
+    binary.write_bytes(b"\x1f\x8b\xff\xfe")
+    _refused(made, "input_not_text", metadata_path=binary)

@@ -135,8 +135,9 @@ Contents: `ASVspoof2019_LA_train`, `ASVspoof2019_LA_dev`, `ASVspoof2019_LA_eval`
   recordings, so `source_id` is null and the bootstrap resamples by `speaker_id` (67
   evaluation speakers). *Corrected 2026-12-16:* earlier versions said no mapping is
   published. The organizers list file maps to VCTK, VCC2018 and VCC2020 on the
-  [ASVspoof 2021 page](https://www.asvspoof.org/index2021.html); their contents have not
-  been checked (deviation D2). Cross-collection overlap work is Phase 2.
+  [ASVspoof 2021 page](https://www.asvspoof.org/index2021.html); Phase 1 did not check
+  their contents (deviation D2). They were first read on 24 December 2026, for the DF
+  transfer test below. Cross-collection overlap work is Phase 2.
 - **Exact duplicates: none.** On 16 December 2026 all 121,461 SHA-256 checksums in the
   manifest were found to be different, so no two files are byte-identical, within or
   across partitions. The same audio encoded differently would not be found this way.
@@ -190,6 +191,64 @@ Limits:
   (25.00% to 35.17%).
 
 The per-clip table, the scores and the figures stay local.
+
+## ASVspoof 2021 DF: transfer test data (Phase 2)
+
+Status (29 December 2026): the builder is written and tested on synthetic data only. No
+DF audio has been downloaded and no DF manifest exists. The metadata was downloaded and
+read on 24 December and the copies were lost the next day, so it has to be fetched again.
+
+| Item | Source | Size | Fingerprint | Stated licence |
+| --- | --- | --- | --- | --- |
+| Keys, `DF-keys-full.tar.gz` | [asvspoof.org](https://www.asvspoof.org/asvspoof2021/DF-keys-full.tar.gz) | 25,985,925 bytes | MD5 `dabbc5628de4fcef53036c99ac7ab93a`; SHA-256 `426f93e1cdaf507bf36c355c00c0567137ba1fe8bc177b17281eeae6f4d870a6` | ODC-By (ASVspoof 2021 page) |
+| File map to VCTK, VCC 2018 and VCC 2020 | [ASVspoof 2021 page](https://www.asvspoof.org/index2021.html) | 16,862,221 bytes | SHA-256 `a4188df4be1157cd242c6f176d416e59b53086e168de9926b629d4e1d9edfa92` | ODC-By |
+| Audio | [Zenodo record 4835108](https://zenodo.org/records/4835108) | 34.5 GB | Not downloaded | ODbL 1.0 |
+
+The licences of the VCC source recordings have not been checked. No audio is
+redistributed.
+
+`src/voice_detector/df_manifest.py` builds one combined manifest in the schema below:
+
+- **Rows.** The ASVspoof 2019 LA development rows, copied unchanged from an LA manifest
+  whose hash is checked, and one `evaluation` row for every DF trial of subset `eval`
+  marked `notrim`. DF trials are never training or development rows. The `progress` and
+  `hidden` subsets are left out and counted.
+- **`source_id`.** The recording named by the file map, spelt one way: `/` becomes `_`,
+  and a final `_HUB` or `_SPO` is dropped. Text-to-speech trials of the 2019 part have
+  none, so theirs is null.
+- **`speaker_id`.** For converted speech this is the target speaker.
+- **`local_path`.** Absolute for DF clips, because a relative path is read under
+  `VOICE_DETECTOR_LA_ROOT`. The LA rows keep their relative paths.
+- **`clip_tags`.** One row per evaluation clip with its source, codec, vocoder and
+  source recording, as [`pipeline.md`](pipeline.md) requires for tag slices.
+
+It refuses, and leaves no output, when a count differs from the real release (below), a
+value is unknown, a trial, map entry or audio file is repeated, an audio file is missing,
+a DF speaker is an LA training or development speaker, a 2019 speaker is not an LA
+evaluation speaker, a recording occurs in two sources, or the output folder is not empty.
+A trial that is absent from the file map counts as one without a recording, so the counts
+catch a missing entry only where a recording is expected; the summary gives the number of
+absent trials. Every DF file is decoded in full with the scoring decoder and must be
+16 kHz mono.
+
+Not recorded in that first reading, and to be checked against the real files before a
+build: the layout of the file map, the names of the nine codec conditions and five vocoder
+classes, what bona fide trials hold in the attack and vocoder fields, and the layout of the
+audio archives. The caller states the first three. Verify the downloads against the
+fingerprints above before unpacking them, then record the SHA-256 of the unpacked text
+files here: the builder stores those, and they have no reference value yet.
+
+Counts read from the keys and file map on 24 December 2026: 611,829 metadata rows, of
+which 533,928 are `eval` trials (all `notrim`) from 93 speakers.
+
+| Source | Bona fide | Spoof | Source recordings |
+| --- | --- | --- | --- |
+| 2019 LA (`asvspoof`) | 7,939 | 73,856, of which 56,997 without a recording | Number not recorded |
+| VCC 2018 | 3,780 | 182,403 | 420 |
+| VCC 2020 | 3,150 | 262,800 | 350 |
+
+The VCC part has 26 speakers, of which 14 occur on fakes. Only the VCC part is new
+evidence: the 2019 part reuses recordings of the ASVspoof 2019 LA evaluation partition.
 
 ## Primary data contract
 
