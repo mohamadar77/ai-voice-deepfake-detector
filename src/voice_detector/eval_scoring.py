@@ -1095,6 +1095,39 @@ class ParityTolerances:
             raise ScoringPreflightError(f"dev_parity section is missing {exc}") from exc
 
 
+def compare_with_recorded(
+    got: Mapping[str, Any], expected: Mapping[str, Any], tolerances: ParityTolerances
+) -> dict[str, Any]:
+    """One candidate's parity entry: fresh metrics against the metrics its run recorded.
+
+    Both sides are ``ClipMetrics.as_dict()`` at the same threshold. A missing
+    ``expected`` is a failure, never a pass.
+    """
+
+    if not expected:
+        return {"checked": False, "within_tolerance": False}
+    confusion_delta = {
+        key: int(got["confusion"][key]) - int(expected["confusion"][key])
+        for key in ("tn", "fp", "fn", "tp")
+    }
+    auc_delta = abs(got["roc_auc"] - expected["roc_auc"])
+    eer_delta = abs(got["eer"] - expected["eer"])
+    return {
+        "checked": True,
+        "n_clips": [got["n_clips"], expected["n_clips"]],
+        "roc_auc_abs_delta": auc_delta,
+        "eer_abs_delta": eer_delta,
+        "confusion_delta": confusion_delta,
+        "within_tolerance": bool(
+            got["n_clips"] == expected["n_clips"]
+            and auc_delta <= tolerances.roc_auc_abs
+            and eer_delta <= tolerances.eer_abs
+            and sum(abs(v) for v in confusion_delta.values())
+            <= tolerances.max_abs_confusion_delta_total
+        ),
+    }
+
+
 def dev_parity(
     store_path: Path,
     bundle_root: Path,
@@ -1132,26 +1165,7 @@ def dev_parity(
             threshold=descriptor.threshold,
             score_direction=SCORE_DIRECTION,
         ).as_dict()
-        confusion_delta = {
-            key: int(got["confusion"][key]) - int(expected["confusion"][key])
-            for key in ("tn", "fp", "fn", "tp")
-        }
-        auc_delta = abs(got["roc_auc"] - expected["roc_auc"])
-        eer_delta = abs(got["eer"] - expected["eer"])
-        report[candidate_id] = {
-            "checked": True,
-            "n_clips": [got["n_clips"], expected["n_clips"]],
-            "roc_auc_abs_delta": auc_delta,
-            "eer_abs_delta": eer_delta,
-            "confusion_delta": confusion_delta,
-            "within_tolerance": bool(
-                got["n_clips"] == expected["n_clips"]
-                and auc_delta <= tolerances.roc_auc_abs
-                and eer_delta <= tolerances.eer_abs
-                and sum(abs(v) for v in confusion_delta.values())
-                <= tolerances.max_abs_confusion_delta_total
-            ),
-        }
+        report[candidate_id] = compare_with_recorded(got, expected, tolerances)
     return report
 
 

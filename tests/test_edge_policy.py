@@ -92,7 +92,7 @@ def test_another_sample_rate_is_refused():
 @pytest.mark.parametrize(
     "old, new, message",
     [
-        ("silence-probes-v1", "silence-probes-v2", "version"),
+        ("silence-probes-v2", "silence-probes-v1", "v1 predates probe-dev"),
         ("seed: 20261228", "seed: 1.5", "seed must be an integer"),
         ("seed: 20261228", "seed: 20261228\nseed: 7", "duplicate key"),
         ('declared_on: "2026-12-28"\n', "", "exactly these keys"),

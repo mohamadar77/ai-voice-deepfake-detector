@@ -23,8 +23,47 @@ import numpy as np
 
 from voice_detector.augmentation import derive_clip_seed
 
-PROBES_VERSION = "silence-probes-v1"
+PROBES_VERSION = "silence-probes-v2"
+# Versions this loader knows and refuses, with what to do instead.
+LEGACY_VERSIONS = {
+    "silence-probes-v1": "v1 predates probe-dev; rewrite the file as silence-probes-v2 "
+    "(configs/silence/probes.yaml shows every key)",
+}
 LABELS = ("bonafide", "spoof")
+_EDGE_KEYS = (
+    "version",
+    "declared_on",
+    "sample_rate_hz",
+    "seed",
+    "cut",
+    "pool",
+    "crossfade_seconds",
+    "add_seconds",
+)
+# Top-level sections that ``voice_detector.silence_probes`` reads and validates.
+# This module only requires that they are there, so no key goes unchecked.
+ANALYSIS_KEYS = (
+    "conditions",
+    "subset",
+    "donors",
+    "trims",
+    "column_split",
+    "silent_last_window",
+    "operating_point",
+    "bootstrap",
+    "readings",
+)
+
+
+class ProbeSettingsVersionError(ValueError):
+    """The settings file has another schema version; ``hint`` says what to do."""
+
+    def __init__(self, found: Any) -> None:
+        self.found = found
+        self.hint = LEGACY_VERSIONS.get(str(found), f"the version must be {PROBES_VERSION}")
+        super().__init__(
+            f"probe settings version is {found!r}, not {PROBES_VERSION}: {self.hint}"
+        )
 
 
 @dataclass(frozen=True)
@@ -67,19 +106,12 @@ def load_edge_settings(path: Path, *, sample_rate_hz: int) -> EdgeSettings:
     from voice_detector.evaluation import load_evaluation_spec
 
     raw = load_evaluation_spec(Path(path))
-    keys = (
-        "version",
-        "declared_on",
-        "sample_rate_hz",
-        "seed",
-        "cut",
-        "pool",
-        "crossfade_seconds",
-        "add_seconds",
-    )
-    top = _section(raw, "probe settings", keys)
-    if top["version"] != PROBES_VERSION:
-        raise ValueError(f"probe settings version must be {PROBES_VERSION}")
+    # The version first, so an old file gets the version error and not a key list.
+    if not isinstance(raw, dict):
+        raise ValueError("probe settings must be a mapping")
+    if raw.get("version") != PROBES_VERSION:
+        raise ProbeSettingsVersionError(raw.get("version"))
+    top = _section(raw, "probe settings", _EDGE_KEYS + ANALYSIS_KEYS)
     if _integer(top, "sample_rate_hz") != sample_rate_hz:
         raise ValueError(
             f"probe settings are for {top['sample_rate_hz']} Hz, not {sample_rate_hz} Hz"
@@ -198,7 +230,14 @@ def join(parts: Sequence[np.ndarray], fade: int) -> np.ndarray:
 class RoomTonePool:
     """Non-speech segments to fill edges with, at the level they were recorded."""
 
-    def __init__(self, segments: Sequence[np.ndarray], *, sha256: str, fade: int) -> None:
+    def __init__(
+        self,
+        segments: Sequence[np.ndarray],
+        *,
+        sha256: str,
+        fade: int,
+        provenance: Mapping[str, Any] | None = None,
+    ) -> None:
         if not segments:
             raise ValueError("the room-tone pool is empty")
         if min(segment.size for segment in segments) <= 2 * fade:
@@ -206,6 +245,8 @@ class RoomTonePool:
         self._segments = tuple(segments)
         self._fade = fade
         self.sha256 = sha256
+        # What the pool was cut from, as counts and lengths only (no clip IDs).
+        self.provenance = dict(provenance or {})
 
     def __len__(self) -> int:
         return len(self._segments)
@@ -254,6 +295,7 @@ def build_room_tone_pool(
         f"{settings.min_segment_seconds}".encode()
     )
     segments: list[np.ndarray] = []
+    sources: list[tuple[str, str]] = []
     for row in ordered:
         try:
             cut = cut_edges(load(row), settings)
@@ -272,9 +314,40 @@ def build_room_tone_pool(
             digest.update(f"|{row['clip_id']}|{side}|{segment.size}|".encode())
             digest.update(segment.astype("<f4").tobytes())
             segments.append(segment)
+            sources.append((str(row.get("attack_id") or "bonafide"), side))
     return RoomTonePool(
-        segments, sha256=digest.hexdigest(), fade=settings.samples(settings.crossfade_seconds)
+        segments,
+        sha256=digest.hexdigest(),
+        fade=settings.samples(settings.crossfade_seconds),
+        provenance=_pool_provenance(label, segments, sources, settings.sample_rate_hz),
     )
+
+
+def _pool_provenance(
+    label: str,
+    segments: Sequence[np.ndarray],
+    sources: Sequence[tuple[str, str]],
+    sample_rate_hz: int,
+) -> dict[str, Any]:
+    """Segment counts per attack and side, and segment-length quantiles in seconds."""
+
+    counts: dict[str, dict[str, int]] = {}
+    for group, side in sources:
+        per_side = counts.setdefault(group, {"lead": 0, "trail": 0})
+        per_side[side] += 1
+    seconds = np.array([segment.size for segment in segments], dtype=np.float64) / sample_rate_hz
+    quantiles = (0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0)
+    return {
+        "label": label,
+        "n_segments": len(segments),
+        "segments_per_group_and_side": dict(sorted(counts.items())),
+        "segment_seconds_quantiles": {
+            f"q{int(q * 100):02d}": round(float(np.quantile(seconds, q)), 4) for q in quantiles
+        }
+        if seconds.size
+        else {},
+        "total_seconds": round(float(seconds.sum()), 3),
+    }
 
 
 def _require_unique(rows: Sequence[Mapping[str, Any]]) -> None:
