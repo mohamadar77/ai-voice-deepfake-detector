@@ -135,8 +135,9 @@ Contents: `ASVspoof2019_LA_train`, `ASVspoof2019_LA_dev`, `ASVspoof2019_LA_eval`
   recordings, so `source_id` is null and the bootstrap resamples by `speaker_id` (67
   evaluation speakers). *Corrected 2026-12-16:* earlier versions said no mapping is
   published. The organizers list file maps to VCTK, VCC2018 and VCC2020 on the
-  [ASVspoof 2021 page](https://www.asvspoof.org/index2021.html); their contents have not
-  been checked (deviation D2). Cross-collection overlap work is Phase 2.
+  [ASVspoof 2021 page](https://www.asvspoof.org/index2021.html); Phase 1 did not check
+  their contents (deviation D2). They were first read on 24 December 2026, for the DF
+  transfer test below. Cross-collection overlap work is Phase 2.
 - **Exact duplicates: none.** On 16 December 2026 all 121,461 SHA-256 checksums in the
   manifest were found to be different, so no two files are byte-identical, within or
   across partitions. The same audio encoded differently would not be found this way.
@@ -190,6 +191,83 @@ Limits:
   (25.00% to 35.17%).
 
 The per-clip table, the scores and the figures stay local.
+
+## ASVspoof 2021 DF: transfer test data (Phase 2)
+
+Status (29 December 2026): the builder is written and tested on synthetic data, and its
+metadata check (`load_df_trials`) passes on the real keys and file map. No DF audio has been
+downloaded and no DF manifest exists. The metadata was first read on 24 December and
+downloaded again on 29 December, with the same fingerprints.
+
+| Item | Source | Size | Fingerprint | Stated licence |
+| --- | --- | --- | --- | --- |
+| Keys, `DF-keys-full.tar.gz` | [asvspoof.org](https://www.asvspoof.org/asvspoof2021/DF-keys-full.tar.gz) | 25,985,925 bytes | MD5 `dabbc5628de4fcef53036c99ac7ab93a`; SHA-256 `426f93e1cdaf507bf36c355c00c0567137ba1fe8bc177b17281eeae6f4d870a6` | ODC-By (ASVspoof 2021 page) |
+| File map to VCTK, VCC 2018 and VCC 2020, `ASVspoof2019_2021_VCTK_VCC_MetaInfo.tar.gz` | [ASVspoof 2021 page](https://www.asvspoof.org/index2021.html) | 16,862,221 bytes | SHA-256 `a4188df4be1157cd242c6f176d416e59b53086e168de9926b629d4e1d9edfa92` | ODC-By |
+| Audio | [Zenodo record 4835108](https://zenodo.org/records/4835108) | 34.5 GB | Not downloaded | ODbL 1.0 |
+
+The licences of the VCC source recordings have not been checked. No audio is
+redistributed.
+
+`src/voice_detector/df_manifest.py` builds one combined manifest in the schema below:
+
+- **Rows.** The ASVspoof 2019 LA development rows, copied unchanged from an LA manifest
+  whose hash is checked, and one `evaluation` row for every DF trial of subset `eval`
+  marked `notrim`. DF trials are never training or development rows. The `progress` and
+  `hidden` subsets are left out and counted.
+- **`source_id`.** The recording named by the file map, spelt one way: `/` becomes `_`,
+  and a final `_HUB` or `_SPO` is dropped. Text-to-speech trials of the 2019 part have
+  none, so theirs is null.
+- **`speaker_id`.** For converted speech this is the target speaker.
+- **`local_path`.** Absolute for DF clips, because a relative path is read under
+  `VOICE_DETECTOR_LA_ROOT`. The LA rows keep their relative paths.
+- **`clip_tags`.** One row per evaluation clip with its source, codec, vocoder and
+  source recording, as [`pipeline.md`](pipeline.md) requires for tag slices.
+
+It refuses, and leaves no output, when the SHA-256 of a text file or a count differs from
+the real release (below), a value is unknown, a trial, map entry or audio file is repeated, an audio file is missing,
+a DF speaker is an LA training or development speaker, a 2019 speaker is not an LA
+evaluation speaker, a recording occurs in two sources, or the output folder is not empty.
+A trial that is absent from the file map counts as one without a recording, so the counts
+catch a missing entry only where a recording is expected; the summary gives the number of
+absent trials. Every DF file is decoded in full with the scoring decoder and must be
+16 kHz mono.
+
+Verify the downloads against the fingerprints above before unpacking them. The builder
+checks and stores the SHA-256 of the three unpacked text files it reads, which must be:
+
+| Unpacked file | SHA-256 |
+| --- | --- |
+| `keys/DF/CM/trial_metadata.txt` | `70e0e7d5964562cb0166e79143f73beaeaf77ee18e799fa4156355a57006d800` |
+| `ASVspoof2021_DF_VCTK_MetaInfo.tsv` | `f9faba9e43870b5cf30493332d30b7b98f602ea306989c9eabdde87a68fb70e4` |
+| `ASVspoof2021_DF_VCC_MetaInfo.tsv` | `ac89dc6525c8f339800553c4006743e967efaed14ec33c6298bb722c667367fd` |
+
+What the caller states about them, as read on 29 December 2026:
+
+- **File maps.** Both are tab-separated with one header row and five fields, counted from 0:
+  the trial is field 0, the recording of a bona fide trial is field 1, and the source
+  recording of a converted one is field 4. No row fills both, and a row that does is
+  refused. Every `eval` trial has a row.
+- **Codec conditions.** `nocodec`, `low_mp3`, `high_mp3`, `low_m4a`, `high_m4a`, `low_ogg`,
+  `high_ogg`, `mp3m4a` and `oggm4a`.
+- **Vocoder classes.** `neural_vocoder_autoregressive`, `neural_vocoder_nonautoregressive`,
+  `traditional_vocoder`, `waveform_concatenation` and `unknown`.
+- **Bona fide trials.** The attack is `-` and the vocoder is `bonafide`.
+
+The 67 speakers of the 2019 part, spelt like `LA_0001`, are exactly the 67 evaluation
+speakers of the LA manifest (hash `b932b859…a133d1`), checked on 29 December 2026. Still to
+be checked before a build: the names, format and layout of the audio files.
+
+Counts read from the keys and file map on 24 December 2026: 611,829 metadata rows, of
+which 533,928 are `eval` trials (all `notrim`) from 93 speakers.
+
+| Source | Bona fide | Spoof | Source recordings |
+| --- | --- | --- | --- |
+| 2019 LA (`asvspoof`) | 7,939 | 73,856, of which 56,997 without a recording | 2,144 |
+| VCC 2018 | 3,780 | 182,403 | 420 |
+| VCC 2020 | 3,150 | 262,800 | 350 |
+
+The VCC part has 26 speakers, of which 14 occur on fakes. Only the VCC part is new
+evidence: the 2019 part reuses recordings of the ASVspoof 2019 LA evaluation partition.
 
 ## Primary data contract
 
