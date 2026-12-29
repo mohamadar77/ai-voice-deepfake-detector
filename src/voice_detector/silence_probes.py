@@ -1255,6 +1255,8 @@ class ProbeResult:
     # condition -> model -> clip_id -> score; natural also has its edges-left-out score
     scores: dict[str, dict[str, dict[str, float]]]
     left_out: dict[str, dict[str, float | None]]  # model -> clip_id -> score
+    # model -> clip_id -> (mean edge-column score or None, mean speech-column score or None)
+    column_means: dict[str, dict[str, tuple[float | None, float | None]]]
     edits: dict[str, dict[str, str]]  # condition -> clip_id -> edited or a skip reason
     pools: dict[str, dict[str, Any]]
     seconds: dict[str, float]
@@ -1361,10 +1363,12 @@ def run_probes(
     )
 
     scorers = {b.pin.name: load_scorer(b) for b in pre.bundles}
+    import os
+
     from voice_detector.runtime import configure_torch
 
-    if torch_threads is not None:
-        configure_torch(torch_threads, deterministic=True)
+    torch_threads = torch_threads or os.cpu_count() or 1
+    configure_torch(torch_threads, deterministic=True)  # a no-op without torch
     models = list(scorers)
 
     def score(waveform: Any, clip_id: str, condition: str) -> dict[str, Any]:
@@ -1380,6 +1384,7 @@ def run_probes(
     facts: dict[str, ClipFacts] = {}
     natural: dict[str, dict[str, float]] = {m: {} for m in models}
     left_out: dict[str, dict[str, float | None]] = {m: {} for m in models}
+    column_means: dict[str, dict[str, tuple[float | None, float | None]]] = {m: {} for m in models}
     for i, row in enumerate(select):
         clip_id = str(row["clip_id"])
         waveform = decode(row)
@@ -1391,6 +1396,11 @@ def run_probes(
             left_out[model][clip_id] = edges_left_out(
                 result.window_scores, result.column_scores, mask
             ).score
+            columns = np.asarray(result.column_scores)
+            column_means[model][clip_id] = (
+                float(columns[mask].mean()) if mask.any() else None,
+                float(columns[~mask].mean()) if (~mask).any() else None,
+            )
         if (i + 1) % 1000 == 0:
             say(f"natural: {i + 1}/{len(select)} clips")
     seconds["natural"] = round(time.perf_counter() - started, 1)
@@ -1510,9 +1520,249 @@ def run_probes(
         donor_sha256=donor_sha256,
         scores=scores,
         left_out={m: {c: left_out[m][c] for c in rows_by_id} for m in models},
+        column_means={m: {c: column_means[m][c] for c in rows_by_id} for m in models},
         edits=edits,
         pools=pools,
         seconds=seconds,
         store_sha256=hashlib.sha256(meta_text.encode()).hexdigest(),
         threads=torch_threads,
     )
+
+
+# ---------------------------------------------------------------------------
+# Report (aggregates only: no clip ID, speaker ID, path or host name)
+# ---------------------------------------------------------------------------
+
+ROOM_TONE_NOTE = "The room tone was cut from train clips the CNNs were trained on."
+NOTES = (
+    "The trims run on the probe subset, not on the F10 clip set, so their EERs are not "
+    "the published silence_trim numbers.",
+    "Two or three models are not a population: a reading describes these bundles only.",
+    "Scores are uncalibrated: higher means more likely synthetic. All rates are on "
+    "development select clips of the training attacks; nothing here says how unseen "
+    "attacks behave.",
+)
+H2_CONTRASTS = (
+    ("trim-30_minus_edges_left_out", "trim-30", "edges_left_out"),
+    ("edges_left_out_minus_natural", "edges_left_out", "natural"),
+    ("shuffle-control_minus_natural", "shuffle-control", "natural"),
+)
+
+
+def _hardware(threads: int | None) -> dict[str, Any]:
+    import os
+    import platform
+    import sys
+
+    model = platform.processor() or platform.machine()
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        for line in cpuinfo.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("model name"):
+                model = line.split(":", 1)[1].strip()
+                break
+    torch = sys.modules.get("torch")
+    return {
+        "cpu_model": model,
+        "cpu_count": os.cpu_count(),
+        "torch_threads": torch.get_num_threads() if torch is not None else threads,
+    }
+
+
+def _edit_counts(result: ProbeResult) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for condition, edits in result.edits.items():
+        per_group: dict[str, dict[str, int]] = {}
+        for clip_id, how in edits.items():
+            counts = per_group.setdefault(
+                result.facts[clip_id].group, {k: 0 for k in (EDITED, *SKIP_REASONS)}
+            )
+            if how in counts:
+                counts[how] += 1
+        out[condition] = dict(sorted(per_group.items()))
+    return out
+
+
+def model_statistics(
+    result: ProbeResult, model: str, bundle: CheckedBundle, pre: Preflight
+) -> dict[str, Any]:
+    import numpy as np
+
+    from voice_detector import silence_stats as st
+
+    settings = pre.settings
+    facts = result.facts
+    ids = tuple(str(r["clip_id"]) for r in result.subset)
+    clips = st.Clips(
+        ids, tuple(facts[c].group for c in ids), tuple(facts[c].speaker_id for c in ids)
+    )
+    boot = st.Bootstrap(settings.n_resamples, settings.bootstrap_seed, settings.confidence_level)
+    natural = result.scores["natural"][model]
+    own = st.own_threshold(clips, natural, settings.target_fpr)
+    frozen = float(bundle.descriptor.threshold)
+    conditions = {
+        condition: st.by_group_metrics(
+            clips, result.scores[condition][model], natural, own=own, frozen=frozen
+        )
+        for condition in settings.conditions
+    }
+    left_out = result.left_out[model]
+    series = {
+        **{c: result.scores[c][model] for c in settings.conditions},
+        "edges_left_out": left_out,
+    }
+
+    def contrasts(chosen: Any) -> dict[str, Any]:
+        reliance = st.every_group(
+            chosen, st.paired_difference, series["shuffle-test"], series["shuffle-control"], boot
+        )
+        h2 = {
+            name: st.every_group(chosen, st.paired_difference, series[a], series[b], boot)
+            for name, a, b in H2_CONTRASTS
+        }
+        return {
+            "reliance": reliance,
+            "reading": st.reading(reliance, settings.readings),
+            "h2": h2,
+        }
+
+    without = clips.where(np.array([not facts[c].silent_last_window for c in ids]))
+    left_out_eer = {
+        name: {
+            "eer": st.finite(
+                st.eer(
+                    (values := st.scores_of(group, left_out))[np.isfinite(values)],
+                    group.is_spoof[np.isfinite(values)],
+                )
+            ),
+            "n_clips_excluded": int((~np.isfinite(values)).sum()),
+        }
+        for name in st.groups_of(clips)
+        for group in [clips.group(name)]
+    }
+    tone = {
+        name: conditions["tone-fake"][name]["eer"] - conditions["tone-real"][name]["eer"]
+        if conditions["tone-fake"][name]["eer"] is not None
+        and conditions["tone-real"][name]["eer"] is not None
+        else None
+        for name in st.groups_of(clips)
+    }
+    return {
+        "frozen_threshold": frozen,
+        "own_5pct_point": {
+            "threshold": own,
+            "chosen_on": "natural",
+            "target_fpr": settings.target_fpr,
+        },
+        "conditions": conditions,
+        "column_split": {
+            "column_means": st.column_means(clips, result.column_means[model]),
+            "edges_left_out": left_out_eer,
+        },
+        "tone_fake_minus_tone_real_eer": tone,
+        "all_clips": contrasts(clips),
+        "without_silent_last_window": {"n_clips": len(without.ids), **contrasts(without)},
+    }
+
+
+def build_report(pre: Preflight, result: ProbeResult, *, run_id: str) -> dict[str, Any]:
+    from voice_detector.manifest import package_version
+    from voice_detector.runtime import scoring_library_versions
+
+    facts = result.facts
+    groups: dict[str, dict[str, Any]] = {}
+    for row in result.subset:
+        fact = facts[str(row["clip_id"])]
+        entry = groups.setdefault(fact.group, {"n_clips": 0, "speakers": set(), "n_slw": 0})
+        entry["n_clips"] += 1
+        entry["speakers"].add(fact.speaker_id)
+        entry["n_slw"] += int(fact.silent_last_window)
+    subset = {
+        "sha256": result.subset_sha256,
+        "all_spoof": bool(pre.inputs.all_spoof),
+        "groups": {
+            g: {
+                "n_clips": e["n_clips"],
+                "n_speakers": len(e["speakers"]),
+                "n_silent_last_window": e["n_slw"],
+            }
+            for g, e in sorted(groups.items())
+        },
+    }
+    bundles = {b.pin.name: b for b in pre.bundles}
+    models = {m: model_statistics(result, m, bundles[m], pre) for m in result.models}
+    return {
+        "schema_version": REPORT_VERSION,
+        "status": "smoke" if result.smoke else "complete",
+        "issue": 84,
+        "experiment": "E0: frozen Phase 1 CNNs on development select clips",
+        "provenance": {
+            "run_id": run_id,
+            "git_commit": pre.commit,
+            "tracked_files_clean": pre.tracked_files_clean,
+            "package_version": package_version(),
+            "settings_sha256": dict(sorted(pre.hashes.items())),
+            "bundle_hashes": {b.pin.name: b.pin.bundle_hash for b in pre.bundles},
+            "seeds": {
+                "probe": pre.settings.edge.seed,
+                "bootstrap": pre.settings.bootstrap_seed,
+            },
+            "library_versions": scoring_library_versions(),
+            "hardware": _hardware(result.threads),
+            "seconds_per_condition": result.seconds,
+            "store_sha256": result.store_sha256,
+            "donor_sha256": result.donor_sha256,
+        },
+        "rerun_history": pre.rerun_history,
+        "subset": subset,
+        "room_tone": {"pools": result.pools, "note": ROOM_TONE_NOTE},
+        "gate": result.gate,
+        "edits": _edit_counts(result),
+        "models": models,
+        "notes": list(NOTES)
+        + (
+            ["Smoke run (--max-clips): not evidence; the gate was not checked."]
+            if result.smoke
+            else []
+        ),
+    }
+
+
+def write_report(pre: Preflight, report: Mapping[str, Any]) -> str:
+    """Scan the text for private content, then write it atomically; return its hash."""
+
+    from voice_detector.exploration import find_private_content
+
+    text = canonical_json(report)
+    found = find_private_content(text)
+    if found:
+        raise ProbeRefused("private_content_in_report", kinds=found)
+    _atomic_write(pre.report_path, text)
+    (pre.out_dir / UNFINISHED_NAME).unlink(missing_ok=True)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def run_probe_dev(
+    inputs: ProbeInputs,
+    *,
+    preflight_fn: Callable[[ProbeInputs], Preflight] | None = None,
+    progress: Callable[[str], None] | None = None,
+    **run_kwargs: Any,
+) -> dict[str, Any]:
+    """The whole command: checks, scoring, statistics and the report."""
+
+    import uuid
+
+    pre = (preflight_fn or preflight)(inputs)
+    result = run_probes(pre, progress=progress, **run_kwargs)
+    report = build_report(pre, result, run_id=uuid.uuid4().hex)
+    digest = write_report(pre, report)
+    return {
+        "status": report["status"],
+        "report": str(pre.report_path),
+        "report_sha256": digest,
+        "store_sha256": result.store_sha256,
+        "readings": {
+            m: report["models"][m]["all_clips"]["reading"]["reading"] for m in report["models"]
+        },
+    }

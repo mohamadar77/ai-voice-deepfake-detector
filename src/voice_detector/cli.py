@@ -2122,6 +2122,31 @@ def _explore_data(
     return 0
 
 
+def _probe_dev(args: argparse.Namespace) -> int:
+    """E0 of the silence probes (#84): development select only; the body is in silence_probes."""
+
+    from voice_detector.silence_probes import ProbeInputs, ProbeRefused, run_probe_dev
+
+    inputs = ProbeInputs(
+        probes_path=args.probes,
+        bundle_dirs=tuple(args.bundle),
+        pins_path=args.bundle_pins,
+        manifest_dir=args.manifest_dir,
+        reservation_path=args.reservation,
+        out_dir=args.out_dir,
+        report_path=args.report,
+        rerun_reason=args.rerun_reason,
+        all_spoof=args.all_spoof,
+        max_clips=args.max_clips,
+    )
+    try:
+        result = run_probe_dev(inputs, progress=lambda message: print(message, file=sys.stderr))
+    except ProbeRefused as refusal:
+        return _refuse(refusal.reason, **refusal.details)
+    print(json.dumps({"status": "ok", **result}, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="voice-detector")
     parser.add_argument("--version", action="version", version=__version__)
@@ -2703,6 +2728,47 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="required to score the select role again when a report or scores file exists",
     )
+    probe = subparsers.add_parser(
+        "probe-dev",
+        help="E0 silence probes of the Phase 1 CNNs on development select clips (#84)",
+    )
+    probe.add_argument("--probes", type=Path, required=True, help="configs/silence/probes.yaml")
+    probe.add_argument(
+        "--bundle", type=Path, action="append", required=True, help="a pinned CNN bundle; repeat"
+    )
+    probe.add_argument(
+        "--bundle-pins", type=Path, required=True, help="configs/silence/bundle_pins.yaml"
+    )
+    probe.add_argument("--manifest-dir", type=Path, required=True, help="holds manifest.sqlite")
+    probe.add_argument(
+        "--reservation", type=Path, required=True, help="reports/dev_reservation_frozen.json"
+    )
+    probe.add_argument(
+        "--out-dir",
+        type=Path,
+        required=True,
+        help="per-clip store; must be git-ignored or outside the repository",
+    )
+    probe.add_argument(
+        "--report",
+        type=Path,
+        required=True,
+        help="aggregate report; must be git-ignored or outside the repository",
+    )
+    probe.add_argument(
+        "--rerun-reason", default=None, help="required when a report or store already exists"
+    )
+    probe.add_argument(
+        "--all-spoof",
+        action="store_true",
+        help="every select spoof clip instead of the declared subset (design 5.1 rescoring)",
+    )
+    probe.add_argument(
+        "--max-clips",
+        type=int,
+        default=None,
+        help="smoke only: the first N clips of each group; the report is marked smoke",
+    )
     serve = subparsers.add_parser(
         "serve",
         help="serve the deployed CNN scorer over HTTP (issue #9)",
@@ -2844,6 +2910,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             workers=args.workers,
             rerun_reason=args.rerun_reason,
         )
+    if args.command == "probe-dev":
+        return _probe_dev(args)
     if args.command == "serve":
         from voice_detector.serving.cli import run_serve
 
