@@ -82,6 +82,20 @@ class CompactMelCNN(nn.Module):
         x = x.view(x.size(0), -1)
         return self.classifier(x)
 
+    def forward_with_columns(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Window logits ``(B, 2)`` and per-time-column logits ``(B, T', 2)``, one pass.
+
+        The global average pool and the linear head commute, so the mean of a
+        window's column logits is its window logits (to rounding). Column ``t``
+        sees mel frames ``4t - 7`` to ``4t + 10``. The window logits come from the
+        same layers as :meth:`forward`, so they are equal to it.
+        """
+
+        h = self.features[:-1](x)
+        logits = self.classifier(self.features[-1](h).flatten(1))
+        column_logits = self.classifier(h.mean(2).transpose(1, 2))
+        return logits, column_logits
+
 
 def _synthetic_mel_batch(
     batch_size: int,

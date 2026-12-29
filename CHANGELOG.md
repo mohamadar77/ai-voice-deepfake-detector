@@ -45,6 +45,11 @@ Also a fix to the training crop of `train-cnn`
 ([#153](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/153)). They apply to new runs only.
 Nothing was retrained, and no published bundle, hash, threshold or result changed.
 
+Also `probe-dev`, the development-only probe of how much the Phase 1 CNNs rely on edge
+silence (E0, [#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)).
+It has not been run on real data. No model, threshold, frozen record or published result
+changed.
+
 ### Changed behaviour
 
 - The evaluation commands now refuse changed audio, manifest fields, settings, code or
@@ -131,6 +136,16 @@ Nothing was retrained, and no published bundle, hash, threshold or result change
 
 ### Added
 
+- `voice-detector probe-dev` (#84): scores development `select` clips under nine edits of
+  their edge silence with the four Phase 1 CNNs, after it reproduces each model's recorded
+  `dev_select_metrics`. It writes per-clip scores to a git-ignored folder and an aggregate
+  report without clip or speaker IDs. Only development `select` clips are scored:
+  evaluation, train and `threshold` rows are filtered out and the rows are checked again
+  before decoding. Unpinned or missing Phase 1 bundles, untracked settings or pins files
+  and output paths git does not ignore are refused before any audio is decoded.
+  `configs/silence/probes.yaml` moves to `silence-probes-v2` (a v1 file is refused), and
+  `configs/silence/bundle_pins.yaml` pins the four CNN bundles. `CompactMelCNN` and the CNN
+  scorer gain per-column scores; their window scores are unchanged.
 - `voice-detector explore-data`: clip measurements, a class comparison and a
   shortcut-only baseline on train and development, with its settings in
   `configs/data_exploration.yaml`. The results are in `reports/data_exploration.md` and

@@ -1,0 +1,25 @@
+# Bundles probe-dev may score, each with the hash its directory must have (#84).
+# The Phase 1 hashes are the candidates' bundle_hash in reports/evaluation_freeze_g2.json;
+# a test checks them. The LR baseline is not pinned: probe-dev scores CNNs only.
+version: silence-bundle-pins-v1
+pins:
+  cnn_clean_seed1:
+    bundle_hash: "7e4ba4695214b450a4f058acebe9fc9eabf6fa1ddf0314a7bae53f4bb076aaca"
+    stage: phase1
+    family: clean
+    seed: 20261004
+  cnn_clean_seed2:
+    bundle_hash: "569f8dc807f394223859acb11f587bc1443706490ea4119054b7671c8f8925cb"
+    stage: phase1
+    family: clean
+    seed: 20261005
+  cnn_augmented_seed1:
+    bundle_hash: "999bd10a831fcdff43829fbc197c3d4991491153fcead7cf594c1a971e3fe8a0"
+    stage: phase1
+    family: augmented
+    seed: 20261004
+  cnn_augmented_seed2:
+    bundle_hash: "4e40dbe0657b04972a9e6ee280b118b4c2b110c7dc6c178adcdf75ea2c9a1ebc"
+    stage: phase1
+    family: augmented
+    seed: 20261005
