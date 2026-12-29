@@ -66,10 +66,19 @@ SUMMARY_NAME = "manifest_summary.json"
 
 
 class DfManifestRefused(ValueError):
-    """A guard stopped the build. ``reason`` and ``details`` explain it as data."""
+    """A guard stopped the build. ``reason`` and ``details`` explain it as data.
+
+    ``details`` is complete; the message shortens long lists.
+    """
 
     def __init__(self, reason: str, **details: Any) -> None:
-        super().__init__(f"{reason}: {details}")
+        shown = {
+            name: [*value[:5], f"and {len(value) - 5} more"]
+            if isinstance(value, list) and len(value) > 5
+            else value
+            for name, value in details.items()
+        }
+        super().__init__(f"{reason}: {shown}")
         self.reason = reason
         self.details = details
 
@@ -88,7 +97,7 @@ def _some(items: Iterable[str], n: int = 5) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class DfExpectations:
-    """Counts the metadata and file map must match exactly.
+    """What the metadata and file maps must match exactly.
 
     The two mappings by ``(source, label)`` list every pair with a non-zero count, so a
     pair that is left out must not occur.
@@ -109,6 +118,10 @@ class DfExpectations:
     # What a bona fide trial holds in the attack and in the vocoder field.
     bonafide_attack: str
     bonafide_vocoder: str
+    # SHA-256 of the input files; ``None`` skips the check, for synthetic inputs only. The
+    # counts alone would accept a file in which two trials have been swapped.
+    metadata_sha256: str | None
+    source_map_sha256: frozenset[str] | None
 
 
 def expected_df_eval(
@@ -118,7 +131,7 @@ def expected_df_eval(
     bonafide_attack: str,
     bonafide_vocoder: str,
 ) -> DfExpectations:
-    """The counts of the real release, as read from its keys on 24 December 2026.
+    """The counts and file hashes of the real release, as listed in ``docs/data.md``.
 
     The names of the codecs and vocoder classes and the two bona fide values have to be
     given, as they are spelt in ``trial_metadata.txt``.
@@ -151,6 +164,11 @@ def expected_df_eval(
         vocoders=vocoders,
         bonafide_attack=bonafide_attack,
         bonafide_vocoder=bonafide_vocoder,
+        metadata_sha256="70e0e7d5964562cb0166e79143f73beaeaf77ee18e799fa4156355a57006d800",
+        source_map_sha256=frozenset({
+            "f9faba9e43870b5cf30493332d30b7b98f602ea306989c9eabdde87a68fb70e4",  # VCTK
+            "ac89dc6525c8f339800553c4006743e967efaed14ec33c6298bb722c667367fd",  # VCC
+        }),
     )
 
 
@@ -402,19 +420,29 @@ def load_df_trials(
 ) -> DfMetadata:
     """Read and check the trial metadata and the file maps. Reads no audio."""
 
+    text, metadata_hash = _read_text(Path(metadata_path))
+    map_texts = [(Path(path).name, layout, *_read_text(Path(path))) for path, layout in source_maps]
+    maps = [{"file": name, "sha256": digest} for name, _, _, digest in map_texts]
+    if expected.metadata_sha256 not in (None, metadata_hash):
+        raise DfManifestRefused(
+            "input_hash_mismatch",
+            file=Path(metadata_path).name,
+            expected=expected.metadata_sha256,
+            got=metadata_hash,
+        )
+    if expected.source_map_sha256 not in (None, {m["sha256"] for m in maps}):
+        raise DfManifestRefused(
+            "input_hash_mismatch", expected=sorted(expected.source_map_sha256), source_maps=maps
+        )
+
     recordings: dict[str, str | None] = {}
-    maps: list[dict[str, str]] = []
-    for path, layout in source_maps:
-        path = Path(path)
-        text, digest = _read_text(path)
-        maps.append({"file": path.name, "sha256": digest})
-        entries = parse_source_map(text, layout, path.name)
+    for name, layout, map_text, _ in map_texts:
+        entries = parse_source_map(map_text, layout, name)
         repeated = entries.keys() & recordings.keys()
         if repeated:
-            raise DfManifestRefused("duplicate_map_entry", file=path.name, **_some(repeated))
+            raise DfManifestRefused("duplicate_map_entry", file=name, **_some(repeated))
         recordings.update(entries)
 
-    text, metadata_hash = _read_text(Path(metadata_path))
     trials, n_rows, left_out = _parse_trials(text, recordings, expected)
     counts = _check_expected(trials, n_rows, expected)
 
@@ -557,7 +585,10 @@ def _decode_fully(path: Path) -> tuple[float, str]:
 
 
 def _df_rows(trials: Sequence[DfTrial], audio: Mapping[str, Path]) -> list[dict[str, Any]]:
-    """One evaluation row per trial. All bad files are named in one refusal."""
+    """One evaluation row per trial. All bad files are named in one refusal.
+
+    An error while reading, such as a lost disk, says nothing about the file and is raised.
+    """
 
     rows: list[dict[str, Any]] = []
     bad: list[str] = []
@@ -565,7 +596,7 @@ def _df_rows(trials: Sequence[DfTrial], audio: Mapping[str, Path]) -> list[dict[
         path = audio[trial.clip_id]
         try:
             duration, checksum = _decode_fully(path)
-        except (OSError, ValueError, RuntimeError) as error:  # soundfile's is a RuntimeError
+        except (ValueError, RuntimeError) as error:  # soundfile's is a RuntimeError
             bad.append(f"{trial.clip_id}: {type(error).__name__}: {error}")
             continue
         rows.append(

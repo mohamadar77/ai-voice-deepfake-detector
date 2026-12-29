@@ -49,6 +49,8 @@ EXPECTED = df.DfExpectations(
     vocoders=frozenset({"class_a", "class_b"}),
     bonafide_attack="-",
     bonafide_vocoder="bonafide",
+    metadata_sha256=None,
+    source_map_sha256=None,
 )
 
 
@@ -439,7 +441,11 @@ def test_wrong_trial_metadata_is_refused(made, change, reason):
 
 @pytest.mark.parametrize(
     "field",
-    [f.name for f in dataclasses.fields(df.DfExpectations) if f.type != "str"],
+    [
+        f.name
+        for f in dataclasses.fields(df.DfExpectations)
+        if f.type != "str" and not f.name.endswith("_sha256")
+    ],
 )
 def test_every_expected_count_is_checked(made, field):
     value = getattr(EXPECTED, field)
@@ -454,6 +460,27 @@ def test_every_expected_count_is_checked(made, field):
         made, "counts_mismatch", expected=dataclasses.replace(EXPECTED, **{field: wrong})
     )
     assert field in details
+
+
+def test_the_input_files_must_have_the_expected_hashes(made):
+    made.build(out_dir=made.tmp / "good")  # writes the inputs
+    hashes = {
+        "metadata_sha256": mm.file_checksum(made.metadata_path),
+        "source_map_sha256": frozenset({mm.file_checksum(made.map_path)}),
+    }
+    expected = dataclasses.replace(EXPECTED, **hashes)
+    made.build(expected=expected, out_dir=made.tmp / "same")
+
+    # Two real trials of one speaker swap their codecs: every count stays the same.
+    swapped = _with(_with(made.trials, 8, 2, "codec_a"), 10, 2, "nocodec")
+    made.build(trials=swapped, out_dir=made.tmp / "unnoticed")
+    details = _refused(made, "input_hash_mismatch", trials=swapped, expected=expected)
+    assert details["expected"] == hashes["metadata_sha256"]
+
+    # A row that moves its recording to the other column.
+    moved = _with(_with(made.recordings, 9, 4, "-"), 9, 1, made.recordings[9][4])
+    details = _refused(made, "input_hash_mismatch", recordings=moved, expected=expected)
+    assert details["expected"] == sorted(hashes["source_map_sha256"])
 
 
 def test_the_metadata_can_be_checked_without_audio(made):
@@ -491,6 +518,11 @@ def test_the_real_release_needs_its_codec_and_vocoder_names():
         codecs=frozenset(codecs),
         vocoders=frozenset(vocoders),
         **real,
+        metadata_sha256="70e0e7d5964562cb0166e79143f73beaeaf77ee18e799fa4156355a57006d800",
+        source_map_sha256=frozenset({
+            "ac89dc6525c8f339800553c4006743e967efaed14ec33c6298bb722c667367fd",
+            "f9faba9e43870b5cf30493332d30b7b98f602ea306989c9eabdde87a68fb70e4",
+        }),
     )
     for wrong in ((codecs[:8], vocoders), (codecs, vocoders[:4]), (["c8", *codecs[1:]], vocoders)):
         with pytest.raises(ValueError, match="9 codec"):
@@ -589,6 +621,22 @@ def test_bad_audio_is_refused(made, spoil):
     details = _refused(made, "audio_unreadable")
     assert details["n"] == 7
     assert [text.split(":")[0] for text in details["files"]] == names  # every one of them
+
+
+def test_a_long_list_of_bad_files_is_shortened_in_the_message_only():
+    refusal = df.DfManifestRefused("audio_unreadable", files=[f"f{i}" for i in range(9)])
+    assert len(refusal.details["files"]) == 9
+    assert "'f4', 'and 4 more'" in str(refusal) and "f5" not in str(refusal)
+
+
+def test_a_read_error_is_not_reported_as_bad_audio(made, monkeypatch):
+    def lost(path):
+        raise OSError(errno.EIO, "disk gone")
+
+    monkeypatch.setattr(df, "_decode_fully", lost)
+    with pytest.raises(OSError, match="disk gone"):
+        made.build()
+    assert not made.out.exists()
 
 
 def test_missing_or_repeated_audio_is_refused(made):

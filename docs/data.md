@@ -223,8 +223,8 @@ redistributed.
 - **`clip_tags`.** One row per evaluation clip with its source, codec, vocoder and
   source recording, as [`pipeline.md`](pipeline.md) requires for tag slices.
 
-It refuses, and leaves no output, when a count differs from the real release (below), a
-value is unknown, a trial, map entry or audio file is repeated, an audio file is missing,
+It refuses, and leaves no output, when the SHA-256 of a text file or a count differs from
+the real release (below), a value is unknown, a trial, map entry or audio file is repeated, an audio file is missing,
 a DF speaker is an LA training or development speaker, a 2019 speaker is not an LA
 evaluation speaker, a recording occurs in two sources, or the output folder is not empty.
 A trial that is absent from the file map counts as one without a recording, so the counts
@@ -233,7 +233,7 @@ absent trials. Every DF file is decoded in full with the scoring decoder and mus
 16 kHz mono.
 
 Verify the downloads against the fingerprints above before unpacking them. The builder
-stores the SHA-256 of the three unpacked text files it reads, which must be:
+checks and stores the SHA-256 of the three unpacked text files it reads, which must be:
 
 | Unpacked file | SHA-256 |
 | --- | --- |
@@ -253,8 +253,9 @@ What the caller states about them, as read on 29 December 2026:
   `traditional_vocoder`, `waveform_concatenation` and `unknown`.
 - **Bona fide trials.** The attack is `-` and the vocoder is `bonafide`.
 
-Still to be checked before a build: the names, format and layout of the audio files, and
-that the 2019 speakers, spelt like `LA_0001`, match those of the LA manifest.
+The 67 speakers of the 2019 part, spelt like `LA_0001`, are exactly the 67 evaluation
+speakers of the LA manifest (hash `b932b859…a133d1`), checked on 29 December 2026. Still to
+be checked before a build: the names, format and layout of the audio files.
 
 Counts read from the keys and file map on 24 December 2026: 611,829 metadata rows, of
 which 533,928 are `eval` trials (all `notrim`) from 93 speakers.
