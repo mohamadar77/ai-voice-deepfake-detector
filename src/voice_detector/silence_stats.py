@@ -143,25 +143,30 @@ def paired_difference(
 
     A clip whose score is None on either side (an edges-left-out score with no
     window left) is left out of both sides, so the two EERs are over the same
-    clips; ``n_excluded`` counts the missing scores of each side. With fewer
-    than two speakers there is no interval.
+    clips; ``n_excluded`` counts the missing scores of each side.
+
+    Resamples draw only speakers with at least one paired clip, and
+    ``n_speakers`` counts those (``group_metrics`` counts every speaker of the
+    group). With fewer than two there is no interval. A paired speaker may hold
+    one class only, so this is not a count of speakers with spoof clips.
     """
 
-    speakers = sorted(set(clips.speakers))
+    both = [scores_of(clips, values) for values in (minuend, subtrahend)]
+    keep = np.isfinite(both[0]) & np.isfinite(both[1])
+    paired = clips.where(keep)
+    speakers = sorted(set(paired.speakers))
     index = {s: i for i, s in enumerate(speakers)}
-    speaker_idx = np.array([index[s] for s in clips.speakers], dtype=np.int64)
+    speaker_idx = np.array([index[s] for s in paired.speakers], dtype=np.int64)
     weights = (
         resample_weights(len(speakers), boot.n_resamples, boot.seed) if len(speakers) > 1 else None
     )
-    both = [scores_of(clips, values) for values in (minuend, subtrahend)]
-    keep = np.isfinite(both[0]) & np.isfinite(both[1])
     sides = []
-    for scores in both:
-        point = eer(scores[keep], clips.is_spoof[keep]) if keep.any() else float("nan")
+    for scores in (values[keep] for values in both):
+        point = eer(scores, paired.is_spoof) if keep.any() else float("nan")
         resampled = np.array([])
-        if weights is not None and keep.any():
+        if weights is not None:
             resampled = resampled_metrics(
-                scores[keep], clips.is_spoof[keep], speaker_idx[keep], 0.0, weights, ("eer",)
+                scores, paired.is_spoof, speaker_idx, 0.0, weights, ("eer",)
             )["eer"]
         sides.append((point, resampled))
     point = sides[0][0] - sides[1][0]

@@ -28,7 +28,9 @@ from voice_detector.manifest import (
     manifest_summary,
     write_manifest_sqlite,
 )
+from voice_detector.metrics import evaluate_clip_scores
 from voice_detector.reservation import ROLE_SELECT
+from voice_detector.scoring import SCORE_DIRECTION
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBES = ROOT / "configs" / "silence" / "probes.yaml"
@@ -327,6 +329,29 @@ def write_catalog(manifest_dir: Path, rows: list[dict[str, Any]]) -> None:
     write_manifest_sqlite(rows, catalog, meta=meta)
 
 
+def select_metrics() -> dict[str, Any]:
+    """A complete ``dev_select_metrics`` block with the reservation's select counts.
+
+    Two false alarms and five misses: unequal, so ``fp`` and ``fn`` cannot stand
+    in for each other in the totals.
+    """
+
+    counts = _metrics(ROLE_SELECT)
+    labels = ["bonafide"] * counts["n_bonafide"] + ["spoof"] * counts["n_spoof"]
+    return evaluate_clip_scores(
+        [str(i) for i in range(len(labels))],
+        labels,
+        np.array(
+            [1.0] * 2
+            + [0.0] * (counts["n_bonafide"] - 2)
+            + [0.0] * 5
+            + [1.0] * (counts["n_spoof"] - 5)
+        ),
+        threshold=0.5,
+        score_direction=SCORE_DIRECTION,
+    ).as_dict()
+
+
 class Env:
     """A synthetic catalog, reservation, bundles and pins in ``tmp_path``."""
 
@@ -342,7 +367,7 @@ class Env:
         self.bundles.mkdir()
         self.names = ["cnn_clean_seed1", "cnn_augmented_seed1"]
         for name in self.names:
-            _cnn_bundle(self.bundles, name, run_label=name)
+            _cnn_bundle(self.bundles, name, run_label=name, dev_select_metrics=select_metrics())
         self.write_pins()
 
     def write_pins(self, **override: dict[str, Any]) -> None:
@@ -459,7 +484,7 @@ def test_missing_select_metrics_are_refused(env):
 
 
 def test_wrong_select_counts_are_refused_even_for_a_pinned_bundle(env):
-    counts = _metrics(ROLE_SELECT)
+    counts = select_metrics()
     env.edit_record(
         env.names[0],
         reservation_record_sha256=None,
@@ -553,7 +578,6 @@ class FakeBundle:
 
 
 def gate_case(n: int = 40) -> tuple[list[dict[str, Any]], np.ndarray, dict[str, Any]]:
-    from voice_detector.metrics import evaluate_clip_scores
 
     rng = np.random.default_rng(0)
     rows = [{"clip_id": f"c{i:03d}", "label": "spoof" if i % 2 else "bonafide"} for i in range(n)]
@@ -646,3 +670,112 @@ def test_the_committed_settings_are_tracked():
 def test_a_missing_phase1_bundle_is_refused(env, no_torch):
     error = refused("missing_bundles", env.preflight, bundle_dirs=(env.bundles / env.names[0],))
     assert error.details["missing"] == [env.names[1]]
+
+
+# -- the recorded metrics are checked before any audio (#84) ---------------------------
+
+COUNT_FIELDS = (
+    "n_clips",
+    "n_bonafide",
+    "n_spoof",
+    "confusion.tn",
+    "confusion.fp",
+    "confusion.fn",
+    "confusion.tp",
+)
+RATE_FIELDS = ("eer", "roc_auc")
+MISSING = object()
+
+
+def changed_metrics(field: str, value: Any) -> dict[str, Any]:
+    metrics = select_metrics()
+    *parents, key = field.split(".")
+    target = metrics
+    for parent in parents:
+        target = target[parent]
+    if value is MISSING:
+        del target[key]
+    else:
+        target[key] = value
+    return metrics
+
+
+def refused_metrics(env: Env, metrics: dict[str, Any], field: str) -> None:
+    env.edit_record(env.names[0], dev_select_metrics=metrics)
+    error = refused("recorded_metrics_invalid", env.preflight)
+    assert set(error.details) == {"bundle", "field", "problem"}
+    assert (error.details["bundle"], error.details["field"]) == (env.names[0], field)
+
+
+@pytest.mark.parametrize("field", [*COUNT_FIELDS, *RATE_FIELDS, "confusion"])
+def test_a_missing_metric_field_is_refused(env, no_torch, field):
+    refused_metrics(env, changed_metrics(field, MISSING), field)
+
+
+@pytest.mark.parametrize("value", [None, True, "2", [1]])
+@pytest.mark.parametrize("field", [*COUNT_FIELDS, *RATE_FIELDS])
+def test_a_metric_of_the_wrong_type_is_refused(env, no_torch, field, value):
+    refused_metrics(env, changed_metrics(field, value), field)
+
+
+@pytest.mark.parametrize("value", [-1, 2.0])
+@pytest.mark.parametrize("field", COUNT_FIELDS)
+def test_a_count_that_is_not_a_non_negative_integer_is_refused(env, no_torch, field, value):
+    refused_metrics(env, changed_metrics(field, value), field)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), -0.01, 1.01, 10**400])
+@pytest.mark.parametrize("field", RATE_FIELDS)
+def test_a_rate_that_is_not_finite_and_between_0_and_1_is_refused(env, no_torch, field, value):
+    refused_metrics(env, changed_metrics(field, value), field)
+
+
+@pytest.mark.parametrize("value", [None, [1, 2], "tn"])
+def test_a_confusion_that_is_not_a_mapping_is_refused(env, no_torch, value):
+    refused_metrics(env, changed_metrics("confusion", value), "confusion")
+
+
+@pytest.mark.parametrize(
+    "field, named",
+    [
+        ("n_clips", "n_clips"),
+        ("confusion.tn", "confusion.tn+confusion.fp"),
+        ("confusion.tp", "confusion.fn+confusion.tp"),
+    ],
+)
+def test_counts_that_do_not_add_up_are_refused(env, no_torch, field, named):
+    metrics = select_metrics()
+    value = metrics
+    for key in field.split("."):
+        value = value[key]
+    refused_metrics(env, changed_metrics(field, value + 1), named)
+
+
+def test_every_bundle_is_checked_not_only_the_first(env, no_torch):
+    env.edit_record(env.names[1], dev_select_metrics=changed_metrics("eer", MISSING))
+    error = refused("recorded_metrics_invalid", env.preflight)
+    assert error.details["bundle"] == env.names[1]
+
+
+def test_a_rate_at_either_bound_is_accepted(env, no_torch):
+    env.edit_record(env.names[0], dev_select_metrics={**select_metrics(), "eer": 0, "roc_auc": 1})
+    assert len(env.preflight().bundles) == len(env.names)
+
+
+def test_a_bundle_with_provenance_and_no_select_metrics_is_named_as_such(env, no_torch):
+    env.edit_record(env.names[0], dev_select_metrics=None)
+    refused("no_select_metrics", env.preflight)
+
+
+def test_invalid_metrics_stop_the_run_before_any_scorer_or_decode(env, no_torch):
+    env.edit_record(env.names[0], dev_select_metrics=changed_metrics("eer", MISSING))
+    calls: list[Any] = []
+    refused(
+        "recorded_metrics_invalid",
+        sp.run_probe_dev,
+        env.inputs(),
+        preflight_fn=lambda _inputs: env.preflight(),
+        load_scorer=calls.append,
+        decode=calls.append,
+    )
+    assert calls == []

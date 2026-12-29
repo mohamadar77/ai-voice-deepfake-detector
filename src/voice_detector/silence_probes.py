@@ -667,6 +667,76 @@ class CheckedBundle:
     descriptor: Any  # eval_scoring.BundleDescriptor
 
 
+_CONFUSION_CELLS = ("tn", "fp", "fn", "tp")
+
+
+def _metric(metrics: Mapping[str, Any], path: str, bundle: str) -> Any:
+    """The value at a dotted ``path`` of a recorded metrics block; missing is refused."""
+
+    value: Any = metrics
+    seen: list[str] = []
+    for key in path.split("."):
+        if not isinstance(value, Mapping):
+            raise ProbeRefused(
+                "recorded_metrics_invalid",
+                bundle=bundle,
+                field=".".join(seen),
+                problem="not a mapping",
+            )
+        seen.append(key)
+        if key not in value:
+            raise ProbeRefused(
+                "recorded_metrics_invalid",
+                bundle=bundle,
+                field=".".join(seen),
+                problem="missing",
+            )
+        value = value[key]
+    return value
+
+
+def check_metric_fields(metrics: Mapping[str, Any], bundle: str) -> None:
+    """Every value the gate reads is present, of its type and in range.
+
+    Counts are non-negative integers; ``eer`` and ``roc_auc`` are finite numbers
+    from 0 to 1. A boolean is neither. The refusal never repeats the value.
+    """
+
+    def refuse(path: str, problem: str) -> None:
+        raise ProbeRefused("recorded_metrics_invalid", bundle=bundle, field=path, problem=problem)
+
+    cells = tuple(f"confusion.{cell}" for cell in _CONFUSION_CELLS)
+    for path in ("n_clips", "n_bonafide", "n_spoof", *cells):
+        value = _metric(metrics, path, bundle)
+        if type(value) is not int or value < 0:
+            refuse(path, "not a non-negative integer")
+    for path in ("eer", "roc_auc"):
+        value = _metric(metrics, path, bundle)
+        if type(value) not in (int, float):
+            refuse(path, "not a number")
+        # NaN and the infinities fail this too; no float() of a huge integer.
+        if not 0 <= value <= 1:
+            refuse(path, "not a finite number from 0 to 1")
+
+
+def check_metric_totals(metrics: Mapping[str, Any], bundle: str) -> None:
+    """The counts add up the way ``evaluate_clip_scores`` builds them."""
+
+    confusion = metrics["confusion"]
+    for path, total, expected in (
+        ("n_clips", metrics["n_clips"], metrics["n_bonafide"] + metrics["n_spoof"]),
+        ("confusion.tn+confusion.fp", confusion["tn"] + confusion["fp"], metrics["n_bonafide"]),
+        ("confusion.fn+confusion.tp", confusion["fn"] + confusion["tp"], metrics["n_spoof"]),
+    ):
+        if total != expected:
+            raise ProbeRefused(
+                "recorded_metrics_invalid",
+                bundle=bundle,
+                field=path,
+                problem="does not match the class counts",
+            )
+
+
 def check_bundles(
     bundle_dirs: Sequence[Path],
     pins: Mapping[str, BundlePin],
@@ -733,6 +803,11 @@ def check_bundles(
             check_bundle_files(descriptor, bundle_dir)
         except ScoringPreflightError as exc:
             raise ProbeRefused("bundle_invalid", bundle=name, detail=str(exc)) from exc
+        # Before the provenance check, which reads the class counts of this block.
+        metrics = descriptor.run_record.get("dev_select_metrics")
+        if not isinstance(metrics, Mapping) or not metrics:
+            raise ProbeRefused("no_select_metrics", bundle=name)
+        check_metric_fields(metrics, name)
         try:
             check_bundle_provenance(
                 descriptor,
@@ -744,13 +819,10 @@ def check_bundles(
             )
         except BundleProvenanceError as exc:
             raise ProbeRefused("bundle_provenance_mismatch", bundle=name, detail=str(exc)) from exc
-        metrics = descriptor.run_record.get("dev_select_metrics")
-        if not isinstance(metrics, Mapping) or not metrics:
-            raise ProbeRefused("no_select_metrics", bundle=name)
         # check_bundle_provenance returns early for a pinned bundle without
         # provenance, before its own count check: so check the counts here.
         expected = _role_counts(reservation, "select")
-        got = (metrics.get("n_bonafide"), metrics.get("n_spoof"))
+        got = (metrics["n_bonafide"], metrics["n_spoof"])
         if got != expected:
             raise ProbeRefused(
                 "select_counts_mismatch",
@@ -758,6 +830,7 @@ def check_bundles(
                 recorded=list(got),
                 reservation=list(expected),
             )
+        check_metric_totals(metrics, name)
         checked.append(CheckedBundle(bundle_dir, pin, descriptor))
     missing = sorted(n for n, p in pins.items() if p.stage == "phase1" and n not in seen)
     if missing:
@@ -1383,6 +1456,8 @@ class ProbeResult:
 
     gate: dict[str, dict[str, Any]]
     smoke: bool
+    all_spoof: bool  # the policy the subset was drawn with: asked for, or a smoke run
+    max_clips_per_group: int | None  # the smoke cap applied before the draw
     models: list[str]
     facts: dict[str, ClipFacts]  # every select clip scored by the gate
     subset: list[Mapping[str, Any]]
@@ -1482,8 +1557,10 @@ def run_probes(
 
     say = progress or (lambda message: None)
     settings = pre.settings
-    smoke = pre.inputs.max_clips is not None
-    select = _limit(pre.select, pre.inputs.max_clips) if smoke else list(pre.select)
+    max_clips = pre.inputs.max_clips
+    smoke = max_clips is not None
+    all_spoof = bool(pre.inputs.all_spoof or smoke)
+    select = _limit(pre.select, max_clips) if smoke else list(pre.select)
     require_select_rows(select)
     for label, rows in pre.pool_rows.items():
         require_pool_rows(rows, label)
@@ -1558,7 +1635,7 @@ def run_probes(
             failed=sorted(m for m, e in gate.items() if not e.get("within_tolerance")),
         )
 
-    subset = draw_subset(select, settings, all_spoof=pre.inputs.all_spoof or smoke)
+    subset = draw_subset(select, settings, all_spoof=all_spoof)
     rows_by_id = {str(r["clip_id"]): r for r in subset}
     subset_facts = {c: facts[c] for c in rows_by_id}
     ctx = ConditionContext(settings, pre.trim_rule, decode, rows_by_id)
@@ -1660,6 +1737,8 @@ def run_probes(
     return ProbeResult(
         gate=gate,
         smoke=smoke,
+        all_spoof=all_spoof,
+        max_clips_per_group=max_clips,
         models=models,
         facts=facts,
         subset=subset,
@@ -1826,7 +1905,8 @@ def build_report(pre: Preflight, result: ProbeResult, *, run_id: str) -> dict[st
         entry["n_slw"] += int(fact.silent_last_window)
     subset = {
         "sha256": result.subset_sha256,
-        "all_spoof": bool(pre.inputs.all_spoof),
+        "all_spoof": result.all_spoof,
+        "max_clips_per_group": result.max_clips_per_group,
         "groups": {
             g: {
                 "n_clips": e["n_clips"],
