@@ -288,6 +288,174 @@ def trim_waveform(
 
 
 # ---------------------------------------------------------------------------
+# Column split (design 5.1): which time columns of a window see the edges
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ColumnGeometry:
+    """How a scoring window maps to mel frames and to the CNN's time columns.
+
+    The mel transform is centred (torchaudio's default), so a window of ``W``
+    samples gives ``W // hop + 1`` frames. Two ``MaxPool2d(2)`` layers leave
+    ``frames // 4`` columns, and column ``t`` sees frames ``4t - 7`` to ``4t + 10``.
+    """
+
+    window_samples: int
+    n_fft: int
+    hop_length: int
+
+    @classmethod
+    def from_mel(cls, mel: Mapping[str, Any]) -> ColumnGeometry:
+        window = int(round(float(mel["window_seconds"]) * int(mel["sample_rate_hz"])))
+        return cls(window, int(mel["n_fft"]), int(mel["hop_length"]))
+
+    @property
+    def n_frames(self) -> int:
+        return self.window_samples // self.hop_length + 1
+
+    @property
+    def n_columns(self) -> int:
+        return (self.n_frames // 2) // 2
+
+    def frames(self, column: int) -> tuple[int, int]:
+        """Inclusive frame range of ``column``."""
+
+        return max(0, 4 * column - 7), min(self.n_frames - 1, 4 * column + 10)
+
+    def samples(self, column: int) -> tuple[int, int]:
+        """Half-open window-sample range ``column`` reads, within the window."""
+
+        lo, hi = self.frames(column)
+        half = self.n_fft // 2
+        return (
+            max(0, self.hop_length * lo - half),
+            min(self.window_samples, self.hop_length * hi + half),
+        )
+
+
+def _clip_ranges(start: int, stop: int, window: int, p0: int, p1: int) -> list[tuple[int, int]]:
+    """Clip-sample ranges that window positions ``[p0, p1)`` read.
+
+    A full window reads ``start + p`` (``repeat_pad`` drops a folded tail); a
+    short one is tiled, so it reads ``start + p mod L``.
+    """
+
+    length = stop - start
+    if length >= window:
+        return [(start + p0, start + p1)]
+    n = p1 - p0
+    if n >= length:
+        return [(start, stop)]
+    r0 = p0 % length
+    end = r0 + n
+    ranges = [(start + r0, start + min(end, length))]
+    if end > length:
+        ranges.append((start, start + end - length))
+    return ranges
+
+
+def edge_column_mask(
+    spans: Sequence[tuple[int, int]], core: tuple[int, int], geometry: ColumnGeometry
+) -> Any:
+    """``(n_windows, n_columns)`` booleans: True where a column reads any edge sample.
+
+    ``core`` is the half-open range the frozen ``silence_trim`` rule keeps; a
+    clip the rule keeps whole has ``core == (0, n_samples)`` and no edges.
+    """
+
+    import numpy as np
+
+    a, b = core
+    mask = np.zeros((len(spans), geometry.n_columns), dtype=bool)
+    for w, (start, stop) in enumerate(spans):
+        for t in range(geometry.n_columns):
+            p0, p1 = geometry.samples(t)
+            mask[w, t] = any(
+                lo < a or hi > b
+                for lo, hi in _clip_ranges(start, stop, geometry.window_samples, p0, p1)
+            )
+    return mask
+
+
+def frozen_core(
+    waveform: Any, rule: Mapping[str, float], *, sample_rate_hz: int
+) -> tuple[tuple[int, int], bool]:
+    """The core the frozen ``silence_trim`` keeps, and whether it kept the clip whole."""
+
+    from voice_detector.exploration import TrimSettings, _frozen_trim_edges
+
+    start, stop, kept = _frozen_trim_edges(
+        waveform,
+        sample_rate_hz=sample_rate_hz,
+        trim=TrimSettings(
+            top_db=float(rule["top_db"]), min_duration_seconds=float(rule["min_duration_seconds"])
+        ),
+    )
+    return ((0, int(waveform.size)) if kept else (start, stop)), kept
+
+
+def _overlap(lo: int, hi: int, a: int, b: int) -> int:
+    return max(0, min(hi, b) - max(lo, a))
+
+
+def window_edge_shares(
+    spans: Sequence[tuple[int, int]], core: tuple[int, int], window_samples: int
+) -> list[float]:
+    """The share of each window's ``window_samples`` positions that read an edge sample."""
+
+    a, b = core
+    shares = []
+    for start, stop in spans:
+        length = stop - start
+        if length >= window_samples:
+            outside = window_samples - _overlap(start, start + window_samples, a, b)
+        else:
+            tiles, rest = divmod(window_samples, length)
+            outside = tiles * (length - _overlap(start, stop, a, b))
+            outside += rest - _overlap(start, start + rest, a, b)
+        shares.append(outside / window_samples)
+    return shares
+
+
+def is_silent_last_window(shares: Sequence[float], settings: ProbeSettings) -> bool:
+    """Design Appendix B: two or more windows, the last mostly edge."""
+
+    return len(shares) >= settings.slw_min_windows and shares[-1] >= settings.slw_min_edge_share
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """A clip's score with its edge columns left out of the average."""
+
+    score: float | None  # None: no window kept a speech column
+    n_windows_dropped: int
+
+
+def edges_left_out(window_scores: Any, column_scores: Any, mask: Any) -> LeftOut:
+    """Mean over windows of each window's speech-column mean.
+
+    A window with no edge column keeps its own score, so a clip without edges
+    scores exactly as it does naturally. A window with only edge columns is
+    dropped from the clip mean.
+    """
+
+    import numpy as np
+
+    kept: list[float] = []
+    dropped = 0
+    for w in range(len(window_scores)):
+        speech = ~mask[w]
+        if speech.all():
+            kept.append(float(window_scores[w]))
+        elif speech.any():
+            kept.append(float(np.mean(column_scores[w][speech])))
+        else:
+            dropped += 1
+    return LeftOut(float(np.mean(kept)) if kept else None, dropped)
+
+
+# ---------------------------------------------------------------------------
 # Pins: configs/silence/bundle_pins.yaml
 # ---------------------------------------------------------------------------
 
