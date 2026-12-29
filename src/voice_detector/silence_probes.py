@@ -667,6 +667,76 @@ class CheckedBundle:
     descriptor: Any  # eval_scoring.BundleDescriptor
 
 
+_CONFUSION_CELLS = ("tn", "fp", "fn", "tp")
+
+
+def _metric(metrics: Mapping[str, Any], path: str, bundle: str) -> Any:
+    """The value at a dotted ``path`` of a recorded metrics block; missing is refused."""
+
+    value: Any = metrics
+    seen: list[str] = []
+    for key in path.split("."):
+        if not isinstance(value, Mapping):
+            raise ProbeRefused(
+                "recorded_metrics_invalid",
+                bundle=bundle,
+                field=".".join(seen),
+                problem="not a mapping",
+            )
+        seen.append(key)
+        if key not in value:
+            raise ProbeRefused(
+                "recorded_metrics_invalid",
+                bundle=bundle,
+                field=".".join(seen),
+                problem="missing",
+            )
+        value = value[key]
+    return value
+
+
+def check_metric_fields(metrics: Mapping[str, Any], bundle: str) -> None:
+    """Every value the gate reads is present, of its type and in range.
+
+    Counts are non-negative integers; ``eer`` and ``roc_auc`` are finite numbers
+    from 0 to 1. A boolean is neither. The refusal never repeats the value.
+    """
+
+    def refuse(path: str, problem: str) -> None:
+        raise ProbeRefused("recorded_metrics_invalid", bundle=bundle, field=path, problem=problem)
+
+    cells = tuple(f"confusion.{cell}" for cell in _CONFUSION_CELLS)
+    for path in ("n_clips", "n_bonafide", "n_spoof", *cells):
+        value = _metric(metrics, path, bundle)
+        if type(value) is not int or value < 0:
+            refuse(path, "not a non-negative integer")
+    for path in ("eer", "roc_auc"):
+        value = _metric(metrics, path, bundle)
+        if type(value) not in (int, float):
+            refuse(path, "not a number")
+        # NaN and the infinities fail this too; no float() of a huge integer.
+        if not 0 <= value <= 1:
+            refuse(path, "not a finite number from 0 to 1")
+
+
+def check_metric_totals(metrics: Mapping[str, Any], bundle: str) -> None:
+    """The counts add up the way ``evaluate_clip_scores`` builds them."""
+
+    confusion = metrics["confusion"]
+    for path, total, expected in (
+        ("n_clips", metrics["n_clips"], metrics["n_bonafide"] + metrics["n_spoof"]),
+        ("confusion.tn+confusion.fp", confusion["tn"] + confusion["fp"], metrics["n_bonafide"]),
+        ("confusion.fn+confusion.tp", confusion["fn"] + confusion["tp"], metrics["n_spoof"]),
+    ):
+        if total != expected:
+            raise ProbeRefused(
+                "recorded_metrics_invalid",
+                bundle=bundle,
+                field=path,
+                problem="does not match the class counts",
+            )
+
+
 def check_bundles(
     bundle_dirs: Sequence[Path],
     pins: Mapping[str, BundlePin],
@@ -733,6 +803,11 @@ def check_bundles(
             check_bundle_files(descriptor, bundle_dir)
         except ScoringPreflightError as exc:
             raise ProbeRefused("bundle_invalid", bundle=name, detail=str(exc)) from exc
+        # Before the provenance check, which reads the class counts of this block.
+        metrics = descriptor.run_record.get("dev_select_metrics")
+        if not isinstance(metrics, Mapping) or not metrics:
+            raise ProbeRefused("no_select_metrics", bundle=name)
+        check_metric_fields(metrics, name)
         try:
             check_bundle_provenance(
                 descriptor,
@@ -744,13 +819,10 @@ def check_bundles(
             )
         except BundleProvenanceError as exc:
             raise ProbeRefused("bundle_provenance_mismatch", bundle=name, detail=str(exc)) from exc
-        metrics = descriptor.run_record.get("dev_select_metrics")
-        if not isinstance(metrics, Mapping) or not metrics:
-            raise ProbeRefused("no_select_metrics", bundle=name)
         # check_bundle_provenance returns early for a pinned bundle without
         # provenance, before its own count check: so check the counts here.
         expected = _role_counts(reservation, "select")
-        got = (metrics.get("n_bonafide"), metrics.get("n_spoof"))
+        got = (metrics["n_bonafide"], metrics["n_spoof"])
         if got != expected:
             raise ProbeRefused(
                 "select_counts_mismatch",
@@ -758,6 +830,7 @@ def check_bundles(
                 recorded=list(got),
                 reservation=list(expected),
             )
+        check_metric_totals(metrics, name)
         checked.append(CheckedBundle(bundle_dir, pin, descriptor))
     missing = sorted(n for n, p in pins.items() if p.stage == "phase1" and n not in seen)
     if missing:
