@@ -994,3 +994,525 @@ def gate_entry(
 
 def canonical_json(value: Any) -> str:
     return json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Subset, clip facts and donors
+# ---------------------------------------------------------------------------
+
+
+def clip_group(row: Mapping[str, Any]) -> str:
+    return "bonafide" if row["label"] == "bonafide" else str(row["attack_id"])
+
+
+def draw_subset(
+    rows: Sequence[Mapping[str, Any]], settings: ProbeSettings, *, all_spoof: bool = False
+) -> list[Mapping[str, Any]]:
+    """Every bona fide clip and ``spoof_per_attack`` clips of each attack, sorted by ID.
+
+    Each attack's draw comes from the probe seed and the attack alone, over its
+    clips sorted by ID, so neither row order nor the other attacks change it.
+    ``all_spoof`` takes every spoof clip (the declared rescoring of design 5.1).
+    """
+
+    import numpy as np
+
+    from voice_detector.augmentation import derive_clip_seed
+
+    require_select_rows(rows)
+    by_group: dict[str, list[Mapping[str, Any]]] = {}
+    for row in sorted(rows, key=lambda r: str(r["clip_id"])):
+        by_group.setdefault(clip_group(row), []).append(row)
+    if "bonafide" not in by_group or len(by_group) < 2:
+        raise ProbeRefused("subset_invalid", detail="select needs bona fide and spoof clips")
+    chosen: list[Mapping[str, Any]] = list(by_group.pop("bonafide"))
+    for attack, members in sorted(by_group.items()):
+        if all_spoof:
+            chosen += members
+            continue
+        if len(members) < settings.spoof_per_attack:
+            raise ProbeRefused(
+                "subset_invalid",
+                attack=attack,
+                available=len(members),
+                declared=settings.spoof_per_attack,
+            )
+        rng = np.random.default_rng(derive_clip_seed(f"subset|{attack}", settings.edge.seed))
+        picks = rng.choice(len(members), size=settings.spoof_per_attack, replace=False)
+        chosen += [members[i] for i in sorted(picks)]
+    return sorted(chosen, key=lambda r: str(r["clip_id"]))
+
+
+def subset_hash(rows: Sequence[Mapping[str, Any]]) -> str:
+    digest = hashlib.sha256()
+    for row in sorted(rows, key=lambda r: str(r["clip_id"])):
+        digest.update(f"{row['clip_id']}|{clip_group(row)}\n".encode())
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class ClipFacts:
+    """What the frozen rules say about one natural clip; computed once."""
+
+    clip_id: str
+    group: str
+    speaker_id: str
+    n_samples: int
+    core: tuple[int, int]  # frozen silence_trim, (0, n) when it keeps the clip whole
+    kept_whole: bool
+    n_windows: int
+    edge_shares: tuple[float, ...]
+    silent_last_window: bool
+    short_core: bool  # the probe cut leaves under min_core_seconds: never a donor
+
+
+def clip_facts(
+    row: Mapping[str, Any],
+    waveform: Any,
+    settings: ProbeSettings,
+    trim_rule: Mapping[str, float],
+    geometry: ColumnGeometry,
+) -> ClipFacts:
+    from voice_detector.edge_policy import cut_edges
+    from voice_detector.preprocessing import window_spans
+
+    sample_rate = settings.edge.sample_rate_hz
+    core, kept = frozen_core(waveform, trim_rule, sample_rate_hz=sample_rate)
+    spans = window_spans(
+        int(waveform.size), window_samples=geometry.window_samples, n_fft=geometry.n_fft
+    )
+    shares = tuple(window_edge_shares(spans, core, geometry.window_samples))
+    return ClipFacts(
+        clip_id=str(row["clip_id"]),
+        group=clip_group(row),
+        speaker_id=str(row["speaker_id"]),
+        n_samples=int(waveform.size),
+        core=core,
+        kept_whole=kept,
+        n_windows=len(spans),
+        edge_shares=shares,
+        silent_last_window=is_silent_last_window(shares, settings),
+        short_core=not cut_edges(waveform, settings.edge).usable,
+    )
+
+
+def donor_hash(donors: Mapping[str, str]) -> str:
+    digest = hashlib.sha256()
+    for clip_id in sorted(donors):
+        digest.update(f"{clip_id}|{donors[clip_id]}\n".encode())
+    return digest.hexdigest()
+
+
+def draw_donors(
+    rows: Sequence[Mapping[str, Any]],
+    facts: Mapping[str, ClipFacts],
+    settings: ProbeSettings,
+    condition: str,
+) -> dict[str, str]:
+    """Each clip's donor for one shuffle condition, from ``clip_rng`` alone.
+
+    ``shuffle-control`` takes a clip of the same group; ``shuffle-test`` a bona
+    fide or a spoof clip with even odds, whatever the clip is. Clips whose probe
+    cut leaves a short core never donate. No label, model or order is an input.
+    """
+
+    from voice_detector.edge_policy import DonorIndex, clip_rng
+
+    index = DonorIndex(rows, short_core=[c for c, f in facts.items() if f.short_core])
+    pick = {"shuffle-control": index.same_group, "shuffle-test": index.label_blind}[condition]
+    return {
+        str(row["clip_id"]): pick(
+            str(row["clip_id"]), clip_rng(settings.edge, condition, str(row["clip_id"]))
+        )
+        for row in sorted(rows, key=lambda r: str(r["clip_id"]))
+    }
+
+
+# ---------------------------------------------------------------------------
+# Conditions
+# ---------------------------------------------------------------------------
+
+EDITED = "edited"
+SKIP_REASONS = ("short_core", "no_edges", "kept_original")
+
+
+@dataclass
+class ConditionContext:
+    """What the edits read: settings, the frozen trim, donors and room-tone pools."""
+
+    settings: ProbeSettings
+    trim_rule: Mapping[str, float]
+    decode: Callable[[Mapping[str, Any]], Any]
+    rows_by_id: Mapping[str, Mapping[str, Any]]
+    donors: dict[str, dict[str, str]] = field(default_factory=dict)
+    pools: dict[str, Any] = field(default_factory=dict)  # label -> RoomTonePool
+
+
+def edit_clip(condition: str, row: Mapping[str, Any], waveform: Any, ctx: ConditionContext):
+    """``(edited waveform or None, how)``; ``None`` keeps the natural score."""
+
+    from voice_detector.edge_policy import (
+        add_leading_tone,
+        clip_rng,
+        replace_edges_with_tone,
+        swap_edges,
+    )
+
+    clip_id = str(row["clip_id"])
+    edge = ctx.settings.edge
+    if condition in ("shuffle-control", "shuffle-test"):
+        donor = ctx.donors[condition][clip_id]
+        result = swap_edges(waveform, ctx.decode(ctx.rows_by_id[donor]), edge)
+    elif condition in TRIM_CONDITIONS:
+        trimmed = trim_waveform(
+            waveform,
+            ctx.settings.trims[condition],
+            ctx.trim_rule,
+            sample_rate_hz=edge.sample_rate_hz,
+        )
+        return (None, "kept_original") if trimmed.kept_original else (trimmed.waveform, EDITED)
+    elif condition in ("tone-real", "tone-fake"):
+        pool = ctx.pools["bonafide" if condition == "tone-real" else "spoof"]
+        result = replace_edges_with_tone(waveform, pool, clip_rng(edge, condition, clip_id), edge)
+    elif condition == "add-1s":
+        result = add_leading_tone(
+            waveform, ctx.pools["bonafide"], clip_rng(edge, condition, clip_id), edge
+        )
+    else:
+        raise ProbeRefused("unknown_condition", unknown=[condition], known=list(CONDITIONS))
+    return (result.waveform, EDITED) if result.edited else (None, str(result.skipped))
+
+
+# ---------------------------------------------------------------------------
+# The per-clip store (read by WP3c; keep its schema stable)
+# ---------------------------------------------------------------------------
+
+STORE_COLUMNS = (
+    "condition",
+    "clip_id",
+    "group",
+    "speaker_id",
+    "model",
+    "score",
+    "edges_left_out_score",
+    "edit",
+    "silent_last_window",
+)
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    import os
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f"{path.name}.tmp")
+    temp.write_text(text, encoding="utf-8")
+    os.replace(temp, path)
+
+
+def write_condition(out_dir: Path, condition: str, records: Sequence[Mapping[str, Any]]) -> str:
+    """Write one condition's rows in one step; return the file's hash."""
+
+    import csv
+    import io
+
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=STORE_COLUMNS, lineterminator="\n")
+    writer.writeheader()
+    for record in sorted(records, key=lambda r: (r["clip_id"], r["model"])):
+        writer.writerow({key: record[key] for key in STORE_COLUMNS})
+    text = buffer.getvalue()
+    _atomic_write(Path(out_dir) / STORE_DIR_NAME / f"{condition}.csv", text)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def read_condition(out_dir: Path, condition: str) -> list[dict[str, str]]:
+    import csv
+
+    path = Path(out_dir) / STORE_DIR_NAME / f"{condition}.csv"
+    with path.open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+# ---------------------------------------------------------------------------
+# The run: gate, subset, conditions (serial; condition -> clip -> models)
+# ---------------------------------------------------------------------------
+
+# tone-fake runs last so the spoof pool (about 1.5 GB) is built once, at the end.
+RUN_ORDER = tuple(c for c in CONDITIONS if c != "tone-fake") + ("tone-fake",)
+
+
+@dataclass
+class ProbeResult:
+    """Everything the statistics and the report read; no audio."""
+
+    gate: dict[str, dict[str, Any]]
+    smoke: bool
+    models: list[str]
+    facts: dict[str, ClipFacts]  # every select clip scored by the gate
+    subset: list[Mapping[str, Any]]
+    subset_sha256: str
+    donor_sha256: dict[str, str]
+    # condition -> model -> clip_id -> score; natural also has its edges-left-out score
+    scores: dict[str, dict[str, dict[str, float]]]
+    left_out: dict[str, dict[str, float | None]]  # model -> clip_id -> score
+    edits: dict[str, dict[str, str]]  # condition -> clip_id -> edited or a skip reason
+    pools: dict[str, dict[str, Any]]
+    seconds: dict[str, float]
+    store_sha256: str = ""
+    threads: int | None = None
+
+
+def verified_decoder(sample_rate_hz: int) -> Callable[[Mapping[str, Any]], Any]:
+    """Decode a row only if its bytes are the manifest's (``decode_verified``)."""
+
+    from voice_detector.eval_scoring import AudioChecksumError, decode_verified
+
+    def decode(row: Mapping[str, Any]) -> Any:
+        try:
+            return decode_verified(
+                str(row["local_path"]), sample_rate_hz, str(row["checksum_sha256"])
+            )
+        except AudioChecksumError as exc:
+            raise ProbeRefused(
+                "audio_checksum_mismatch", clip_id=str(row["clip_id"]), detail=str(exc)
+            ) from exc
+
+    return decode
+
+
+def load_pinned_scorer(bundle: CheckedBundle) -> Any:
+    """The CNN scorer, hash-verified again as it loads. The only place torch is imported."""
+
+    from voice_detector.cnn_scoring import load_cnn_scorer
+
+    return load_cnn_scorer(
+        bundle.path,
+        expected_bundle_hash=bundle.pin.bundle_hash,
+        expected_threshold=bundle.descriptor.threshold,
+    )
+
+
+def _geometry(bundles: Sequence[CheckedBundle]) -> ColumnGeometry:
+    shapes = {ColumnGeometry.from_mel(b.descriptor.run_record["mel_config"]) for b in bundles}
+    if len(shapes) != 1:
+        raise ProbeRefused("mel_mismatch", detail="the bundles window audio differently")
+    return shapes.pop()
+
+
+def _finite(value: float, clip_id: str, model: str, condition: str) -> float:
+    import math
+
+    if not math.isfinite(value):
+        raise ProbeRefused("nonfinite_score", clip_id=clip_id, model=model, condition=condition)
+    return float(value)
+
+
+def _limit(rows: Sequence[Mapping[str, Any]], per_group: int) -> list[Mapping[str, Any]]:
+    """The first ``per_group`` clips of each group by ID (smoke runs only)."""
+
+    seen: dict[str, int] = {}
+    kept = []
+    for row in sorted(rows, key=lambda r: str(r["clip_id"])):
+        group = clip_group(row)
+        if seen.get(group, 0) < per_group:
+            seen[group] = seen.get(group, 0) + 1
+            kept.append(row)
+    return kept
+
+
+def run_probes(
+    pre: Preflight,
+    *,
+    load_scorer: Callable[[CheckedBundle], Any] = load_pinned_scorer,
+    decode: Callable[[Mapping[str, Any]], Any] | None = None,
+    progress: Callable[[str], None] | None = None,
+    torch_threads: int | None = None,
+) -> ProbeResult:
+    """Score the gate, then every condition, and write the per-clip store.
+
+    Nothing is decoded before the rows are checked again here. If any model
+    misses its recorded ``dev_select_metrics``, only the parity table is written
+    and the run is refused with ``parity_failed``.
+    """
+
+    import time
+
+    import numpy as np
+
+    from voice_detector.edge_policy import build_room_tone_pool
+    from voice_detector.eval_scoring import parity_passed
+
+    say = progress or (lambda message: None)
+    settings = pre.settings
+    smoke = pre.inputs.max_clips is not None
+    select = _limit(pre.select, pre.inputs.max_clips) if smoke else list(pre.select)
+    require_select_rows(select)
+    for label, rows in pre.pool_rows.items():
+        require_pool_rows(rows, label)
+    geometry = _geometry(pre.bundles)
+    if decode is None:
+        decode = verified_decoder(settings.edge.sample_rate_hz)
+
+    out_dir = pre.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _atomic_write(
+        out_dir / UNFINISHED_NAME,
+        canonical_json({"rerun_history": pre.rerun_history, "scores_sha256": None}),
+    )
+
+    scorers = {b.pin.name: load_scorer(b) for b in pre.bundles}
+    from voice_detector.runtime import configure_torch
+
+    if torch_threads is not None:
+        configure_torch(torch_threads, deterministic=True)
+    models = list(scorers)
+
+    def score(waveform: Any, clip_id: str, condition: str) -> dict[str, Any]:
+        out = {}
+        for model in models:
+            result = scorers[model].score_with_columns(waveform)
+            value = _finite(float(np.mean(result.window_scores)), clip_id, model, condition)
+            out[model] = (value, result)
+        return out
+
+    seconds: dict[str, float] = {}
+    started = time.perf_counter()
+    facts: dict[str, ClipFacts] = {}
+    natural: dict[str, dict[str, float]] = {m: {} for m in models}
+    left_out: dict[str, dict[str, float | None]] = {m: {} for m in models}
+    for i, row in enumerate(select):
+        clip_id = str(row["clip_id"])
+        waveform = decode(row)
+        fact = clip_facts(row, waveform, settings, pre.trim_rule, geometry)
+        facts[clip_id] = fact
+        for model, (value, result) in score(waveform, clip_id, "natural").items():
+            natural[model][clip_id] = value
+            mask = edge_column_mask(result.spans, fact.core, geometry)
+            left_out[model][clip_id] = edges_left_out(
+                result.window_scores, result.column_scores, mask
+            ).score
+        if (i + 1) % 1000 == 0:
+            say(f"natural: {i + 1}/{len(select)} clips")
+    seconds["natural"] = round(time.perf_counter() - started, 1)
+
+    gate = {}
+    for bundle in pre.bundles:
+        name = bundle.pin.name
+        if smoke:
+            gate[name] = {"checked": False, "within_tolerance": False, "smoke": True}
+        else:
+            values = [natural[name][str(r["clip_id"])] for r in select]
+            gate[name] = gate_entry(values, select, bundle, pre.tolerances)
+    _atomic_write(out_dir / PARITY_NAME, canonical_json({"smoke": smoke, "models": gate}))
+    if not smoke and not parity_passed(gate):
+        raise ProbeRefused(
+            "parity_failed",
+            parity=str(out_dir / PARITY_NAME),
+            failed=sorted(m for m, e in gate.items() if not e.get("within_tolerance")),
+        )
+
+    subset = draw_subset(select, settings, all_spoof=pre.inputs.all_spoof or smoke)
+    rows_by_id = {str(r["clip_id"]): r for r in subset}
+    subset_facts = {c: facts[c] for c in rows_by_id}
+    ctx = ConditionContext(settings, pre.trim_rule, decode, rows_by_id)
+    donor_sha256 = {}
+    for condition in ("shuffle-control", "shuffle-test"):
+        ctx.donors[condition] = draw_donors(subset, subset_facts, settings, condition)
+        donor_sha256[condition] = donor_hash(ctx.donors[condition])
+
+    def pool(label: str) -> Any:
+        try:
+            return build_room_tone_pool(
+                pre.pool_rows[label], decode, label=label, settings=settings.edge
+            )
+        except ValueError as exc:
+            raise ProbeRefused("pool_rows_invalid", label=label, detail=str(exc)) from exc
+
+    pools: dict[str, dict[str, Any]] = {}
+    scores = {"natural": {m: {c: natural[m][c] for c in rows_by_id} for m in models}}
+    edits: dict[str, dict[str, str]] = {"natural": {c: "natural" for c in rows_by_id}}
+    store: dict[str, str] = {}
+    for condition in RUN_ORDER:
+        if condition == "natural":
+            pass
+        else:
+            if condition == "tone-real":
+                ctx.pools["bonafide"] = pool("bonafide")
+            if condition == "tone-fake":
+                ctx.pools["spoof"] = pool("spoof")
+            started = time.perf_counter()
+            scores[condition] = {m: {} for m in models}
+            edits[condition] = {}
+            for row in subset:
+                clip_id = str(row["clip_id"])
+                edited, how = edit_clip(condition, row, decode(row), ctx)
+                edits[condition][clip_id] = how
+                if edited is None:
+                    for model in models:
+                        scores[condition][model][clip_id] = natural[model][clip_id]
+                else:
+                    for model, (value, _) in score(edited, clip_id, condition).items():
+                        scores[condition][model][clip_id] = value
+            seconds[condition] = round(time.perf_counter() - started, 1)
+            if condition == "tone-fake":
+                pools["spoof"] = {
+                    "sha256": ctx.pools["spoof"].sha256,
+                    **ctx.pools["spoof"].provenance,
+                }
+                ctx.pools.pop("spoof")  # release it
+            if condition == "tone-real":
+                pools["bonafide"] = {
+                    "sha256": ctx.pools["bonafide"].sha256,
+                    **ctx.pools["bonafide"].provenance,
+                }
+        records = [
+            {
+                "condition": condition,
+                "clip_id": clip_id,
+                "group": subset_facts[clip_id].group,
+                "speaker_id": subset_facts[clip_id].speaker_id,
+                "model": model,
+                "score": repr(scores[condition][model][clip_id]),
+                "edges_left_out_score": (
+                    repr(left_out[model][clip_id])
+                    if condition == "natural" and left_out[model][clip_id] is not None
+                    else ""
+                ),
+                "edit": edits[condition][clip_id],
+                "silent_last_window": int(subset_facts[clip_id].silent_last_window),
+            }
+            for clip_id in rows_by_id
+            for model in models
+        ]
+        store[condition] = write_condition(out_dir, condition, records)
+        say(f"{condition}: done")
+
+    subset_sha256 = subset_hash(subset)
+    meta = {
+        "schema_version": STORE_VERSION,
+        "smoke": smoke,
+        "models": models,
+        "conditions": list(settings.conditions),
+        "subset_sha256": subset_sha256,
+        "donor_sha256": donor_sha256,
+        "room_tone_sha256": {label: entry["sha256"] for label, entry in pools.items()},
+        "files_sha256": dict(sorted(store.items())),
+    }
+    meta_text = canonical_json(meta)
+    _atomic_write(out_dir / STORE_META_NAME, meta_text)
+    return ProbeResult(
+        gate=gate,
+        smoke=smoke,
+        models=models,
+        facts=facts,
+        subset=subset,
+        subset_sha256=subset_sha256,
+        donor_sha256=donor_sha256,
+        scores=scores,
+        left_out={m: {c: left_out[m][c] for c in rows_by_id} for m in models},
+        edits=edits,
+        pools=pools,
+        seconds=seconds,
+        store_sha256=hashlib.sha256(meta_text.encode()).hexdigest(),
+        threads=torch_threads,
+    )
