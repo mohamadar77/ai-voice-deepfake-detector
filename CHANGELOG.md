@@ -8,6 +8,9 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 `probe-dev` now refuses, before any decode, a bundle whose recorded development metrics were
 taken at a threshold other than the bundle's own ([#183](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/183)).
+It also refuses, before scoring, a host whose name equals a settings name or model family
+that every report holds. Such a host was refused only after scoring, when the report was
+written. Scores, statistics and file formats are unchanged.
 
 Fixes from the serving code review
 ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)). The model,

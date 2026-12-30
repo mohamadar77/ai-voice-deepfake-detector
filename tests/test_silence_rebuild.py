@@ -841,6 +841,8 @@ def test_every_word_of_a_report_is_scanned_before_scoring(tmp_path, monkeypatch)
         lambda text, **kwargs: seen.append(text) or real(text, **kwargs),
     )
     full = prepared(tmp_path / "full")
+    full.hashes = {"probes": "0" * 64, "made_up_settings": "1" * 64}
+    full.bundles[1].pin = dataclasses.replace(full.bundles[1].pin, family="augmented")
     score(full)
     next_run(full, "again")
     rebuild(full, "shown again")
@@ -853,7 +855,7 @@ def test_every_word_of_a_report_is_scanned_before_scoring(tmp_path, monkeypatch)
         words |= report_words(sp.canonical_json(run))
 
     seen.clear()
-    sp.check_report_text(full.settings, full.bundles, full.select)
+    sp.check_report_text(full.settings, full.bundles, full.select, full.hashes)
     (early,) = seen
 
     assert sorted(words - report_words(early) - {"shown", "again", "c0ffee"}) == []
@@ -863,7 +865,7 @@ def test_every_word_of_a_report_is_scanned_before_scoring(tmp_path, monkeypatch)
 def test_a_host_name_the_report_would_match_stops_preflight(tmp_path, monkeypatch, host):
     pre = prepared(tmp_path)
     monkeypatch.setattr(socket, "gethostname", lambda: host)
-    refused("private_content_in_report", sp.check_report_text, pre.settings, [], pre.select)
+    refused("private_content_in_report", sp.check_report_text, pre.settings, [], pre.select, {})
 
 
 @pytest.mark.parametrize("where", ["reason", "stored text"])

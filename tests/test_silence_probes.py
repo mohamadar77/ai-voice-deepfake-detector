@@ -7,6 +7,7 @@ column split's torch tests are in ``test_cnn_scoring.py`` and run in CI.
 from __future__ import annotations
 
 import json
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -854,6 +855,34 @@ def test_an_attack_name_the_scan_would_refuse_stops_preflight(env, no_torch, mon
 def test_report_text_that_the_scan_would_refuse_stops_preflight(env, no_torch, monkeypatch):
     monkeypatch.setattr(sp, "NOTES", (*sp.NOTES, "see LA_0079"))
     refused("private_content_in_report", env.preflight)
+
+
+def test_a_host_named_like_a_setting_or_family_stops_preflight(env, no_torch, monkeypatch):
+    settings = sorted(env.preflight().hashes)
+    assert settings
+    for host in (*settings, "augmented", "manifest.example.org"):
+        monkeypatch.setattr(socket, "gethostname", lambda host=host: host)
+        error = refused("private_content_in_report", env.preflight)
+        assert error.details["kinds"] == ["hostname"], host
+
+
+@pytest.mark.parametrize("command", [sp.check_probe_dev, sp.run_probe_dev])
+def test_a_host_the_report_would_match_stops_before_any_load_or_decode(
+    env, no_torch, monkeypatch, command
+):
+    monkeypatch.setattr(socket, "gethostname", lambda: "reservation")
+    calls: list[Any] = []
+    stubs = {"load_scorer": calls.append}
+    stubs["verify" if command is sp.check_probe_dev else "decode"] = calls.append
+    refused(
+        "private_content_in_report",
+        command,
+        env.inputs(),
+        preflight_fn=lambda _inputs: env.preflight(),
+        **stubs,
+    )
+    assert calls == []
+    assert not (env.tmp / "out").exists()
 
 
 def test_a_catalog_that_cannot_be_read_is_refused(env, no_torch):

@@ -23,11 +23,14 @@ soundfile = pytest.importorskip("soundfile")
 
 from conftest import full_manifest_rows  # noqa: E402
 from test_eval_scoring import _cnn_record  # noqa: E402
+from test_silence_rebuild import report_words  # noqa: E402
 from test_silence_run import synth  # noqa: E402
 
+from voice_detector import exploration  # noqa: E402
 from voice_detector import manifest as m  # noqa: E402
 from voice_detector import reservation as r  # noqa: E402
 from voice_detector import silence_probes as sp  # noqa: E402
+from voice_detector import silence_store as ss  # noqa: E402
 from voice_detector.cli import main  # noqa: E402
 from voice_detector.cnn_dataset import MelSpec  # noqa: E402
 from voice_detector.cnn_pilot import CompactMelCNN  # noqa: E402
@@ -170,7 +173,15 @@ def test_check_score_and_rebuild_run_together(tmp_path, monkeypatch, capsys):
         assert code == 0, printed
         return json.loads(printed)
 
+    scanned: list[str] = []
+    real = exploration.find_private_content
+    monkeypatch.setattr(
+        exploration,
+        "find_private_content",
+        lambda text, **kwargs: scanned.append(text) or real(text, **kwargs),
+    )
     assert command(*inputs, "--check")["status"] == "check_ok"
+    early = report_words("\n".join(scanned))
     assert not out.exists() and not report.exists()
 
     assert command(*inputs)["status"] == "complete"
@@ -187,3 +198,11 @@ def test_check_score_and_rebuild_run_together(tmp_path, monkeypatch, capsys):
     second = json.loads(report.read_text(encoding="utf-8"))
     assert [entry["run_id"] for entry in second["rerun_history"]] == [first["provenance"]["run_id"]]
     assert second["provenance"]["rerun_reason"] == "second"
+
+    # Preflight saw every word that could match a host name, on the real settings and pins.
+    stored = {k: v for k, v in ss.read_run(out)[0].items() if k != "hostname"}
+    late = report_words(report.read_text(encoding="utf-8")) | report_words(
+        sp.canonical_json(stored)
+    )
+    assert {"augmented", "bundle_pins"} <= late
+    assert sorted(late - early - {"e2e", "second"}) == []
