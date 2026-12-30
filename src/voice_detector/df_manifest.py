@@ -13,7 +13,8 @@ the metadata alone. The output folder appears only when the build has succeeded.
 The order of the metadata's first nine fields is fixed here; the last four are not used.
 The caller states the layout of each file map (``SourceMapLayout``), the names of the
 codecs and vocoder classes, and what a bona fide trial holds in the attack and vocoder
-fields (``expected_df_eval``). ``docs/data.md`` gives the values of the real release.
+fields (``expected_df_eval``). ``load_df_settings`` reads those of the real release from
+``configs/df/manifest.yaml``.
 
 Input that fails a check raises ``DfManifestRefused`` with a ``reason`` and its evidence.
 Errors of the file system itself, such as a full disk, are raised as they are.
@@ -29,7 +30,7 @@ import os
 import shutil
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -63,6 +64,9 @@ _RECORDING_SUFFIXES = ("_HUB", "_SPO")
 CATALOG_NAME = "manifest.sqlite"
 CSV_NAME = "manifest.csv"
 SUMMARY_NAME = "manifest_summary.json"
+
+SETTINGS_VERSION = "df-manifest-v1"
+_PROGRESS_EVERY = 10_000  # files
 
 
 class DfManifestRefused(ValueError):
@@ -215,6 +219,82 @@ class SourceMapLayout:
             raise ValueError("header_rows must not be negative")
 
 
+def _mapping(value: Any, name: str, keys: Iterable[str]) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping) or set(value) != set(keys):
+        got = sorted(map(str, value)) if isinstance(value, Mapping) else type(value).__name__
+        raise ValueError(f"{name} must hold exactly the keys {sorted(keys)}, got {got}")
+    return value
+
+
+def _names(value: Any, name: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise ValueError(f"{name} must be a list of non-empty strings, got {value!r}")
+    if len(set(value)) != len(value):
+        raise ValueError(f"{name} names a value twice: {value}")
+    return value
+
+
+def _integer(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    return value
+
+
+def load_df_settings(path: Path | str) -> tuple[DfExpectations, SourceMapLayout, str]:
+    """The settings of the real release and the SHA-256 of the file they came from."""
+
+    import yaml
+
+    from voice_detector.evaluation import _UniqueKeyLoader  # refuses a repeated key
+
+    try:
+        data = Path(path).read_bytes()
+        raw = _mapping(
+            yaml.load(data.decode("utf-8"), Loader=_UniqueKeyLoader),
+            "the settings",
+            ("version", "codecs", "vocoders", "bonafide", "source_map_layout"),
+        )
+        if raw["version"] != SETTINGS_VERSION:
+            raise ValueError(f"version must be {SETTINGS_VERSION!r}, got {raw['version']!r}")
+        bonafide = _mapping(raw["bonafide"], "bonafide", ("attack", "vocoder"))
+        for name, value in bonafide.items():
+            _names([value], f"bonafide.{name}")
+        fields = _mapping(
+            raw["source_map_layout"],
+            "source_map_layout",
+            ("n_fields", "trial_field", "recording_fields", "header_rows", "delimiter"),
+        )
+        if not isinstance(fields["recording_fields"], list):
+            raise ValueError("source_map_layout.recording_fields must be a list")
+        delimiter = fields["delimiter"]
+        if delimiter is not None and not (isinstance(delimiter, str) and delimiter):
+            raise ValueError(f"delimiter must be a non-empty string or null, got {delimiter!r}")
+        expected = expected_df_eval(
+            _names(raw["codecs"], "codecs"),
+            _names(raw["vocoders"], "vocoders"),
+            bonafide_attack=bonafide["attack"],
+            bonafide_vocoder=bonafide["vocoder"],
+        )
+        layout = SourceMapLayout(
+            n_fields=_integer(fields["n_fields"], "n_fields"),
+            trial_field=_integer(fields["trial_field"], "trial_field"),
+            recording_fields=tuple(
+                _integer(field, "recording_fields") for field in fields["recording_fields"]
+            ),
+            header_rows=_integer(fields["header_rows"], "header_rows"),
+            delimiter=delimiter,
+        )
+    except (
+        # PyYAML raises the last three itself, on a bad explicit tag or very deep nesting.
+        OSError, ValueError, TypeError, yaml.YAMLError, LookupError, AttributeError,
+        RecursionError,
+    ) as error:
+        raise DfManifestRefused(
+            "settings_invalid", path=str(path), detail=f"{type(error).__name__}: {error}"
+        ) from error
+    return expected, layout, hashlib.sha256(data).hexdigest()
+
+
 @dataclass(frozen=True)
 class DfMetadata:
     """The checked trials, sorted by clip, with their counts and input hashes."""
@@ -228,9 +308,12 @@ class DfMetadata:
 def _read_text(path: Path) -> tuple[str, str]:
     """The text of a file and the SHA-256 of the same bytes."""
 
-    if not path.is_file():
-        raise DfManifestRefused("input_not_found", path=str(path))
-    data = path.read_bytes()
+    try:
+        if not path.is_file():
+            raise DfManifestRefused("input_not_found", path=str(path))
+        data = path.read_bytes()
+    except OSError as error:
+        raise DfManifestRefused("input_unreadable", path=str(path), detail=str(error)) from error
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -479,12 +562,12 @@ def _load_la_development(
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """The development rows of the LA manifest with the given hash, and its metadata."""
 
-    if not catalog.is_file():
-        raise DfManifestRefused("la_catalog_not_found", catalog=str(catalog))
     try:
+        if not catalog.is_file():
+            raise DfManifestRefused("la_catalog_not_found", catalog=str(catalog))
         rows, meta = read_manifest_sqlite(catalog)
         actual = compute_manifest_hash(rows)
-    except (sqlite3.Error, KeyError) as error:
+    except (sqlite3.Error, KeyError, TypeError, OSError) as error:
         raise DfManifestRefused(
             "la_catalog_invalid", catalog=str(catalog), detail=f"{type(error).__name__}: {error}"
         ) from error
@@ -539,17 +622,27 @@ def _find_audio(trials: Sequence[DfTrial], audio_dirs: Sequence[Path]) -> dict[s
     wanted = {f"{trial.clip_id}{AUDIO_SUFFIX}": trial.clip_id for trial in trials}
     found: dict[str, Path] = {}
     twice: set[str] = set()
-    for directory in {Path(d).resolve() for d in audio_dirs}:
-        if not directory.is_dir():
-            raise DfManifestRefused("audio_dir_not_found", path=str(directory))
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                clip_id = wanted.get(entry.name)
-                if clip_id is None or not entry.is_file():
-                    continue
-                if clip_id in found:
-                    twice.add(clip_id)
-                found[clip_id] = directory / entry.name
+    searched: set[Path] = set()
+    for given in audio_dirs:
+        try:
+            directory = Path(given).resolve()
+            if directory in searched:
+                continue
+            searched.add(directory)
+            if not directory.is_dir():
+                raise DfManifestRefused("audio_dir_not_found", path=str(directory))
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    clip_id = wanted.get(entry.name)
+                    if clip_id is None or not entry.is_file():
+                        continue
+                    if clip_id in found:
+                        twice.add(clip_id)
+                    found[clip_id] = directory / entry.name
+        except (OSError, RuntimeError) as error:  # resolve() raises the latter on a link loop
+            raise DfManifestRefused(
+                "audio_dir_unreadable", path=str(given), detail=str(error)
+            ) from error
     if twice:
         raise DfManifestRefused("audio_found_twice", **_some(twice))
     missing = set(wanted.values()) - found.keys()
@@ -584,7 +677,11 @@ def _decode_fully(path: Path) -> tuple[float, str]:
     return waveform.size / EXPECTED_SAMPLE_RATE_HZ, hashlib.sha256(data).hexdigest()
 
 
-def _df_rows(trials: Sequence[DfTrial], audio: Mapping[str, Path]) -> list[dict[str, Any]]:
+def _df_rows(
+    trials: Sequence[DfTrial],
+    audio: Mapping[str, Path],
+    progress: Callable[[str], None] | None = None,
+) -> list[dict[str, Any]]:
     """One evaluation row per trial. All bad files are named in one refusal.
 
     An error while reading, such as a lost disk, says nothing about the file and is raised.
@@ -592,7 +689,9 @@ def _df_rows(trials: Sequence[DfTrial], audio: Mapping[str, Path]) -> list[dict[
 
     rows: list[dict[str, Any]] = []
     bad: list[str] = []
-    for trial in trials:
+    for done, trial in enumerate(trials):
+        if progress is not None and done % _PROGRESS_EVERY == 0:
+            progress(f"decoded {done:,} of {len(trials):,} files, {len(bad):,} unusable")
         path = audio[trial.clip_id]
         try:
             duration, checksum = _decode_fully(path)
@@ -662,18 +761,25 @@ def build_df_manifest(
     la_manifest_hash: str,
     out_dir: Path,
     expected: DfExpectations,
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Build the combined manifest in ``out_dir``, which must be new or empty.
 
     Writes ``manifest.sqlite`` with the ``clip_tags`` table, ``manifest.csv`` and
     ``manifest_summary.json``, and returns the two hashes, the DF counts and the paths.
+    ``progress`` is told now and then how many audio files are done.
     """
 
     from voice_detector.eval_preflight import check_tags
     from voice_detector.evaluation import FreezeMismatchError
 
-    out_dir = Path(out_dir).resolve()
-    _check_out_dir(out_dir)
+    try:
+        out_dir = Path(out_dir).resolve()
+        _check_out_dir(out_dir)
+    except (OSError, RuntimeError) as error:
+        raise DfManifestRefused(
+            "out_dir_unusable", path=str(out_dir), detail=str(error)
+        ) from error
     metadata = load_df_trials(metadata_path, source_maps, expected)
     trials = metadata.trials
     la_rows, la_meta = _load_la_development(Path(la_catalog), la_manifest_hash, trials)
@@ -682,11 +788,16 @@ def build_df_manifest(
     audio = _find_audio(trials, audio_dirs)
 
     # Everything is written beside the output folder and moved there in one step.
-    out_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = out_dir.with_name(f".{out_dir.name}.partial-{os.getpid()}")
-    staging.mkdir()
     try:
-        df_rows = _df_rows(trials, audio)
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        staging.mkdir()
+    except OSError as error:
+        raise DfManifestRefused(
+            "out_dir_unusable", path=str(out_dir), detail=str(error)
+        ) from error
+    try:
+        df_rows = _df_rows(trials, audio, progress)
         rows = sorted([*la_rows, *df_rows], key=lambda row: row["clip_id"])
         validate_manifest(rows)
         manifest_hash = compute_manifest_hash(rows)

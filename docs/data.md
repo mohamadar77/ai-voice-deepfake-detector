@@ -194,8 +194,8 @@ The per-clip table, the scores and the figures stay local.
 
 ## ASVspoof 2021 DF: transfer test data (Phase 2)
 
-Status (29 December 2026): the builder is written and tested on synthetic data, and its
-metadata check (`load_df_trials`) passes on the real keys and file map. No DF audio has been
+Status (30 December 2026): the builder and its command, `build-df-manifest`, are tested on
+synthetic data, and `--metadata-only` passes on the real keys and file maps. No DF audio has been
 downloaded and no DF manifest exists. The metadata was first read on 24 December and
 downloaded again on 29 December, with the same fingerprints.
 
@@ -241,17 +241,10 @@ checks and stores the SHA-256 of the three unpacked text files it reads, which m
 | `ASVspoof2021_DF_VCTK_MetaInfo.tsv` | `f9faba9e43870b5cf30493332d30b7b98f602ea306989c9eabdde87a68fb70e4` |
 | `ASVspoof2021_DF_VCC_MetaInfo.tsv` | `ac89dc6525c8f339800553c4006743e967efaed14ec33c6298bb722c667367fd` |
 
-What the caller states about them, as read on 29 December 2026:
-
-- **File maps.** Both are tab-separated with one header row and five fields, counted from 0:
-  the trial is field 0, the recording of a bona fide trial is field 1, and the source
-  recording of a converted one is field 4. No row fills both, and a row that does is
-  refused. Every `eval` trial has a row.
-- **Codec conditions.** `nocodec`, `low_mp3`, `high_mp3`, `low_m4a`, `high_m4a`, `low_ogg`,
-  `high_ogg`, `mp3m4a` and `oggm4a`.
-- **Vocoder classes.** `neural_vocoder_autoregressive`, `neural_vocoder_nonautoregressive`,
-  `traditional_vocoder`, `waveform_concatenation` and `unknown`.
-- **Bona fide trials.** The attack is `-` and the vocoder is `bonafide`.
+The names of the codecs and vocoder classes, what a bona fide trial holds in those fields,
+and the columns of the file maps are in
+[`../configs/df/manifest.yaml`](../configs/df/manifest.yaml), which the command reads. No
+file map row fills both recording columns, and every `eval` trial has a row.
 
 The 67 speakers of the 2019 part, spelt like `LA_0001`, are exactly the 67 evaluation
 speakers of the LA manifest (hash `b932b859…a133d1`), checked on 29 December 2026. Still to

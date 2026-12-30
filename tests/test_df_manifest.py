@@ -11,6 +11,7 @@ import dataclasses
 import errno
 import hashlib
 import json
+import os
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,11 +21,12 @@ import pytest
 import soundfile as sf
 from conftest import full_manifest_rows, manifest_row
 
+from voice_detector import cli, reservation
 from voice_detector import df_manifest as df
 from voice_detector import manifest as mm
-from voice_detector import reservation
+from voice_detector.cli import main
 from voice_detector.eval_preflight import check_declared_values, check_slices, check_tags
-from voice_detector.evaluation import BootstrapSpec, SliceDefinition
+from voice_detector.evaluation import BootstrapSpec, SliceDefinition, compute_config_hashes
 from voice_detector.tags import clip_tags_sha256, read_clip_tags
 
 LAYOUT = df.SourceMapLayout(
@@ -144,7 +146,7 @@ def made(tmp_path: Path) -> SimpleNamespace:
 
     return SimpleNamespace(
         build=build, trials=trials, recordings=recordings, audio=audio, out=out,
-        la_rows=la_rows, la_catalog=la_catalog, tmp=tmp_path,
+        la_rows=la_rows, la_catalog=la_catalog, plan=plan, tmp=tmp_path,
         metadata_path=metadata_path, map_path=map_path,
     )
 
@@ -714,3 +716,318 @@ def test_missing_inputs_are_refused(made):
     binary = made.tmp / "keys.tar.gz"
     binary.write_bytes(b"\x1f\x8b\xff\xfe")
     _refused(made, "input_not_text", metadata_path=binary)
+
+
+# --- the settings file ------------------------------------------------------
+
+SETTINGS = Path(__file__).parents[1] / "configs/df/manifest.yaml"
+
+
+def test_the_committed_settings_are_those_of_the_real_release():
+    expected, layout, digest = df.load_df_settings(SETTINGS)
+    assert expected == df.expected_df_eval(
+        ["nocodec", "low_mp3", "high_mp3", "low_m4a", "high_m4a", "low_ogg", "high_ogg",
+         "mp3m4a", "oggm4a"],
+        ["neural_vocoder_autoregressive", "neural_vocoder_nonautoregressive",
+         "traditional_vocoder", "waveform_concatenation", "unknown"],
+        bonafide_attack="-",
+        bonafide_vocoder="bonafide",
+    )
+    assert layout == LAYOUT
+    assert digest == mm.file_checksum(SETTINGS)
+
+
+def test_the_settings_sit_where_no_evaluation_freeze_pins_them():
+    hashes = compute_config_hashes(SETTINGS.parents[1])
+    assert hashes, "the freeze pins the top-level settings"
+    assert SETTINGS.name not in hashes
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("version: df-manifest-v1", "version: df-manifest-v2"),
+        ("version: df-manifest-v1", "version: df-manifest-v1\nversion: df-manifest-v1"),
+        ("version: df-manifest-v1", "version: df-manifest-v1\nextra: 1"),
+        ("version: df-manifest-v1", "version: [df-manifest-v1"),  # not YAML
+        ("version: df-manifest-v1", ""),
+        ("  - oggm4a", "  - oggm4a\n  - oggm4a"),
+        ("  - oggm4a", ""),
+        ("  - oggm4a", "  - no"),  # YAML reads a boolean
+        ("  - unknown", "  - 5"),
+        ('attack: "-"', "attack: null"),
+        ('attack: "-"', 'attack: ""'),
+        ("  vocoder: bonafide", ""),
+        ("n_fields: 5", "n_fields: 4"),
+        ("trial_field: 0", "trial_field: false"),
+        ("trial_field: 0", 'trial_field: "0"'),
+        ("[1, 4]", "4"),
+        ("[1, 4]", "[]"),
+        ("[1, 4]", "[1, 1]"),
+        ("header_rows: 1", "header_rows: -1"),
+        (r'delimiter: "\t"', 'delimiter: ""'),
+        (r'delimiter: "\t"', "delimiter: 9"),
+        ("n_fields: 5", 'n_fields: !!int ""'),  # PyYAML raises no YAMLError on these four
+        ("n_fields: 5", "n_fields: !!bool x"),
+        ("n_fields: 5", "n_fields: !!timestamp x"),
+        ("n_fields: 5", "n_fields: " + "[" * 5000),
+    ],
+)
+def test_wrong_settings_are_refused(tmp_path, old, new):
+    text = SETTINGS.read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    changed = tmp_path / "manifest.yaml"
+    changed.write_text(text.replace(old, new), encoding="utf-8")
+    with pytest.raises(df.DfManifestRefused) as caught:
+        df.load_df_settings(changed)
+    assert caught.value.reason == "settings_invalid"
+
+
+def test_unreadable_settings_are_refused(tmp_path):
+    (tmp_path / "binary.yaml").write_bytes(b"\xff\xfe")
+    (tmp_path / "empty.yaml").touch()
+    for name in ("none.yaml", "binary.yaml", "empty.yaml", "."):
+        with pytest.raises(df.DfManifestRefused, match="settings_invalid"):
+            df.load_df_settings(tmp_path / name)
+
+
+# --- the command ------------------------------------------------------------
+
+
+@pytest.fixture
+def command(made, monkeypatch, capsys):
+    """Run ``build-df-manifest`` on the synthetic input; give the exit code and the JSON.
+
+    The counts and hashes of the synthetic input replace the real ones. The names still
+    come from the settings file, so the test fails if they are not passed on.
+    """
+
+    made.build(out_dir=made.tmp / "direct")  # writes the text files, and to compare with
+    text = SETTINGS.read_text(encoding="utf-8")
+    names = text.index("codecs:"), text.index("# What a real trial holds")
+    settings = made.tmp / "settings.yaml"
+    settings.write_text(
+        text[: names[0]]
+        + "codecs: [nocodec, codec_a]\nvocoders: [class_a, class_b]\n"
+        + text[names[1] :]
+    )
+    monkeypatch.setattr(
+        df,
+        "expected_df_eval",
+        lambda codecs, vocoders, **bonafide: dataclasses.replace(
+            EXPECTED, codecs=frozenset(codecs), vocoders=frozenset(vocoders), **bonafide
+        ),
+    )
+    la_dir = made.tmp / "la"
+    la_dir.mkdir()
+    made.la_catalog.rename(la_dir / "manifest.sqlite")
+    record = made.tmp / "reservation.json"
+    record.write_text(json.dumps(reservation.build_reservation_record(made.plan)))
+    text_files = ["--metadata", made.metadata_path, "--source-map", made.map_path]
+    build = {
+        "--audio-dir": made.audio, "--la-manifest-dir": la_dir,
+        "--reservation": record, "--out-dir": made.out,
+    }
+
+    def run(*extra, settings=settings, text_files=text_files, **changes):
+        chosen = {**build, **{f"--{k.replace('_', '-')}": v for k, v in changes.items()}}
+        if "--metadata-only" in extra:
+            chosen = {flag: v for flag, v in chosen.items() if flag not in build}
+        flags = [item for pair in chosen.items() if pair[1] is not None for item in pair]
+        capsys.readouterr()
+        code = main([
+            str(a) for a in
+            ["build-df-manifest", "--settings", settings, *text_files, *flags, *extra]
+        ])
+        out, err = capsys.readouterr()
+        return code, json.loads(out), err
+
+    return SimpleNamespace(run=run, build=build, record=record, settings=settings, la_dir=la_dir)
+
+
+def test_the_command_builds_what_the_module_builds(made, command):
+    code, result, err = command.run()
+    assert code == 0 and (result["status"], result["mode"]) == ("ok", "build")
+    direct = json.loads((made.tmp / "direct" / "manifest_summary.json").read_text())
+    for name in ("manifest_hash", "clip_tags_sha256", "df_counts"):
+        assert result[name] == direct[name]
+    assert result["settings_sha256"] == mm.file_checksum(command.settings)
+    assert result["git_commit"] == mm.git_commit()
+    assert "decoded 0 of 24 files" in err
+    rows, _ = mm.read_manifest_sqlite(made.out / "manifest.sqlite")
+    check_tags(rows, read_clip_tags(made.out / "manifest.sqlite"), result["clip_tags_sha256"])
+
+
+def test_the_metadata_can_be_checked_with_the_command(made, command, monkeypatch):
+    for name in ("_find_audio", "_load_la_development", "_decode_fully"):
+        monkeypatch.setattr(df, name, None)
+    code, result, _ = command.run("--metadata-only")
+    assert code == 0 and result["mode"] == "metadata_only"
+    assert result["df_counts"]["clips"]["vcc2018/spoof"] == 4
+    assert result["df_metadata_sha256"] == mm.file_checksum(made.metadata_path)
+    assert result["settings_sha256"] == mm.file_checksum(command.settings)
+    assert not made.out.exists()
+
+
+def test_other_development_roles_are_refused_before_audio_is_read(made, command, monkeypatch):
+    """A catalog that fits its own hash, but not the frozen reservation."""
+
+    swap = {"select": "threshold", "threshold": "select", None: None}
+    rows = [{**r, "development_role": swap[r["development_role"]]} for r in made.la_rows]
+    other = made.tmp / "other"
+    other.mkdir()
+    mm.write_manifest_sqlite(rows, other / "manifest.sqlite")
+    monkeypatch.setattr(df, "_decode_fully", None)
+    code, result, _ = command.run(la_manifest_dir=other)
+    assert (code, result["reason"]) == (1, "la_manifest_hash_mismatch")
+    assert result["got"] == mm.compute_manifest_hash(rows)
+    assert not made.out.exists()
+
+
+def test_the_real_settings_refuse_other_files(command, monkeypatch):
+    monkeypatch.undo()  # the real counts and hashes again
+    for extra in ((), ("--metadata-only",)):
+        code, result, _ = command.run(*extra, settings=SETTINGS)
+        assert (code, result["status"], result["reason"]) == (1, "refused", "input_hash_mismatch")
+
+
+@pytest.mark.parametrize("flag", ["audio_dir", "la_manifest_dir", "reservation", "out_dir"])
+def test_the_arguments_must_fit_the_mode(command, flag):
+    name = f"--{flag.replace('_', '-')}"
+    code, result, _ = command.run(**{flag: None})
+    assert (code, result["reason"], result["missing"]) == (1, "missing_arguments", [name])
+    code, result, _ = command.run("--metadata-only", name, command.build[name])
+    assert (code, result["reason"], result["arguments"]) == (1, "arguments_not_used", [name])
+
+
+def test_an_output_that_git_would_see_is_refused(command):
+    target = Path(__file__).parents[1] / "reports" / "df_manifest_test"
+    code, result, _ = command.run(out_dir=target)
+    assert (code, result["reason"]) == (1, "out_dir_not_ignored")
+    assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda record: {k: v for k, v in record.items() if k != "manifest_hash_after"},
+        lambda record: {**record, "manifest_hash_after": None},
+        lambda record: {**record, "manifest_hash_after": "0" * 63},
+        lambda record: {**record, "speakers": {}},
+        lambda record: [],
+    ],
+)
+def test_a_bad_reservation_record_is_refused(command, change):
+    command.record.write_text(json.dumps(change(json.loads(command.record.read_text()))))
+    code, result, _ = command.run()
+    assert (code, result["reason"]) == (1, "reservation_invalid")
+
+
+def test_a_missing_reservation_record_and_bad_settings_are_refused(made, command):
+    none = made.tmp / "none"
+    assert command.run(reservation=none)[1]["reason"] == "reservation_record_not_found"
+    assert command.run(settings=none)[1]["reason"] == "settings_invalid"
+    command.record.write_text("[" * 200_000)
+    assert command.run()[1]["reason"] == "reservation_invalid"
+
+
+def test_every_map_and_audio_folder_reaches_the_builder(made, command):
+    header, *rows = made.map_path.read_text().splitlines(keepends=True)
+    maps, folders = [], []
+    clips = sorted(made.audio.glob("*.flac"))
+    for part in range(2):
+        maps.append(made.tmp / f"part{part}.txt")
+        maps[part].write_text(header + "".join(rows[part::2]))
+        folders.append(made.tmp / f"audio{part}")
+        folders[part].mkdir()
+        for clip in clips[part::2]:
+            clip.rename(folders[part] / clip.name)
+    text_files = ["--metadata", made.metadata_path]
+    text_files += [item for path in maps for item in ("--source-map", path)]
+
+    code, result, _ = command.run("--metadata-only", text_files=text_files)
+    assert code == 0 and len(result["df_source_maps"]) == 2
+    code, result, _ = command.run(
+        "--audio-dir", folders[1], text_files=text_files, audio_dir=folders[0]
+    )
+    direct = json.loads((made.tmp / "direct" / "manifest_summary.json").read_text())
+    assert (code, result["manifest_hash"]) == (0, direct["manifest_hash"])
+
+
+@pytest.mark.parametrize("clean", [True, False])
+def test_the_code_state_is_the_one_before_the_build(command, monkeypatch, clean):
+    state = {"commit": "before", "clean": clean}
+    monkeypatch.setattr(cli, "git_commit", lambda: state["commit"])
+    monkeypatch.setattr(cli, "_tracked_files_clean", lambda: state["clean"])
+    load = df.load_df_settings
+
+    def change_the_checkout(path):
+        state.update(commit="after", clean=not clean)
+        return load(path)
+
+    monkeypatch.setattr(df, "load_df_settings", change_the_checkout)
+    code, result, _ = command.run()
+    assert (code, result["git_commit"], result["tracked_files_clean"]) == (0, "before", clean)
+
+
+@pytest.mark.parametrize("mode", [(), ("--metadata-only",)])
+def test_the_text_files_are_always_needed(command, mode):
+    code, result, _ = command.run(*mode, text_files=[])
+    assert (code, result["reason"]) == (1, "missing_arguments")
+    assert result["missing"] == ["--metadata", "--source-map"]
+
+
+def test_unusable_paths_are_refused_before_decoding(made, command, monkeypatch):
+    monkeypatch.setattr(df, "_decode_fully", None)
+    loop = made.tmp / "loop"
+    loop.symlink_to(loop)
+    below_a_file = made.metadata_path / "manifest"
+    for change, reason in [
+        ({"out_dir": below_a_file}, "out_dir_unusable"),
+        ({"out_dir": loop}, "out_dir_unusable"),
+        ({"audio_dir": loop}, "audio_dir_unreadable"),
+    ]:
+        code, result, _ = command.run(**change)
+        assert (code, result["reason"]) == (1, reason), change
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+def test_a_lack_of_permission_is_refused_before_decoding(made, command, monkeypatch):
+    monkeypatch.setattr(df, "_decode_fully", None)
+    locked = made.tmp / "locked"
+    locked.mkdir()
+    secret = made.tmp / "secret.txt"
+    secret.touch()
+    for path in (locked, secret):
+        path.chmod(0)
+    try:
+        for change, reason in [
+            ({"text_files": ["--metadata", secret, "--source-map", made.map_path]},
+             "input_unreadable"),
+            ({"audio_dir": locked}, "audio_dir_unreadable"),
+            ({"la_manifest_dir": locked}, "la_catalog_invalid"),
+            ({"reservation": locked / "record.json"}, "reservation_invalid"),
+            ({"out_dir": locked / "manifest"}, "out_dir_unusable"),
+        ]:
+            code, result, _ = command.run(**change)
+            assert (code, result["reason"]) == (1, reason), change
+    finally:
+        locked.chmod(0o700)
+
+
+def test_a_missing_git_is_refused_in_a_build_only(command, monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    code, result, _ = command.run()
+    assert (code, result["reason"]) == (1, "out_dir_unusable")
+    assert "git" in result["detail"]
+    code, result, _ = command.run("--metadata-only")
+    assert (code, result["git_commit"]) == (0, "unknown")
+
+
+def test_an_la_manifest_with_mixed_clip_ids_is_refused(command, made, monkeypatch):
+    def rows_with_mixed_ids(path):
+        return [{**made.la_rows[0], "clip_id": None}, made.la_rows[1]], {}
+
+    monkeypatch.setattr(df, "read_manifest_sqlite", rows_with_mixed_ids)
+    code, result, _ = command.run()
+    assert (code, result["reason"]) == (1, "la_catalog_invalid")

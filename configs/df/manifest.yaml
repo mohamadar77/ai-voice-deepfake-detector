@@ -1,0 +1,42 @@
+# What `build-df-manifest` needs to know about the ASVspoof 2021 DF text files, as read from
+# the real keys and file maps on 29 December 2026 (docs/data.md has their source and hashes).
+#
+# This file sits in a subfolder on purpose: an evaluation freeze pins every YAML file directly
+# under configs/. The release's counts and file hashes are fixed in df_manifest.py, not here,
+# so a wrong value below stops the build.
+version: df-manifest-v1
+
+# Field "codec" of trial_metadata.txt: nine conditions.
+codecs:
+  - nocodec
+  - low_mp3
+  - high_mp3
+  - low_m4a
+  - high_m4a
+  - low_ogg
+  - high_ogg
+  - mp3m4a
+  - oggm4a
+
+# Field "vocoder" of fake trials: five classes.
+vocoders:
+  - neural_vocoder_autoregressive
+  - neural_vocoder_nonautoregressive
+  - traditional_vocoder
+  - waveform_concatenation
+  - unknown
+
+# What a real trial holds in the attack and vocoder fields.
+bonafide:
+  attack: "-"
+  vocoder: bonafide
+
+# Both file maps (VCTK and VCC) have the same columns; fields count from 0. Field 1 names the
+# recording of a real trial and field 4 the source recording of a converted one. No row fills
+# both, and a row that does is refused.
+source_map_layout:
+  n_fields: 5
+  trial_field: 0
+  recording_fields: [1, 4]
+  header_rows: 1
+  delimiter: "\t"
