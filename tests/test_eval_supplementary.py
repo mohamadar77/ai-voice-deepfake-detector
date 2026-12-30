@@ -197,12 +197,56 @@ class TestRunSupplementary:
         assert slices["attack_A07"]["n_bonafide"] == 12 and slices["attack_A07"]["n_spoof"] == 12
         assert slices["duration_lt_1s"]["n_clips"] == 2
         assert slices["duration_lt_1s"]["low_support"] is True
+        # Two speakers are enough for an interval.
+        assert slices["duration_lt_1s"]["n_speakers"] == 2
+        assert "ci_lower" in slices["duration_lt_1s"]["candidates"]["cand_a"]["bootstrap"]["eer"]
         candidate = slices[PARTITION_ALL_SLICE]["candidates"]["cand_a"]
         assert set(candidate["bootstrap"]) == set(ALL_METRICS)
         eer = candidate["bootstrap"]["eer"]
         # Every fixture speaker holds one class only, so a few resamples are single-class.
         assert 0 < eer["n_valid_resamples"] <= record.bootstrap.n_resamples
         assert eer["ci_lower"] <= eer["ci_upper"]
+
+    def test_a_slice_resamples_only_its_own_speakers(self):
+        record, preds, spec = _setup()
+        # Put only four of the six speakers' clips in the under-one-second slice.
+        # Not the first four, so the slice's speakers have to be renumbered.
+        in_slice = sorted({p.speaker_id for p in preds})[2:]
+        preds = [
+            dataclasses.replace(p, duration_seconds=0.5 if p.speaker_id in in_slice else 3.0)
+            for p in preds
+        ]
+        report = run_supplementary(record, preds, spec, partition="evaluation")
+        clean = report["results"][0]
+        entry = {s["slice_id"]: s for s in clean["slices"]}["duration_lt_1s"]
+        assert entry["n_speakers"] == len(in_slice) < clean["n_speakers"]
+
+        # The same slice alone, as if the other speakers had never been recorded.
+        alone = run_supplementary(
+            record, [p for p in preds if p.speaker_id in in_slice], spec, partition="evaluation"
+        )
+        expected = {s["slice_id"]: s for s in alone["results"][0]["slices"]}["duration_lt_1s"]
+        assert entry["candidates"] == expected["candidates"]
+        assert entry["comparisons"] == expected["comparisons"]
+        assert "ci_lower" in entry["candidates"]["cand_a"]["bootstrap"]["eer"]
+
+    def test_a_slice_with_one_speaker_gets_no_interval(self):
+        record, preds, spec = _setup()
+        only = min(p.speaker_id for p in preds)
+        preds = [
+            dataclasses.replace(p, duration_seconds=0.5 if p.speaker_id == only else 3.0)
+            for p in preds
+        ]
+        report = run_supplementary(record, preds, spec, partition="evaluation")
+        for condition in report["results"]:
+            entry = {s["slice_id"]: s for s in condition["slices"]}["duration_lt_1s"]
+            assert entry["n_speakers"] == 1 and entry["n_clips"] > 0
+            for candidate in entry["candidates"].values():
+                for metric in candidate["bootstrap"].values():
+                    assert set(metric) == {"point_estimate"}
+            for comparison in entry["comparisons"]:
+                for difference in comparison["difference"].values():
+                    assert set(difference) == {"point_difference"}
 
     def test_paired_difference_uses_the_same_resamples(self):
         record, preds, _ = _setup()
