@@ -864,7 +864,8 @@ def check_metric_fields(metrics: Mapping[str, Any], bundle: str) -> None:
     """Every value the gate reads is present, of its type and in range.
 
     Counts are non-negative integers; ``eer`` and ``roc_auc`` are finite numbers
-    from 0 to 1. A boolean is neither. The refusal never repeats the value.
+    from 0 to 1; ``threshold`` is a finite number. A boolean is none of these. The
+    refusal never repeats the value.
     """
 
     def refuse(path: str, problem: str) -> None:
@@ -882,6 +883,11 @@ def check_metric_fields(metrics: Mapping[str, Any], bundle: str) -> None:
         # NaN and the infinities fail this too; no float() of a huge integer.
         if not 0 <= value <= 1:
             refuse(path, "not a finite number from 0 to 1")
+    value = _metric(metrics, "threshold", bundle)
+    if type(value) not in (int, float):
+        refuse("threshold", "not a number")
+    if not -float("inf") < value < float("inf"):
+        refuse("threshold", "not a finite number")
 
 
 def check_metric_totals(metrics: Mapping[str, Any], bundle: str) -> None:
@@ -973,6 +979,15 @@ def check_bundles(
         if not isinstance(metrics, Mapping) or not metrics:
             raise ProbeRefused("no_select_metrics", bundle=name)
         check_metric_fields(metrics, name)
+        # The gate scores at the bundle's threshold, so the recorded confusion
+        # counts are comparable only if they were taken at the same one.
+        if metrics["threshold"] != descriptor.threshold:
+            raise ProbeRefused(
+                "recorded_metrics_invalid",
+                bundle=name,
+                field="threshold",
+                problem="differs from the bundle's threshold",
+            )
         try:
             check_bundle_provenance(
                 descriptor,

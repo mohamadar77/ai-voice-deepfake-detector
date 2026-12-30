@@ -31,7 +31,7 @@ from voice_detector.manifest import (
 )
 from voice_detector.metrics import evaluate_clip_scores
 from voice_detector.reservation import ROLE_SELECT
-from voice_detector.scoring import SCORE_DIRECTION
+from voice_detector.scoring import DECISION_RULE, SCORE_DIRECTION
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBES = ROOT / "configs" / "silence" / "probes.yaml"
@@ -322,6 +322,9 @@ def write_catalog(manifest_dir: Path, rows: list[dict[str, Any]]) -> None:
     write_manifest_sqlite(rows, catalog, meta=meta)
 
 
+SELECT_THRESHOLD = 0.5
+
+
 def select_metrics() -> dict[str, Any]:
     """A complete ``dev_select_metrics`` block with the reservation's select counts.
 
@@ -340,7 +343,7 @@ def select_metrics() -> dict[str, Any]:
             + [0.0] * 5
             + [1.0] * (counts["n_spoof"] - 5)
         ),
-        threshold=0.5,
+        threshold=SELECT_THRESHOLD,
         score_direction=SCORE_DIRECTION,
     ).as_dict()
 
@@ -360,7 +363,13 @@ class Env:
         self.bundles.mkdir()
         self.names = ["cnn_clean_seed1", "cnn_augmented_seed1"]
         for name in self.names:
-            _cnn_bundle(self.bundles, name, run_label=name, dev_select_metrics=select_metrics())
+            _cnn_bundle(
+                self.bundles,
+                name,
+                run_label=name,
+                threshold={"value": SELECT_THRESHOLD, "decision_rule": DECISION_RULE},
+                dev_select_metrics=select_metrics(),
+            )
         self.write_pins()
 
     def write_pins(self, **override: dict[str, Any]) -> None:
@@ -744,6 +753,46 @@ def test_counts_that_do_not_add_up_are_refused(env, no_torch, field, named):
     for key in field.split("."):
         value = value[key]
     refused_metrics(env, changed_metrics(field, value + 1), named)
+
+
+@pytest.mark.parametrize(
+    "value, problem",
+    [
+        (MISSING, "missing"),
+        (None, "not a number"),
+        (True, "not a number"),
+        ("0.5", "not a number"),
+        (float("nan"), "not a finite number"),
+        (float("inf"), "not a finite number"),
+        (float("-inf"), "not a finite number"),
+    ],
+)
+def test_a_recorded_threshold_that_is_missing_or_not_finite_is_refused(
+    env, no_torch, value, problem
+):
+    env.edit_record(env.names[0], dev_select_metrics=changed_metrics("threshold", value))
+    error = refused("recorded_metrics_invalid", env.preflight)
+    assert error.details == {"bundle": env.names[0], "field": "threshold", "problem": problem}
+
+
+@pytest.mark.parametrize("value", [np.nextafter(SELECT_THRESHOLD, 1.0).item(), -1.5, 10**400])
+def test_metrics_taken_at_another_threshold_are_refused_before_any_decode(env, no_torch, value):
+    env.edit_record(env.names[1], dev_select_metrics=changed_metrics("threshold", value))
+    calls: list[Any] = []
+    error = refused(
+        "recorded_metrics_invalid",
+        sp.run_probe_dev,
+        env.inputs(),
+        preflight_fn=lambda _inputs: env.preflight(),
+        load_scorer=calls.append,
+        decode=calls.append,
+    )
+    assert error.details == {
+        "bundle": env.names[1],
+        "field": "threshold",
+        "problem": "differs from the bundle's threshold",
+    }
+    assert calls == []
 
 
 def test_every_bundle_is_checked_not_only_the_first(env, no_torch):
