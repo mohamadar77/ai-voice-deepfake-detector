@@ -136,6 +136,11 @@ changed.
 
 ### Added
 
+- `voice-detector build-df-manifest`: builds the manifest of the ASVspoof 2021 DF transfer
+  test from the 2019 LA development rows and the DF `eval` trials, with clip tags. It
+  accepts only the released keys and file maps and the LA manifest whose development roles
+  were frozen. `--metadata-only` checks the text files without audio. No DF audio has been
+  downloaded and no DF manifest has been built; no published result changed.
 - `voice-detector probe-dev` (#84): scores development `select` clips under nine edits of
   their edge silence with the four Phase 1 CNNs, after it reproduces each model's recorded
   `dev_select_metrics`. It writes per-clip scores to a git-ignored folder and an aggregate

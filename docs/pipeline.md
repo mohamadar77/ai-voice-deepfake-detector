@@ -72,6 +72,7 @@ Entry point: `uv run voice-detector <command>` (`src/voice_detector/cli.py`). Ar
 | `eval-supplement` | Post-report supplementary analysis (outside Phase 1; needs explicit authorization on an evaluation store) | no | store |
 | `serve` | FastAPI scorer; `--check` verifies the pinned bundle and exits | uploads only | bundle |
 | `probe-dev` | E0 silence probes of the CNNs on development `select` clips (#84); `--check` verifies and exits, `--stage report` rebuilds the report from the store | score: yes; `--check`: hashes only; report: no | score and `--check`: yes |
+| `build-df-manifest` | Combined manifest of the 2019 LA development rows and the ASVspoof 2021 DF `eval` trials, with clip tags; `--metadata-only` checks the text files and exits | build: every DF file; `--metadata-only`: no | DF keys and file maps; a build also needs the DF audio and the LA manifest |
 
 ### What `explore-data` refuses
 
@@ -118,6 +119,29 @@ that reason as its outcome and must be scored again.
 | --- | --- |
 | `store_incomplete`, `store_version`, `store_mismatch` | The store is unfinished, changed, or its files disagree |
 | `settings_changed`, `report_exists` | The settings are not the run's, or a report would be replaced without a reason |
+
+### What `build-df-manifest` refuses
+
+Each prints a JSON `reason` with its evidence and leaves no output. Everything except
+`audio_unreadable`, `self_check_failed` and a late `output_exists` is checked before any
+audio is decoded. [`data.md`](data.md) describes the manifest and its sources.
+
+| Reason | Cause |
+| --- | --- |
+| `missing_arguments`, `arguments_not_used` | The arguments do not fit the mode |
+| `out_dir_not_ignored`, `output_exists` | Git would see the output, or the folder is not empty |
+| `settings_invalid` | `configs/df/manifest.yaml` cannot be read or holds a wrong value |
+| `input_not_found`, `input_not_text`, `input_hash_mismatch` | A text file is missing, is not text (an archive, for example), or is not the released one |
+| `metadata_layout`, `duplicate_trial`, `unknown_value`, `attack_label_conflict`, `speaker_missing`, `source_map_layout`, `duplicate_map_entry`, `counts_mismatch`, `recording_in_two_sources` | The keys or file maps do not read as the release should |
+| `reservation_record_not_found`, `reservation_invalid` | The frozen reservation record is missing or damaged |
+| `la_catalog_not_found`, `la_catalog_invalid`, `la_manifest_hash_mismatch` | The LA manifest is missing, or is not the one whose development roles were frozen |
+| `la_development_empty`, `la_rows_incomplete`, `la_rows_invalid`, `la_speakers_unknown`, `la_speaker_not_in_evaluation`, `speaker_overlap`, `clip_id_overlap` | The LA rows cannot be used, or share speakers or clips with DF where they must not |
+| `audio_dir_not_found`, `audio_found_twice`, `audio_missing` | The audio folders do not hold each trial exactly once |
+| `audio_unreadable` | Files do not decode or are not 16 kHz mono; every one is listed |
+| `self_check_failed` | The written manifest differs from what was meant |
+
+An error of the file system itself, such as a lost disk, is not a refusal and ends the
+command with a traceback.
 
 ### What the evaluation commands refuse
 
