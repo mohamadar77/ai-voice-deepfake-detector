@@ -1210,7 +1210,7 @@ def check_report_text(
         raise ProbeRefused(
             "private_content_in_report",
             kinds=found,
-            hint="nothing was scored; text every report holds matches the private-content scan",
+            hint="nothing was scored; text a report can hold matches the private-content scan",
         )
 
 
@@ -2398,7 +2398,7 @@ def check_run_text(
     fixed = [*NOTES, SMOKE_NOTE, CODE_CHANGED_NOTE, NO_RECORDS_NOTE, ROOM_TONE_NOTE]
     parts = (
         (
-            "a word every report holds matches: build it on a host with another name",
+            "a word a report can hold matches: build it on a host with another name",
             {"words": REPORT_WORDS.split(), "notes": fixed},
         ),
         (

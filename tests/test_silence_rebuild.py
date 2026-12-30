@@ -849,6 +849,19 @@ def test_every_word_of_a_report_is_scanned_before_scoring(tmp_path, monkeypatch)
     smoke = smoke_prepared(tmp_path / "smoke")
     score(smoke)
     words = report_words(full.report_path.read_text() + smoke.report_path.read_text())
+    # A second scoring lists the first attempt, and replaces a report that appears meanwhile.
+    next_run(full, "again")
+    real_write_meta = sp.write_meta
+
+    def write_meta(*args):
+        full.report_path.write_bytes(smoke.report_path.read_bytes())
+        return real_write_meta(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sp, "write_meta", write_meta)
+        score(full)
+    words |= report_words(full.report_path.read_text())
+    assert {"outcome", "max_clips", "written"} <= words
     # What a rebuild scans before its statistics: run.json without the host name.
     for pre in (full, smoke):
         run = {k: v for k, v in ss.read_run(pre.out_dir)[0].items() if k != "hostname"}

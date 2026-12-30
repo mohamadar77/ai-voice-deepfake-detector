@@ -8,9 +8,10 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 `probe-dev` now refuses, before any decode, a bundle whose recorded development metrics were
 taken at a threshold other than the bundle's own ([#183](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/183)).
-It also refuses, before scoring, a host whose name equals a settings name or model family
-that every report holds. Such a host was refused only after scoring, when the report was
-written. Scores, statistics and file formats are unchanged.
+It also refuses, before scoring, a host whose name equals a settings name, a model family or
+one of three run-history words (`outcome`, `max_clips`, `written`) that a report can hold.
+Such a host could be refused only after scoring, when the report was written. Scores,
+statistics and file formats are unchanged.
 
 Fixes from the serving code review
 ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)). The model,
@@ -53,8 +54,9 @@ Nothing was retrained, and no published bundle, hash, threshold or result change
 
 Also `probe-dev`, the development-only probe of how much the Phase 1 CNNs rely on edge
 silence (E0, [#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)).
-It has not been run on real data. No model, threshold, frozen record or published result
-changed.
+It ran once on real data, on commit `6ec52b3`; the result is
+[recorded on #84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84#issuecomment-8218983584).
+No model, threshold, frozen record or published result changed.
 
 ### Changed behaviour
 
