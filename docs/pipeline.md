@@ -100,7 +100,15 @@ A freeze record pins the model bundles, the manifest (identity fields, checksums
 | `eval-freeze` | `bundle_without_provenance` | A CNN run record names neither a manifest nor a reservation (the four bundles published with `v0.1.0`), and `--expect-candidates` does not list the bundle's hash |
 | `eval-freeze` | `expected_record_invalid`, `candidates_mismatch` | The `--expect-candidates` record cannot be read, or the candidates differ from its candidates in any declared field |
 | `eval-freeze` | `tag_values_undeclared` | `clip_tags.values` does not list exactly the sources, codecs and vocoders that occur |
-| `eval-score` | `record_predates_checks` | Evaluation scoring under a record made before these checks |
+| `eval-freeze`, `eval-score` | `conditions_invalid`, `robustness_spec_invalid`, `dev_parity_invalid` | The settings could not be scored: `conditions` is not a list of distinct names with `clean`, `robustness_spec.yaml` does not define one of them, or `dev_parity` is missing or malformed |
+| `eval-score`, `eval-report` | `record_predates_checks` | Evaluation scoring, or a locked report, under a record made before these checks |
+| `eval-score` | `evaluation_already_run`, `evaluation_run_interrupted`, `evaluation_run_failed` | The ledger holds a run on at least one of these clips. An interrupted run continues with `--resume` and its store (the message names it); anything else needs `--second-run-reason` |
+| `eval-score` | `evaluation_store_exists`, `evaluation_store_lost`, `evaluation_run_mismatch`, `second_run_reason_invalid` | A new run onto an existing store; a resume of a run whose saved scores the store lacks, or under another record; a reason that is blank, names IDs, paths or a host, or comes with `--resume` |
+| `eval-score`, `eval-report` | `evaluation_run_superseded`, `evaluation_run_not_found` | Another run on the same clips made progress and closed this one; or the ledger holds no run for this store |
+| `eval-score` | `store_unwritable`, `store_unreadable` | The evaluation store cannot be written, in which case no run is claimed; or `--resume` found a file that is not a readable store |
+| `eval-score`, `eval-report` | `ledger_dir_invalid` | `VOICE_DETECTOR_LEDGER_DIR` is not an absolute path |
+| `eval-score`, `eval-report` | `evaluation_running`, `ledger_unreadable` | Another evaluation command holds the ledger; or the ledger file is damaged or of another version |
+| `eval-report` | `evaluation_run_incomplete`, `evaluation_already_reported`, `report_started_elsewhere`, `report_hash_mismatch`, `ledger_behind_record` | Scoring did not finish; the run has its final report; a cut-off report is finished only in its own `--out-dir`; the recorded report file changed; or the ledger is an older copy than the record |
 | `eval-score` | `analysis_fields_mismatch`, `preprocessing_settings_mismatch`, `config_hash_mismatch`, `bundle_hash_mismatch` | Something differs from what was frozen |
 | `eval-score` | `audio_checksum_mismatch` | A file differs from its manifest checksum; earlier conditions stay, and `--resume` continues with the right file |
 | `eval-score` | `tracked_files_changed`, `provenance_mismatch` | Evaluation scoring from changed files, or with another commit or library version than the development store |
@@ -124,7 +132,7 @@ A freeze record pins the model bundles, the manifest (identity fields, checksums
 | all three | `record_invalid` | The freeze record has an unknown field, a partial or malformed pin, or a version this command cannot handle |
 | `eval-report` | `provenance_mismatch`, `tracked_files_changed` | The two stores disagree, or the report would run from changed files. The report may come from a later, reviewed commit, which it names |
 
-So no commit or pull may happen between development and evaluation scoring, and no tracked file may be edited while a run is going: the condition being scored would be discarded. Score from a worktree of its own. If a refusal leaves a store with no predictions, delete it before running again. A run made entirely with older code is not stopped by these checks.
+So no commit or pull may happen between development and evaluation scoring, and no tracked file may be edited while a run is going: the condition being scored would be discarded. Score from a worktree of its own. If a refusal leaves a development store with no predictions, delete it before running again; continue an evaluation run with `--resume`. A run made entirely with older code is not stopped by these checks.
 
 #### Records with tag slices
 
@@ -148,9 +156,24 @@ wiring_check:
   reference_eer: {<candidate_id>: 0.1}   # every candidate, no other
 ```
 
-Scores are deterministic, so `--resume` after a failed check fails again. A second run needs the owner's approval and a new record; the commands do not enforce this.
+Scores are deterministic, so a failed check ends the run: `--resume` is refused. A further run needs the owner's approval, a new record and `--second-run-reason`. The commands enforce only the reason: they would score the same record again.
 
 These checks show that the tags are the frozen ones and fit the manifest. They cannot show that a tag is true.
+
+### The evaluation ledger
+
+A freeze record is a tracked file, so `git checkout` can return it to `FROZEN`. Every evaluation-partition run is therefore also recorded in a ledger outside the repository and the artifacts folder: `evaluation_ledger.db` in `VOICE_DETECTOR_LEDGER_DIR`, else `~/.local/state/voice-detector/` (or under `XDG_STATE_HOME`). Rows are only added.
+
+- A test set is the audio of the evaluation rows, by checksum. A run that shares a clip with an earlier one is a repeat. The published 2019 LA evaluation is built in, so reproducing it needs `--second-run-reason` even on an empty ledger.
+- The built-in evaluation is recognised by 1,024 of its 71,237 clips, so a small part of it can be missed: about 1 in 4 random subsets of 100 clips, and 5 of its 67 single-speaker subsets. Recorded runs are compared clip by clip.
+- A run that saved no score yet continues with `--resume` into a new store path. After the first saved condition it needs its own store.
+- Once one run saves scores or starts its report, every other unreported run on those clips that was already claimed is closed. So two results cannot be compared before one is chosen.
+- Each run gets one final report. It names the run, its reason, the scoring commit and the other runs. The run ID and claim time are part of it, so two identical evaluations have the same prediction hash and different report hashes.
+- A locked report runs against the ledger that scored the store.
+
+Copy the ledger with both prediction stores, the run records and the freeze record to the owner's archive **after scoring and again after the report**, when no evaluation command is running, and compare SHA-256. Restore it only where no ledger exists.
+
+This stops accidental repeats by one user on one host. It does not cover another host, user or ledger folder, a deleted or restored ledger, older code, direct calls to `score_partition`, or re-encoded audio. Across hosts the archive is the control.
 
 ### What `train-cnn` refuses
 

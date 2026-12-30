@@ -26,6 +26,15 @@ requires_librosa = pytest.mark.skipif(
 DEV_SPEAKERS = tuple(f"LA_{index:04d}" for index in range(1, 21))
 
 
+@pytest.fixture(autouse=True)
+def evaluation_ledger_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """No test may read or write the user's own evaluation ledger."""
+
+    folder = tmp_path / "ledger"
+    monkeypatch.setenv("VOICE_DETECTOR_LEDGER_DIR", str(folder))
+    return folder
+
+
 def _checksum(clip_id: str) -> str:
     return hashlib.sha256(clip_id.encode()).hexdigest()
 

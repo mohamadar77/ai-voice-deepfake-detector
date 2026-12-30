@@ -20,6 +20,7 @@ from test_eval_scoring import _bundle, _cnn_record, _lr_record
 from voice_detector import manifest as manifest_module
 from voice_detector import reservation as r
 from voice_detector.cli import main
+from voice_detector.eval_ledger import open_ledger
 from voice_detector.evaluation import (
     freeze_identity_hash,
     load_freeze_record,
@@ -34,6 +35,7 @@ from voice_detector.manifest import (
 )
 from voice_detector.prediction_store import (
     PredictionRow,
+    compute_predictions_hash,
     create_prediction_store,
     set_metadata_once,
     write_predictions,
@@ -333,7 +335,28 @@ def _full_store(
         for i in range(4)
     ]
     write_predictions(store, rows, freeze_record_hash=freeze_identity_hash(record))
+    if partition == "evaluation":
+        _claim_run(record, store)
     return store
+
+
+def _claim_run(record, store: Path) -> str:
+    """Put a hand-built evaluation store into the ledger, as a completed run."""
+
+    with open_ledger(create=True) as ledger:
+        run_id = ledger.claim(
+            frozenset({"synthetic"}),
+            freeze_identity=freeze_identity_hash(record),
+            manifest_hash=record.manifest_hash,
+            store_path=str(store.resolve()),
+            reason="test store",
+            git_commit="0" * 40,
+        )
+        ledger.record(
+            run_id, "completed", {"predictions_hash": compute_predictions_hash(store)}
+        )
+    set_metadata_once(store, "evaluation_run_id", run_id)
+    return run_id
 
 
 class TestReport:

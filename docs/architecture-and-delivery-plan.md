@@ -56,7 +56,7 @@ with no second environment or lockfile system.
 | Audio and features | Validate/decode, mono 16 kHz, four-second windows, deterministic inference, MFCC / log-Mel specification. Training crop and augmentation are an explicit separate mode. | `preprocessing.py`, `features.py`, `cnn_dataset.py` |
 | Training | Fit scaler, statistics and models only on training; select checkpoints on selection development; save immutable run artifacts. | `baseline.py`, `cnn_train.py`, `pretuning.py`, `cnn_pilot.py` |
 | Inference | Load a trusted versioned bundle; window scores to one clip score; apply the bundle's threshold. No training imports or fitting while serving. | `scoring.py`, `cnn_scoring.py`, `runtime.py` |
-| Evaluation | Verify the freeze record; score all declared candidates and conditions; persist predictions before metrics; bootstrap by group. | `evaluation.py`, `eval_preflight.py`, `eval_scoring.py`, `eval_report.py`, `bootstrap.py`, `metrics.py`, `prediction_store.py`, `eval_supplementary.py`, `tags.py` |
+| Evaluation | Verify the freeze record; score all declared candidates and conditions; persist predictions before metrics; bootstrap by group. | `evaluation.py`, `eval_preflight.py`, `eval_scoring.py`, `eval_report.py`, `bootstrap.py`, `metrics.py`, `prediction_store.py`, `eval_ledger.py`, `eval_ledger_sentinels.py`, `eval_supplementary.py`, `tags.py` |
 | Robustness | Deterministic noise/compression from a frozen spec, applied to both classes. | `augmentation.py`, `configs/robustness_spec.yaml` |
 | API | Typed upload/error contract, byte/decode/concurrency bounds, startup bundle verification, cleanup, health/readiness, metadata-only logs. | `serving/` (`app.py`, `service.py`, `decode.py`, `limits.py`, `loader.py`, `observability.py`, `schema.py`, `settings.py`) |
 | UI | Thin Streamlit client of the API; spectrogram, score, measured limitations. Never loads a model itself. | `ui.py` (calls the API over HTTP) |
@@ -328,6 +328,17 @@ Per the 13 October decision, the Linux Runtime Host serves as the unified target
 - The 13 October rule that every run is tracked in JSON plus a SQLite `runs` table is only half implemented: run records are JSON files in each bundle, and no `runs` table exists in `src/` (open as #54).
 - #56 and #68 (fixed 27 October 2026): `reserve-development` used to rewrite the committed frozen record on every run, replacing its freeze time and commit (the cause of the flaky test in #68). A matching re-run is now a restore that keeps the record byte-for-byte; a record naming a different manifest is refused without `--force`. See `docs/data.md`, "Development reservation".
 - 14 October review follow-ups ([archived review](archive/lr-baseline-review-2026-10-14.md)): the owner decision stands that completed issues stay closed and repairs get new linked issues. Issues #52 to #55 and #57 to #59 are still open on GitHub and sit in the Phase 2 milestone (demo-first scope cut); #56 was fixed separately (see above). The role-free versus role-bearing manifest hash gap (#52/#53) is disclosed in [`evaluation-protocol.md`](evaluation-protocol.md) section 10.
+
+### Evaluation ledger (owner approved 29 December 2026)
+
+For #163 and #172. Evaluation runs are recorded in a local ledger outside Git and the
+artifacts folder; [`pipeline.md`](pipeline.md#the-evaluation-ledger) is the authority for
+its rules and limits. Decided with the design: records without pinned fields take no new
+locked report (this replaces "Phase 1 records keep today's behaviour" for reports); a
+2019 LA reproduction needs a reason; any shared audio counts as a repeat, not only an
+identical set. The built-in 2019 LA run is recognised by a sample of 1,024 clips, so a small
+subset of it can be missed. Freeze records and their identity are unchanged. Reviewed with `/consult`
+(Claude Opus 5.6, two rounds).
 
 ## Proposed Phase 2 foundation contracts (proposed 6 November 2026 — not adopted)
 

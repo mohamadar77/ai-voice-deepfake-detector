@@ -6,6 +6,14 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 ## Unreleased
 
+Evaluation lifecycle ([#163](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/163),
+[#172](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/172)). Every
+evaluation-partition run is now recorded in a local ledger outside the repository.
+Scoring audio that was evaluated before needs `--second-run-reason`, each run gets one
+final report, and records without pinned fields (`v0.1.0`) take no new locked report.
+`eval-freeze` refuses settings that `eval-score` would refuse. No published record,
+bundle, store or result changed.
+
 Fixes from the serving code review
 ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)). The model,
 threshold, preprocessing and scores are unchanged.

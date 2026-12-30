@@ -24,9 +24,14 @@ from test_eval_cli import artifacts_root, clean_code  # noqa: F401 - fixtures
 from voice_detector import augmentation, eval_scoring, preprocessing
 from voice_detector import manifest as mm
 from voice_detector.cli import main
+from voice_detector.eval_ledger import open_ledger
 from voice_detector.evaluation import load_freeze_record
 from voice_detector.features import preprocessing_fingerprint
-from voice_detector.prediction_store import completed_pairs, get_metadata
+from voice_detector.prediction_store import (
+    completed_pairs,
+    compute_predictions_hash,
+    get_metadata,
+)
 from voice_detector.scoring import WaveformScore
 
 _STORES = {"development": "dev.db", "evaluation": "eval.db"}
@@ -262,6 +267,9 @@ def test_a_report_without_any_interval_is_not_final(run):
     # One speaker in evaluation: no speaker interval. Development keeps its twenty.
     with sqlite3.connect(run.tmp / "eval.db") as conn:
         conn.execute("UPDATE predictions SET speaker_id = 'one'")
+    with open_ledger(create=False) as ledger:  # the store as if scored this way
+        edited = compute_predictions_hash(run.tmp / "eval.db")
+        ledger.record(ledger.runs()[0].run_id, "completed", {"predictions_hash": edited})
 
     code, out = run.report("eval.db", "--dev-store", str(run.tmp / "dev.db"), "--bootstrap")
 
