@@ -71,6 +71,8 @@ Entry point: `uv run voice-detector <command>` (`src/voice_detector/cli.py`). Ar
 | `eval-report` | Metrics, slices and bootstrap intervals from a scored store | no | store |
 | `eval-supplement` | Post-report supplementary analysis (outside Phase 1; needs explicit authorization on an evaluation store) | no | store |
 | `serve` | FastAPI scorer; `--check` verifies the pinned bundle and exits | uploads only | bundle |
+| `probe-dev` | E0 silence probes of the CNNs on development `select` clips (#84); `--check` verifies and exits, `--stage report` rebuilds the report from the store | score: yes; `--check`: hashes only; report: no | score and `--check`: yes |
+| `build-df-manifest` | Combined manifest of the 2019 LA development rows and the ASVspoof 2021 DF `eval` trials, with clip tags; `--metadata-only` checks the text files and exits | build: every DF file; `--metadata-only`: no | DF keys and file maps; a build also needs the DF audio and the LA manifest |
 
 ### What `explore-data` refuses
 
@@ -87,6 +89,59 @@ These are the main refusals. Each prints a JSON `reason`, and all but the last e
 | `private_content_in_report` | The same check on the finished reports. The role has been scored, but no report is written |
 
 The committed `reports/data_exploration.json` counts as an earlier run.
+
+### What `probe-dev` refuses
+
+Each prints a JSON `reason`. The first group of rows is checked before any clip is scored
+(`private_content_in_report` can also refuse a finished report). The second group can stop
+a run after scoring has started, because it needs the audio: the run is then recorded with
+that reason as its outcome and must be scored again.
+
+| Reason | Cause |
+| --- | --- |
+| `missing_arguments`, `arguments_not_used`, `invalid_max_clips` | The arguments do not fit the stage |
+| `already_scored`, `private_content_in_rerun_reason`, `unreadable_report` | An earlier attempt needs `--rerun-reason`, the reason or an earlier record names a path, host or ID, or the report at `--report` cannot be read |
+| `output_paths_overlap`, `out_dir_not_ignored`, `report_path_not_ignored`, `output_not_writable` | An output cannot be written, or git would see it |
+| `tracked_files_changed`, `settings_not_tracked`, `probe_settings_invalid`, `unknown_condition`, `trim_rule_drifted`, `parity_tolerances_invalid` | The code or the settings are not the committed ones |
+| `no_bundles`, `missing_bundles`, `duplicate_bundle`, `bundle_not_found`, `bundle_not_pinned`, `bundle_hash_mismatch`, `bundle_invalid`, `bundle_pins_invalid`, `unsupported_model_family`, `mel_mismatch`, `bundle_load_failed` | A bundle is missing, is not a pinned CNN, or does not load |
+| `no_select_metrics`, `recorded_metrics_invalid`, `select_counts_mismatch`, `bundle_provenance_mismatch`, `reservation_mismatch` | A bundle's record does not fit the development reservation |
+| `catalog_not_found`, `catalog_unreadable`, `rows_invalid`, `row_not_select`, `pool_rows_invalid`, `subset_invalid` | The manifest rows are not what E0 reads |
+| `private_content_in_report` | Text the report holds matches the private-content scan, or the host name is only digits |
+
+| After scoring has started | Cause |
+| --- | --- |
+| `audio_checksum_mismatch`, `audio_unreadable` | A file changed, is gone or does not decode (`--check` finds a changed or missing file, not one that does not decode) |
+| `nonfinite_score`, `parity_failed` | A model's score is not a number, or the recorded metrics are not reproduced |
+| `subset_invalid`, `pool_rows_invalid` | No donor can be drawn, or a room-tone pool cannot be built |
+| `code_changed_during_run` | The tree changed while scoring; the scores are saved |
+
+| `--stage report` only | Cause |
+| --- | --- |
+| `store_incomplete`, `store_version`, `store_mismatch` | The store is unfinished, changed, or its files disagree |
+| `settings_changed`, `report_exists` | The settings are not the run's, or a report would be replaced without a reason |
+
+### What `build-df-manifest` refuses
+
+Each prints a JSON `reason` with its evidence and leaves no output. Everything except
+`audio_unreadable`, `self_check_failed` and a late `output_exists` is checked before any
+audio is decoded. [`data.md`](data.md) describes the manifest and its sources.
+
+| Reason | Cause |
+| --- | --- |
+| `missing_arguments`, `arguments_not_used` | The arguments do not fit the mode |
+| `out_dir_not_ignored`, `output_exists`, `out_dir_unusable` | Git would see the output, the folder is not empty, or it cannot be created or checked (no permission, a file in its path, no `git`) |
+| `settings_invalid` | `configs/df/manifest.yaml` cannot be read or holds a wrong value |
+| `input_not_found`, `input_unreadable`, `input_not_text`, `input_hash_mismatch` | A text file is missing, cannot be read, is not text (an archive, for example), or is not the released one |
+| `metadata_layout`, `duplicate_trial`, `unknown_value`, `attack_label_conflict`, `speaker_missing`, `source_map_layout`, `duplicate_map_entry`, `counts_mismatch`, `recording_in_two_sources` | The keys or file maps do not read as the release should |
+| `reservation_record_not_found`, `reservation_invalid` | The frozen reservation record is missing, unreadable or damaged |
+| `la_catalog_not_found`, `la_catalog_invalid`, `la_manifest_hash_mismatch` | The LA manifest is missing, unreadable or damaged, or is not the one whose development roles were frozen |
+| `la_development_empty`, `la_rows_incomplete`, `la_rows_invalid`, `la_speakers_unknown`, `la_speaker_not_in_evaluation`, `speaker_overlap`, `clip_id_overlap` | The LA rows cannot be used, or share speakers or clips with DF where they must not |
+| `audio_dir_not_found`, `audio_dir_unreadable`, `audio_found_twice`, `audio_missing` | An audio folder is missing or cannot be read, or the folders do not hold each trial exactly once |
+| `audio_unreadable` | Files do not decode or are not 16 kHz mono; every one is listed |
+| `self_check_failed` | The written manifest differs from what was meant |
+
+A file system error after decoding has started, such as a lost or full disk, is not a
+refusal and ends the command with a traceback.
 
 ### What the evaluation commands refuse
 

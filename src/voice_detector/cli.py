@@ -13,6 +13,7 @@ import json
 import math
 import os
 import platform
+import re
 import sqlite3
 import sys
 import tempfile
@@ -44,6 +45,7 @@ from voice_detector.reservation import (
     load_reservation_spec,
     parse_frozen_record,
     plan_reservation,
+    read_frozen_record,
     verify_frozen_reservation,
 )
 
@@ -1508,7 +1510,11 @@ def _check_codec_tooling() -> str:
     except Exception as exc:  # noqa: BLE001
         raise ScoringPreflightError(f"codec conditions need ffmpeg: {exc}") from exc
     encoders = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=30
+        ["ffmpeg", "-hide_banner", "-encoders"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
     ).stdout
     if "libopus" not in encoders:
         raise ScoringPreflightError("ffmpeg has no libopus encoder")
@@ -2398,6 +2404,157 @@ def _explore_data(
     return 0
 
 
+def _probe_dev(args: argparse.Namespace) -> int:
+    """E0 of the silence probes (#84): development select only; the body is in silence_probes."""
+
+    from voice_detector.silence_probes import (
+        ProbeInputs,
+        ProbeRefused,
+        ReportInputs,
+        check_probe_dev,
+        rebuild_report,
+        run_probe_dev,
+    )
+
+    scoring = {
+        "--bundle": args.bundle,
+        "--bundle-pins": args.bundle_pins,
+        "--manifest-dir": args.manifest_dir,
+        "--reservation": args.reservation,
+    }
+    progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
+    if args.stage == "report":
+        extra = {
+            **scoring,
+            "--all-spoof": args.all_spoof,
+            "--max-clips": args.max_clips is not None,
+            "--check": args.check,
+        }
+        if used := [flag for flag, value in extra.items() if value]:
+            return _refuse(
+                "arguments_not_used",
+                arguments=used,
+                hint="--stage report reads the settings and the store in --out-dir only",
+            )
+    elif missing := [flag for flag, value in scoring.items() if not value]:
+        return _refuse("missing_arguments", missing=missing)
+    try:
+        if args.stage == "report":
+            result = rebuild_report(
+                ReportInputs(
+                    probes_path=args.probes,
+                    out_dir=args.out_dir,
+                    report_path=args.report,
+                    rerun_reason=args.rerun_reason,
+                ),
+                progress=progress,
+            )
+        else:
+            inputs = ProbeInputs(
+                probes_path=args.probes,
+                bundle_dirs=tuple(args.bundle),
+                pins_path=args.bundle_pins,
+                manifest_dir=args.manifest_dir,
+                reservation_path=args.reservation,
+                out_dir=args.out_dir,
+                report_path=args.report,
+                rerun_reason=args.rerun_reason,
+                all_spoof=args.all_spoof,
+                max_clips=args.max_clips,
+            )
+            command = check_probe_dev if args.check else run_probe_dev
+            result = command(inputs, progress=progress)
+    except ProbeRefused as refusal:
+        return _refuse(refusal.reason, **refusal.details)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def _build_df_manifest(args: argparse.Namespace) -> int:
+    """The ASVspoof 2021 DF transfer manifest; the checks and the build are in df_manifest."""
+
+    from voice_detector.df_manifest import (
+        DfManifestRefused,
+        build_df_manifest,
+        load_df_settings,
+        load_df_trials,
+    )
+    from voice_detector.silence_probes import writes_into_repository
+
+    always = {"--metadata": args.metadata, "--source-map": args.source_map}
+    build_only = {
+        "--audio-dir": args.audio_dir,
+        "--la-manifest-dir": args.la_manifest_dir,
+        "--reservation": args.reservation,
+        "--out-dir": args.out_dir,
+    }
+    used = [flag for flag, value in build_only.items() if value]
+    if args.metadata_only and used:
+        return _refuse(
+            "arguments_not_used",
+            arguments=used,
+            hint="--metadata-only reads the keys and the file maps only",
+        )
+    needed = always if args.metadata_only else {**always, **build_only}
+    if missing := [flag for flag, value in needed.items() if not value]:
+        return _refuse("missing_arguments", missing=missing)
+    if not args.metadata_only:
+        try:
+            visible = writes_into_repository(args.out_dir, directory=True)
+        except (OSError, RuntimeError) as error:  # a locked folder, a link loop, or no git
+            return _refuse("out_dir_unusable", path=str(args.out_dir), detail=str(error))
+        if visible:
+            return _refuse(
+                "out_dir_not_ignored",
+                out_dir=str(args.out_dir),
+                hint="a manifest is never committed: use a git-ignored folder or one outside "
+                "the repository",
+            )
+
+    # Read before the build, which can take long enough for the checkout to change.
+    code = {"git_commit": git_commit(), "tracked_files_clean": _tracked_files_clean()}
+    try:
+        expected, layout, settings_sha256 = load_df_settings(args.settings)
+        source_maps = [(path, layout) for path in args.source_map]
+        if args.metadata_only:
+            metadata = load_df_trials(args.metadata, source_maps, expected)
+            result = {
+                "df_counts": dict(metadata.counts),
+                "df_metadata_sha256": metadata.metadata_sha256,
+                "df_source_maps": list(metadata.source_maps),
+            }
+        else:
+            # The hash covers the development roles, so it has to come from the frozen
+            # record: the catalog's own hash would prove nothing about them.
+            try:
+                if not args.reservation.is_file():
+                    return _refuse("reservation_record_not_found", record=str(args.reservation))
+                record, _ = read_frozen_record(args.reservation)
+                la_manifest_hash = record["manifest_hash_after"]
+                if not re.fullmatch("[0-9a-f]{64}", la_manifest_hash):
+                    raise ValueError(f"manifest_hash_after is no SHA-256: {la_manifest_hash!r}")
+            except (
+                OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError,
+            ) as error:
+                return _refuse("reservation_invalid", detail=f"{type(error).__name__}: {error}")
+            result = build_df_manifest(
+                metadata_path=args.metadata,
+                source_maps=source_maps,
+                audio_dirs=args.audio_dir,
+                la_catalog=args.la_manifest_dir / "manifest.sqlite",
+                la_manifest_hash=la_manifest_hash,
+                out_dir=args.out_dir,
+                expected=expected,
+                progress=lambda message: print(message, file=sys.stderr, flush=True),
+            )
+    except DfManifestRefused as refusal:
+        return _refuse(refusal.reason, **refusal.details)
+    mode = "metadata_only" if args.metadata_only else "build"
+    payload = {"status": "ok", "mode": mode, **result, **code, "settings_sha256": settings_sha256}
+    print(json.dumps(payload, indent=2, sort_keys=True))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="voice-detector")
     parser.add_argument("--version", action="version", version=__version__)
@@ -2985,6 +3142,86 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="required to score the select role again when a report or scores file exists",
     )
+    probe = subparsers.add_parser(
+        "probe-dev",
+        help="E0 silence probes of the Phase 1 CNNs on development select clips (#84)",
+    )
+    probe.add_argument("--probes", type=Path, required=True, help="configs/silence/probes.yaml")
+    probe.add_argument(
+        "--stage",
+        choices=("score", "report"),
+        default="score",
+        help="report: build the report again from the store in --out-dir; scores nothing",
+    )
+    probe.add_argument(
+        "--check",
+        action="store_true",
+        help="verify settings, bundles, rows and every checksum; score and write nothing",
+    )
+    probe.add_argument("--bundle", type=Path, action="append", help="a pinned CNN bundle; repeat")
+    probe.add_argument("--bundle-pins", type=Path, help="configs/silence/bundle_pins.yaml")
+    probe.add_argument("--manifest-dir", type=Path, help="holds manifest.sqlite")
+    probe.add_argument("--reservation", type=Path, help="reports/dev_reservation_frozen.json")
+    probe.add_argument(
+        "--out-dir",
+        type=Path,
+        required=True,
+        help="per-clip store; must be git-ignored or outside the repository",
+    )
+    probe.add_argument(
+        "--report",
+        type=Path,
+        required=True,
+        help="aggregate report; must be git-ignored or outside the repository",
+    )
+    probe.add_argument(
+        "--rerun-reason",
+        default=None,
+        help="required to score again, or to replace this run's report with --stage report",
+    )
+    probe.add_argument(
+        "--all-spoof",
+        action="store_true",
+        help="every select spoof clip instead of the declared subset (design 5.1 rescoring)",
+    )
+    probe.add_argument(
+        "--max-clips",
+        type=int,
+        default=None,
+        help="smoke only: the first N clips of each group; the report is marked smoke",
+    )
+    df_build = subparsers.add_parser(
+        "build-df-manifest",
+        help="build the ASVspoof 2021 DF transfer manifest, or check its text files only",
+    )
+    df_build.add_argument(
+        "--metadata-only",
+        action="store_true",
+        help="check the keys and the file maps; read no audio and write nothing",
+    )
+    df_build.add_argument("--settings", type=Path, default=Path("configs/df/manifest.yaml"))
+    df_build.add_argument("--metadata", type=Path, help="trial_metadata.txt; always needed")
+    df_build.add_argument(
+        "--source-map",
+        type=Path,
+        action="append",
+        help="a DF file map (VCTK and VCC); always needed; repeat",
+    )
+    df_build.add_argument(
+        "--audio-dir",
+        type=Path,
+        action="append",
+        help="a folder that holds DF .flac files itself, not in subfolders; repeat",
+    )
+    df_build.add_argument(
+        "--la-manifest-dir", type=Path, help="holds the reserved LA manifest.sqlite"
+    )
+    df_build.add_argument("--reservation", type=Path, help="reports/dev_reservation_frozen.json")
+    df_build.add_argument(
+        "--out-dir",
+        type=Path,
+        help="new or empty; must be git-ignored or outside the repository",
+    )
     serve = subparsers.add_parser(
         "serve",
         help="serve the deployed CNN scorer over HTTP (issue #9)",
@@ -3127,6 +3364,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             workers=args.workers,
             rerun_reason=args.rerun_reason,
         )
+    if args.command == "probe-dev":
+        return _probe_dev(args)
+    if args.command == "build-df-manifest":
+        return _build_df_manifest(args)
     if args.command == "serve":
         from voice_detector.serving.cli import run_serve
 

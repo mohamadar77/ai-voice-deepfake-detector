@@ -11,13 +11,15 @@ every candidate x condition:
 * evaluation-only duration slices (the report's duration slices pool both
   partitions).
 
-Speakers are resampled once per condition from the whole partition, using the
-freeze record's bootstrap seed, and every slice, candidate and comparison in that
-condition uses the same resamples. A clip's weight in a resample is the number of
-times its speaker was drawn, which is the same as repeating the speaker's clips.
-The intervals therefore differ slightly from the report's, which resamples
-speakers inside each slice. The analysis is descriptive: it uses the frozen
-thresholds and changes nothing in the freeze record.
+As in the report, speakers are resampled inside each slice: only those with a
+clip in the slice are drawn, using the freeze record's bootstrap seed. Every
+candidate and comparison in a slice uses the same resamples. A clip's weight in
+a resample is the number of times its speaker was drawn, which is the same as
+repeating the speaker's clips. Unlike the locked v1 report, resamples holding
+only one class are left out and ``n_valid_resamples`` counts the rest. A slice
+with fewer than two speakers gets point estimates and no intervals. The analysis
+is descriptive: it uses the frozen thresholds and changes nothing in the freeze
+record.
 """
 
 from __future__ import annotations
@@ -259,7 +261,7 @@ def _condition_task(task: dict[str, Any]) -> dict[str, Any]:
     scores_all = {
         c: np.array([p.clip_score for p in rows[c]], dtype=np.float64) for c in candidate_ids
     }
-    weights = resample_weights(len(speakers), task["n_resamples"], task["seed"])
+    partition_weights = resample_weights(len(speakers), task["n_resamples"], task["seed"])
 
     slice_specs: list[tuple[str, np.ndarray]] = [
         (PARTITION_ALL_SLICE, np.arange(len(reference), dtype=np.intp))
@@ -282,13 +284,20 @@ def _condition_task(task: dict[str, Any]) -> dict[str, Any]:
             continue
 
         is_spoof = is_spoof_all[members]
-        slice_speakers = speaker_idx[members]
+        # Renumber to the speakers present: they are the slice's resampling population.
+        present, slice_speakers = np.unique(speaker_idx[members], return_inverse=True)
+        if present.size == len(speakers):
+            weights = partition_weights
+        elif present.size >= 2:
+            weights = resample_weights(present.size, task["n_resamples"], task["seed"])
+        else:
+            weights = None
         n_spoof = int(np.count_nonzero(is_spoof))
         n_bonafide = n_clips - n_spoof
         entry.update(
             n_bonafide=n_bonafide,
             n_spoof=n_spoof,
-            n_speakers=int(np.unique(slice_speakers).size),
+            n_speakers=int(present.size),
             low_support=bool(min(n_bonafide, n_spoof) < min_count),
         )
 
@@ -303,15 +312,16 @@ def _condition_task(task: dict[str, Any]) -> dict[str, Any]:
                 member_ids, member_labels, scores,
                 threshold=thresholds[c], score_direction=SCORE_DIRECTION,
             ).as_dict()
-            draws[c] = resampled_metrics(
-                scores, is_spoof, slice_speakers, thresholds[c], weights, metrics
-            )
+            if weights is not None:
+                draws[c] = resampled_metrics(
+                    scores, is_spoof, slice_speakers, thresholds[c], weights, metrics
+                )
             candidates_out[c] = {
                 "metrics": point[c],
                 "bootstrap": {
                     m: {
                         "point_estimate": point[c][m],
-                        **(_interval(draws[c][m], confidence) or {}),
+                        **((_interval(draws[c][m], confidence) if draws else None) or {}),
                     }
                     for m in metrics
                 },
@@ -328,7 +338,10 @@ def _condition_task(task: dict[str, Any]) -> dict[str, Any]:
                     "point_difference": (
                         None if point_a is None or point_b is None else point_a - point_b
                     ),
-                    **(_interval(draws[a][m] - draws[b][m], confidence) or {}),
+                    **(
+                        (_interval(draws[a][m] - draws[b][m], confidence) if draws else None)
+                        or {}
+                    ),
                 }
             comparisons_out.append(
                 {"comparison_id": comparison["id"], "a": a, "b": b, "difference": per_metric}
@@ -457,8 +470,8 @@ def run_supplementary(
             "resampling_unit": bootstrap.resampling_unit,
             "method": bootstrap.method,
             "note": (
-                "speakers resampled once per condition from the whole partition; every "
-                "slice, candidate and comparison in the condition uses the same resamples"
+                "speakers resampled inside each slice; candidates and comparisons in a "
+                "slice use the same resamples; no interval with fewer than 2 speakers"
             ),
         },
         "metrics": list(spec.metrics),

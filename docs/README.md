@@ -80,6 +80,7 @@ are not.
 | [`../configs/serving.yaml`](../configs/serving.yaml) | The deployed bundle hash and exact threshold the service refuses to start without | [`pipeline.md`](pipeline.md), [`deployed-model-decision.md`](deployed-model-decision.md) |
 | [`../configs/deployed_model_summary.yaml`](../configs/deployed_model_summary.yaml) | The measured numbers the Streamlit UI displays, copied one-way from [`evaluation-results-g2.md`](evaluation-results-g2.md) and pinned by `tests/test_ui.py` | [`model-card.md`](model-card.md) |
 | [`../configs/cnn_study.yaml`](../configs/cnn_study.yaml) | The `mel-v1` feature contract, CNN architecture/budget and declared seeds | [`model-card.md`](model-card.md), [`architecture-and-delivery-plan.md`](architecture-and-delivery-plan.md) |
+| [`../configs/df/manifest.yaml`](../configs/df/manifest.yaml) | Codec and vocoder names, bona fide values and file map columns of the ASVspoof 2021 DF text files | [`data.md`](data.md) |
 
 ## Future research
 

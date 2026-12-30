@@ -14,6 +14,24 @@ final report, and records without pinned fields (`v0.1.0`) take no new locked re
 `eval-freeze` refuses settings that `eval-score` would refuse. No published record,
 bundle, store or result changed.
 
+`eval-supplement` now resamples only the speakers with a clip in each slice, as the locked
+report does, and gives no interval to a slice with fewer than two
+([#182](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/182)). It was never run
+on evaluation data.
+
+`probe-dev` now refuses, before any decode, a bundle whose recorded development metrics were
+taken at a threshold other than the bundle's own ([#183](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/183)).
+It also refuses, before scoring, a host whose name equals a settings name, a model family or
+one of three run-history words (`outcome`, `max_clips`, `written`) that a report can hold.
+Such a host could be refused only after scoring, when the report was written. Scores,
+statistics and file formats are unchanged.
+
+`ffmpeg` no longer inherits the terminal. A codec-augmented training run, or a scoring run
+with a codec condition, could be stopped at its first codec call when started in the
+background of a terminal, with no message
+([#177](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/177)). The
+transforms and their output are unchanged.
+
 Fixes from the serving code review
 ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)). The model,
 threshold, preprocessing and scores are unchanged.
@@ -52,6 +70,12 @@ Also a fix to the training crop of `train-cnn`
 ([#162](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/162)) and new run-record fields
 ([#153](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/153)). They apply to new runs only.
 Nothing was retrained, and no published bundle, hash, threshold or result changed.
+
+Also `probe-dev`, the development-only probe of how much the Phase 1 CNNs rely on edge
+silence (E0, [#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)).
+It ran once on real data, on commit `6ec52b3`; the result is
+[recorded on #84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84#issuecomment-8218983584).
+No model, threshold, frozen record or published result changed.
 
 ### Changed behaviour
 
@@ -139,6 +163,41 @@ Nothing was retrained, and no published bundle, hash, threshold or result change
 
 ### Added
 
+- `voice-detector build-df-manifest`: builds the manifest of the ASVspoof 2021 DF transfer
+  test from the 2019 LA development rows and the DF `eval` trials, with clip tags. It
+  accepts only the released keys and file maps and the LA manifest whose development roles
+  were frozen. `--metadata-only` checks the text files without audio. No DF audio has been
+  downloaded and no DF manifest has been built; no published result changed.
+- `voice-detector probe-dev` (#84): scores development `select` clips under nine edits of
+  their edge silence with the four Phase 1 CNNs, after it reproduces each model's recorded
+  `dev_select_metrics`. It writes per-clip scores to a git-ignored folder and an aggregate
+  report without clip or speaker IDs. Only development `select` clips are scored:
+  evaluation, train and `threshold` rows are filtered out and the rows are checked again
+  before decoding. Unpinned or missing Phase 1 bundles, untracked settings or pins files
+  and output paths git does not ignore are refused before any audio is decoded.
+  `configs/silence/probes.yaml` moves to `silence-probes-v2` (a v1 file is refused), and
+  `configs/silence/bundle_pins.yaml` pins the four CNN bundles. `CompactMelCNN` and the CNN
+  scorer gain per-column scores; their window scores are unchanged.
+  Corrected before its first run on real data: the paired intervals resample only speakers
+  with a paired clip (`n_speakers` there counts them); the report's `subset.all_spoof` is
+  the policy the draw used, true in a smoke run, and `subset.max_clips_per_group` records
+  the smoke cap (`null` otherwise); and before any audio is decoded, a missing or
+  malformed value inside `dev_select_metrics` is refused as `recorded_metrics_invalid`
+  (a wholly missing, empty or non-mapping block stays `no_select_metrics`).
+  Also before the first real run: the report is built only from the run's store, and
+  `--stage report` rebuilds it without scoring; `--check` verifies settings, bundles, rows
+  and every audio checksum and writes nothing; the subset draw and the output folders are
+  checked before any clip is scored. Each attempt records itself in the store folder before
+  scoring, and the history of runs comes from those records; a store whose files disagree is
+  refused; and input errors are refusals, not tracebacks. The store moves to
+  `silence-probe-store-v2` and the
+  report to `silence-probe-report-v2`, which adds ROC AUC, confusion matrices, balanced
+  accuracy, macro F1, speaker counts per class, intervals on EER, false alarms, detection
+  and score shift, paired differences from natural, the fake-minus-real room-tone contrast
+  in place of `tone_fake_minus_tone_real_eer`, and `report_history`. Reliance, readings and
+  the other contrasts are computed as before. A tree that changes while scoring is recorded in
+  `run.json` and noted in the report. [`docs/reproduction.md`](docs/reproduction.md)
+  gives the procedure.
 - `voice-detector explore-data`: clip measurements, a class comparison and a
   shortcut-only baseline on train and development, with its settings in
   `configs/data_exploration.yaml`. The results are in `reports/data_exploration.md` and

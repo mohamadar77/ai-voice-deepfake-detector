@@ -209,6 +209,110 @@ bundle hashes (e.g. `999bd10a…` for `cnn_augmented_seed1`), are **not** claime
 verified; to reproduce the reported numbers exactly, use the archived bundles
 (section 12).
 
+### Silence probes of the CNNs (E0, optional; not yet run)
+
+[#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84) asks how much
+the four Phase 1 CNNs rely on edge silence. `probe-dev` answers it on development
+`select` clips only, trains nothing and changes no Phase 1 record. **No real run has been
+made, and this section does not authorize one.** It needs the four archived bundles
+(section 12), the dataset and the manifest.
+
+Use the same two output paths for every attempt, and run one attempt at a time. Each
+attempt records itself in `--out-dir/attempts/` before it scores anything, and the history of
+earlier runs is read from those records and from the report at `--report`. A new folder with
+a new report path starts an empty history, so also post each authorised attempt on #84.
+
+```bash
+probe() {
+  uv run voice-detector probe-dev \
+    --probes configs/silence/probes.yaml \
+    --out-dir artifacts/silence_probes \
+    --report artifacts/silence_probes_report.json "$@"
+}
+inputs=(--bundle-pins configs/silence/bundle_pins.yaml
+  --manifest-dir artifacts/manifests
+  --reservation reports/dev_reservation_frozen.json
+  --bundle artifacts/cnn_clean_seed1 --bundle artifacts/cnn_clean_seed2
+  --bundle artifacts/cnn_augmented_seed1 --bundle artifacts/cnn_augmented_seed2)
+
+probe "${inputs[@]}" --check   # loads the models, hashes every audio file; writes nothing
+probe "${inputs[@]}"           # scores, then writes the report
+```
+
+Before and during the run:
+
+- The tracked files must be clean. Do not pull, switch branch or edit until it ends: a
+  changed tree stops the report (`code_changed_during_run`), and a report built later from that
+  run says so.
+- Run it in a session that survives a disconnect, such as `tmux`.
+- After any earlier attempt, `--check` asks for `--rerun-reason` too, as the run will.
+- A few failures can only happen once scoring has started (donor draw, room-tone pools,
+  decoding, a non-finite score, the parity gate); [`pipeline.md`](pipeline.md) lists them.
+- `--check` reads and hashes every file but decodes and scores nothing. `--max-clips N`
+  **scores real data**, so a smoke run needs the same authorization as a full one.
+- The design estimated about an hour of scoring. A review estimated 7 to 8 minutes of
+  statistics after it, on 10,000 resamples; on made-up scores an Intel Mac took 144
+  seconds per model, about 10 minutes for four. Neither is measured on the Linux host.
+  The fake room-tone pool takes about 1.5 GB of memory.
+
+A failure after scoring does not lose the run. The report is built from the store in
+`--out-dir`, so it can be built again without bundles, manifest or audio:
+
+```bash
+probe --stage report
+```
+
+Give `--rerun-reason` to replace a report that the run did not find when it started; the
+new report lists it under `report_history`. `rerun_history` lists every other attempt,
+earlier or later, with its reason and outcome (`null`: the process stopped before it could
+say). A report built from a store copied away from its records says so
+(`provenance.attempt_records_found`). `--out-dir` holds clip and speaker IDs and the host
+name: never commit or delete it. `store_sha256` differs between two otherwise identical
+runs, because `run.json` holds timings and a run ID; compare the hashes of the condition
+files instead.
+
+The report path must be one git ignores. Committing an approved summary is a separate
+decision: copy the report to its committed path by hand, after reading it.
+
+### ASVspoof 2021 DF transfer manifest (Phase 2; not yet built)
+
+`build-df-manifest` prepares the data of the Phase 2 transfer test and scores nothing.
+[`data.md`](data.md) lists the downloads and their fingerprints. **No DF audio has been
+downloaded, and this section does not authorize it.** Check the text files first; this takes
+seconds and needs no audio:
+
+```bash
+df_text=(--metadata "$DF_KEYS/keys/DF/CM/trial_metadata.txt"
+  --source-map "$DF_MAPS/ASVspoof2021_DF_VCTK_MetaInfo.tsv"
+  --source-map "$DF_MAPS/ASVspoof2021_DF_VCC_MetaInfo.tsv")
+
+uv run voice-detector build-df-manifest --metadata-only "${df_text[@]}"
+```
+
+A build decodes all 533,928 DF files. It publishes the whole manifest or none of it:
+
+```bash
+uv run voice-detector build-df-manifest "${df_text[@]}" \
+  --audio-dir "$DF_AUDIO" \
+  --la-manifest-dir artifacts/manifest \
+  --reservation reports/dev_reservation_frozen.json \
+  --out-dir "$DF_MANIFEST" > "$DF_MANIFEST.build-$(date +%Y%m%dT%H%M%S).json"
+```
+
+- Repeat `--audio-dir` for each folder of `.flac` files; subfolders are not searched.
+- Give an `--out-dir` that outlives the checkout, not one inside a temporary worktree.
+- Run it in a session that survives a disconnect, such as `tmux`. Progress goes to stderr
+  and the result, or the refusal with every bad file, to stdout.
+- Keep the printed result: only it holds the settings hash and whether tracked files were
+  clean. The command above saves it beside the output folder, under a new name each time.
+  The folder that will hold `$DF_MANIFEST` must exist first. The file holds local paths, so
+  never commit it.
+- A build that is killed can leave a hidden `.<folder name>.partial-<number>` folder beside
+  the output folder. Delete it once no build is running.
+- Do not pull, switch branch or edit until it ends. The manifest records the commit found
+  when it is written; the printed result records the one found at the start.
+- The duration has not been measured.
+
 ## 7. Evaluation freeze, scoring and report
 
 These stages are one-way (`DRAFT -> FROZEN -> SCORED -> REPORTED`; see

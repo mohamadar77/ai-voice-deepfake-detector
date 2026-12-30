@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +126,15 @@ def _describe_record(record: dict[str, Any], candidate_id: str) -> dict[str, Any
     }
 
 
+@dataclass(frozen=True)
+class ColumnScores:
+    """Per-window scores, per-column scores ``(n_windows, n_columns)`` and window spans."""
+
+    window_scores: np.ndarray
+    column_scores: np.ndarray
+    spans: tuple[tuple[int, int], ...]
+
+
 class CnnClipScorer:
     """Scores decoded waveforms with a loaded CNN bundle."""
 
@@ -188,6 +198,47 @@ class CnnClipScorer:
                 logits = self._model(batch)
                 scores.append((logits[:, 1] - logits[:, 0]).cpu().numpy())
         return np.concatenate(scores).astype(np.float64), spans
+
+    def score_with_columns(self, waveform: np.ndarray) -> ColumnScores:
+        """Window scores and per-column scores from the same forward pass.
+
+        Window scores equal :meth:`window_scores`: same windows, same batches,
+        same layers. Column ``t`` of a window scores
+        ``column_logit[spoof] - column_logit[bonafide]``; their mean over a
+        window is its score to rounding.
+        """
+
+        if waveform.ndim != 1 or waveform.size == 0:
+            raise ValueError("waveform must be a non-empty 1-D array")
+        if not np.all(np.isfinite(waveform)):
+            raise ValueError("waveform contains non-finite samples")
+        samples = np.ascontiguousarray(waveform, dtype=np.float32)
+        spec = self._mel_spec
+        spans = window_spans(
+            samples.size, window_samples=spec.window_samples, n_fft=spec.n_fft
+        )
+        windows: list[np.ndarray] = []
+        columns: list[np.ndarray] = []
+        with torch.inference_mode():
+            spectrograms = [
+                segment_to_spectrogram(
+                    repeat_pad(samples[start:stop], spec.window_samples),
+                    self._mel_transform,
+                    self._mean,
+                    self._std,
+                )
+                for start, stop in spans
+            ]
+            for offset in range(0, len(spectrograms), _WINDOW_CHUNK):
+                batch = torch.stack(spectrograms[offset : offset + _WINDOW_CHUNK])
+                logits, column_logits = self._model.forward_with_columns(batch)
+                windows.append((logits[:, 1] - logits[:, 0]).cpu().numpy())
+                columns.append((column_logits[..., 1] - column_logits[..., 0]).cpu().numpy())
+        return ColumnScores(
+            window_scores=np.concatenate(windows).astype(np.float64),
+            column_scores=np.concatenate(columns).astype(np.float64),
+            spans=spans,
+        )
 
     def window_scores(self, waveform: np.ndarray) -> np.ndarray:
         """Per-window ``logit[spoof] - logit[bonafide]`` as float64."""
