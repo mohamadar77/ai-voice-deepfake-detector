@@ -9,6 +9,12 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 `probe-dev` now refuses, before any decode, a bundle whose recorded development metrics were
 taken at a threshold other than the bundle's own ([#183](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/183)).
 
+`ffmpeg` no longer inherits the terminal. A codec-augmented training run, or a scoring run
+with a codec condition, could be stopped at its first codec call when started in the
+background of a terminal, with no message
+([#177](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/177)). The
+transforms and their output are unchanged.
+
 Fixes from the serving code review
 ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)). The model,
 threshold, preprocessing and scores are unchanged.
