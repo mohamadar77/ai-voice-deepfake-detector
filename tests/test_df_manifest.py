@@ -11,6 +11,7 @@ import dataclasses
 import errno
 import hashlib
 import json
+import os
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,9 +21,9 @@ import pytest
 import soundfile as sf
 from conftest import full_manifest_rows, manifest_row
 
+from voice_detector import cli, reservation
 from voice_detector import df_manifest as df
 from voice_detector import manifest as mm
-from voice_detector import reservation
 from voice_detector.cli import main
 from voice_detector.eval_preflight import check_declared_values, check_slices, check_tags
 from voice_detector.evaluation import BootstrapSpec, SliceDefinition, compute_config_hashes
@@ -766,6 +767,10 @@ def test_the_settings_sit_where_no_evaluation_freeze_pins_them():
         ("header_rows: 1", "header_rows: -1"),
         (r'delimiter: "\t"', 'delimiter: ""'),
         (r'delimiter: "\t"', "delimiter: 9"),
+        ("n_fields: 5", 'n_fields: !!int ""'),  # PyYAML raises no YAMLError on these four
+        ("n_fields: 5", "n_fields: !!bool x"),
+        ("n_fields: 5", "n_fields: !!timestamp x"),
+        ("n_fields: 5", "n_fields: " + "[" * 5000),
     ],
 )
 def test_wrong_settings_are_refused(tmp_path, old, new):
@@ -824,7 +829,7 @@ def command(made, monkeypatch, capsys):
         "--reservation": record, "--out-dir": made.out,
     }
 
-    def run(*extra, settings=settings, **changes):
+    def run(*extra, settings=settings, text_files=text_files, **changes):
         chosen = {**build, **{f"--{k.replace('_', '-')}": v for k, v in changes.items()}}
         if "--metadata-only" in extra:
             chosen = {flag: v for flag, v in chosen.items() if flag not in build}
@@ -848,7 +853,6 @@ def test_the_command_builds_what_the_module_builds(made, command):
         assert result[name] == direct[name]
     assert result["settings_sha256"] == mm.file_checksum(command.settings)
     assert result["git_commit"] == mm.git_commit()
-    assert "tracked_files_clean" in result
     assert "decoded 0 of 24 files" in err
     rows, _ = mm.read_manifest_sqlite(made.out / "manifest.sqlite")
     check_tags(rows, read_clip_tags(made.out / "manifest.sqlite"), result["clip_tags_sha256"])
@@ -923,3 +927,107 @@ def test_a_missing_reservation_record_and_bad_settings_are_refused(made, command
     none = made.tmp / "none"
     assert command.run(reservation=none)[1]["reason"] == "reservation_record_not_found"
     assert command.run(settings=none)[1]["reason"] == "settings_invalid"
+    command.record.write_text("[" * 200_000)
+    assert command.run()[1]["reason"] == "reservation_invalid"
+
+
+def test_every_map_and_audio_folder_reaches_the_builder(made, command):
+    header, *rows = made.map_path.read_text().splitlines(keepends=True)
+    maps, folders = [], []
+    clips = sorted(made.audio.glob("*.flac"))
+    for part in range(2):
+        maps.append(made.tmp / f"part{part}.txt")
+        maps[part].write_text(header + "".join(rows[part::2]))
+        folders.append(made.tmp / f"audio{part}")
+        folders[part].mkdir()
+        for clip in clips[part::2]:
+            clip.rename(folders[part] / clip.name)
+    text_files = ["--metadata", made.metadata_path]
+    text_files += [item for path in maps for item in ("--source-map", path)]
+
+    code, result, _ = command.run("--metadata-only", text_files=text_files)
+    assert code == 0 and len(result["df_source_maps"]) == 2
+    code, result, _ = command.run(
+        "--audio-dir", folders[1], text_files=text_files, audio_dir=folders[0]
+    )
+    direct = json.loads((made.tmp / "direct" / "manifest_summary.json").read_text())
+    assert (code, result["manifest_hash"]) == (0, direct["manifest_hash"])
+
+
+@pytest.mark.parametrize("clean", [True, False])
+def test_the_code_state_is_the_one_before_the_build(command, monkeypatch, clean):
+    state = {"commit": "before", "clean": clean}
+    monkeypatch.setattr(cli, "git_commit", lambda: state["commit"])
+    monkeypatch.setattr(cli, "_tracked_files_clean", lambda: state["clean"])
+    load = df.load_df_settings
+
+    def change_the_checkout(path):
+        state.update(commit="after", clean=not clean)
+        return load(path)
+
+    monkeypatch.setattr(df, "load_df_settings", change_the_checkout)
+    code, result, _ = command.run()
+    assert (code, result["git_commit"], result["tracked_files_clean"]) == (0, "before", clean)
+
+
+@pytest.mark.parametrize("mode", [(), ("--metadata-only",)])
+def test_the_text_files_are_always_needed(command, mode):
+    code, result, _ = command.run(*mode, text_files=[])
+    assert (code, result["reason"]) == (1, "missing_arguments")
+    assert result["missing"] == ["--metadata", "--source-map"]
+
+
+def test_unusable_paths_are_refused_before_decoding(made, command, monkeypatch):
+    monkeypatch.setattr(df, "_decode_fully", None)
+    loop = made.tmp / "loop"
+    loop.symlink_to(loop)
+    below_a_file = made.metadata_path / "manifest"
+    for change, reason in [
+        ({"out_dir": below_a_file}, "out_dir_unusable"),
+        ({"out_dir": loop}, "out_dir_unusable"),
+        ({"audio_dir": loop}, "audio_dir_unreadable"),
+    ]:
+        code, result, _ = command.run(**change)
+        assert (code, result["reason"]) == (1, reason), change
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+def test_a_lack_of_permission_is_refused_before_decoding(made, command, monkeypatch):
+    monkeypatch.setattr(df, "_decode_fully", None)
+    locked = made.tmp / "locked"
+    locked.mkdir()
+    secret = made.tmp / "secret.txt"
+    secret.touch()
+    for path in (locked, secret):
+        path.chmod(0)
+    try:
+        for change, reason in [
+            ({"text_files": ["--metadata", secret, "--source-map", made.map_path]},
+             "input_unreadable"),
+            ({"audio_dir": locked}, "audio_dir_unreadable"),
+            ({"la_manifest_dir": locked}, "la_catalog_invalid"),
+            ({"reservation": locked / "record.json"}, "reservation_invalid"),
+            ({"out_dir": locked / "manifest"}, "out_dir_unusable"),
+        ]:
+            code, result, _ = command.run(**change)
+            assert (code, result["reason"]) == (1, reason), change
+    finally:
+        locked.chmod(0o700)
+
+
+def test_a_missing_git_is_refused_in_a_build_only(command, monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    code, result, _ = command.run()
+    assert (code, result["reason"]) == (1, "out_dir_unusable")
+    assert "git" in result["detail"]
+    code, result, _ = command.run("--metadata-only")
+    assert (code, result["git_commit"]) == (0, "unknown")
+
+
+def test_an_la_manifest_with_mixed_clip_ids_is_refused(command, made, monkeypatch):
+    def rows_with_mixed_ids(path):
+        return [{**made.la_rows[0], "clip_id": None}, made.la_rows[1]], {}
+
+    monkeypatch.setattr(df, "read_manifest_sqlite", rows_with_mixed_ids)
+    code, result, _ = command.run()
+    assert (code, result["reason"]) == (1, "la_catalog_invalid")

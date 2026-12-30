@@ -284,7 +284,11 @@ def load_df_settings(path: Path | str) -> tuple[DfExpectations, SourceMapLayout,
             header_rows=_integer(fields["header_rows"], "header_rows"),
             delimiter=delimiter,
         )
-    except (OSError, ValueError, TypeError, yaml.YAMLError) as error:
+    except (
+        # PyYAML raises the last three itself, on a bad explicit tag or very deep nesting.
+        OSError, ValueError, TypeError, yaml.YAMLError, LookupError, AttributeError,
+        RecursionError,
+    ) as error:
         raise DfManifestRefused(
             "settings_invalid", path=str(path), detail=f"{type(error).__name__}: {error}"
         ) from error
@@ -304,9 +308,12 @@ class DfMetadata:
 def _read_text(path: Path) -> tuple[str, str]:
     """The text of a file and the SHA-256 of the same bytes."""
 
-    if not path.is_file():
-        raise DfManifestRefused("input_not_found", path=str(path))
-    data = path.read_bytes()
+    try:
+        if not path.is_file():
+            raise DfManifestRefused("input_not_found", path=str(path))
+        data = path.read_bytes()
+    except OSError as error:
+        raise DfManifestRefused("input_unreadable", path=str(path), detail=str(error)) from error
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -555,12 +562,12 @@ def _load_la_development(
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """The development rows of the LA manifest with the given hash, and its metadata."""
 
-    if not catalog.is_file():
-        raise DfManifestRefused("la_catalog_not_found", catalog=str(catalog))
     try:
+        if not catalog.is_file():
+            raise DfManifestRefused("la_catalog_not_found", catalog=str(catalog))
         rows, meta = read_manifest_sqlite(catalog)
         actual = compute_manifest_hash(rows)
-    except (sqlite3.Error, KeyError) as error:
+    except (sqlite3.Error, KeyError, TypeError, OSError) as error:
         raise DfManifestRefused(
             "la_catalog_invalid", catalog=str(catalog), detail=f"{type(error).__name__}: {error}"
         ) from error
@@ -615,17 +622,27 @@ def _find_audio(trials: Sequence[DfTrial], audio_dirs: Sequence[Path]) -> dict[s
     wanted = {f"{trial.clip_id}{AUDIO_SUFFIX}": trial.clip_id for trial in trials}
     found: dict[str, Path] = {}
     twice: set[str] = set()
-    for directory in {Path(d).resolve() for d in audio_dirs}:
-        if not directory.is_dir():
-            raise DfManifestRefused("audio_dir_not_found", path=str(directory))
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                clip_id = wanted.get(entry.name)
-                if clip_id is None or not entry.is_file():
-                    continue
-                if clip_id in found:
-                    twice.add(clip_id)
-                found[clip_id] = directory / entry.name
+    searched: set[Path] = set()
+    for given in audio_dirs:
+        try:
+            directory = Path(given).resolve()
+            if directory in searched:
+                continue
+            searched.add(directory)
+            if not directory.is_dir():
+                raise DfManifestRefused("audio_dir_not_found", path=str(directory))
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    clip_id = wanted.get(entry.name)
+                    if clip_id is None or not entry.is_file():
+                        continue
+                    if clip_id in found:
+                        twice.add(clip_id)
+                    found[clip_id] = directory / entry.name
+        except (OSError, RuntimeError) as error:  # resolve() raises the latter on a link loop
+            raise DfManifestRefused(
+                "audio_dir_unreadable", path=str(given), detail=str(error)
+            ) from error
     if twice:
         raise DfManifestRefused("audio_found_twice", **_some(twice))
     missing = set(wanted.values()) - found.keys()
@@ -756,8 +773,13 @@ def build_df_manifest(
     from voice_detector.eval_preflight import check_tags
     from voice_detector.evaluation import FreezeMismatchError
 
-    out_dir = Path(out_dir).resolve()
-    _check_out_dir(out_dir)
+    try:
+        out_dir = Path(out_dir).resolve()
+        _check_out_dir(out_dir)
+    except (OSError, RuntimeError) as error:
+        raise DfManifestRefused(
+            "out_dir_unusable", path=str(out_dir), detail=str(error)
+        ) from error
     metadata = load_df_trials(metadata_path, source_maps, expected)
     trials = metadata.trials
     la_rows, la_meta = _load_la_development(Path(la_catalog), la_manifest_hash, trials)
@@ -766,9 +788,14 @@ def build_df_manifest(
     audio = _find_audio(trials, audio_dirs)
 
     # Everything is written beside the output folder and moved there in one step.
-    out_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = out_dir.with_name(f".{out_dir.name}.partial-{os.getpid()}")
-    staging.mkdir()
+    try:
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        staging.mkdir()
+    except OSError as error:
+        raise DfManifestRefused(
+            "out_dir_unusable", path=str(out_dir), detail=str(error)
+        ) from error
     try:
         df_rows = _df_rows(trials, audio, progress)
         rows = sorted([*la_rows, *df_rows], key=lambda row: row["clip_id"])

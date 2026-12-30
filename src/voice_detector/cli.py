@@ -2201,28 +2201,35 @@ def _build_df_manifest(args: argparse.Namespace) -> int:
     )
     from voice_detector.silence_probes import writes_into_repository
 
+    always = {"--metadata": args.metadata, "--source-map": args.source_map}
     build_only = {
         "--audio-dir": args.audio_dir,
         "--la-manifest-dir": args.la_manifest_dir,
         "--reservation": args.reservation,
         "--out-dir": args.out_dir,
     }
-    if args.metadata_only:
-        if used := [flag for flag, value in build_only.items() if value]:
-            return _refuse(
-                "arguments_not_used",
-                arguments=used,
-                hint="--metadata-only reads the keys and the file maps only",
-            )
-    elif missing := [flag for flag, value in build_only.items() if not value]:
-        return _refuse("missing_arguments", missing=missing)
-    elif writes_into_repository(args.out_dir, directory=True):
+    used = [flag for flag, value in build_only.items() if value]
+    if args.metadata_only and used:
         return _refuse(
-            "out_dir_not_ignored",
-            out_dir=str(args.out_dir),
-            hint="a manifest is never committed: use a git-ignored folder or one outside "
-            "the repository",
+            "arguments_not_used",
+            arguments=used,
+            hint="--metadata-only reads the keys and the file maps only",
         )
+    needed = always if args.metadata_only else {**always, **build_only}
+    if missing := [flag for flag, value in needed.items() if not value]:
+        return _refuse("missing_arguments", missing=missing)
+    if not args.metadata_only:
+        try:
+            visible = writes_into_repository(args.out_dir, directory=True)
+        except (OSError, RuntimeError) as error:  # a locked folder, a link loop, or no git
+            return _refuse("out_dir_unusable", path=str(args.out_dir), detail=str(error))
+        if visible:
+            return _refuse(
+                "out_dir_not_ignored",
+                out_dir=str(args.out_dir),
+                hint="a manifest is never committed: use a git-ignored folder or one outside "
+                "the repository",
+            )
 
     # Read before the build, which can take long enough for the checkout to change.
     code = {"git_commit": git_commit(), "tracked_files_clean": _tracked_files_clean()}
@@ -2239,14 +2246,16 @@ def _build_df_manifest(args: argparse.Namespace) -> int:
         else:
             # The hash covers the development roles, so it has to come from the frozen
             # record: the catalog's own hash would prove nothing about them.
-            if not args.reservation.is_file():
-                return _refuse("reservation_record_not_found", record=str(args.reservation))
             try:
+                if not args.reservation.is_file():
+                    return _refuse("reservation_record_not_found", record=str(args.reservation))
                 record, _ = read_frozen_record(args.reservation)
                 la_manifest_hash = record["manifest_hash_after"]
                 if not re.fullmatch("[0-9a-f]{64}", la_manifest_hash):
                     raise ValueError(f"manifest_hash_after is no SHA-256: {la_manifest_hash!r}")
-            except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            except (
+                OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError,
+            ) as error:
                 return _refuse("reservation_invalid", detail=f"{type(error).__name__}: {error}")
             result = build_df_manifest(
                 metadata_path=args.metadata,
@@ -2905,13 +2914,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="check the keys and the file maps; read no audio and write nothing",
     )
     df_build.add_argument("--settings", type=Path, default=Path("configs/df/manifest.yaml"))
-    df_build.add_argument("--metadata", type=Path, required=True, help="trial_metadata.txt")
+    df_build.add_argument("--metadata", type=Path, help="trial_metadata.txt; always needed")
     df_build.add_argument(
         "--source-map",
         type=Path,
         action="append",
-        required=True,
-        help="a DF file map (VCTK and VCC); repeat",
+        help="a DF file map (VCTK and VCC); always needed; repeat",
     )
     df_build.add_argument(
         "--audio-dir",

@@ -289,20 +289,26 @@ df_text=(--metadata "$DF_KEYS/keys/DF/CM/trial_metadata.txt"
 uv run voice-detector build-df-manifest --metadata-only "${df_text[@]}"
 ```
 
-A build decodes all 533,928 DF files and either finishes or leaves nothing:
+A build decodes all 533,928 DF files. It publishes the whole manifest or none of it:
 
 ```bash
 uv run voice-detector build-df-manifest "${df_text[@]}" \
   --audio-dir "$DF_AUDIO" \
   --la-manifest-dir artifacts/manifest \
   --reservation reports/dev_reservation_frozen.json \
-  --out-dir "$DF_MANIFEST" > df_manifest_build.json
+  --out-dir "$DF_MANIFEST" > "$DF_MANIFEST.build-$(date +%Y%m%dT%H%M%S).json"
 ```
 
 - Repeat `--audio-dir` for each folder of `.flac` files; subfolders are not searched.
 - Give an `--out-dir` that outlives the checkout, not one inside a temporary worktree.
 - Run it in a session that survives a disconnect, such as `tmux`. Progress goes to stderr
   and the result, or the refusal with every bad file, to stdout.
+- Keep the printed result: only it holds the settings hash and whether tracked files were
+  clean. The command above saves it beside the output folder, under a new name each time.
+  The folder that will hold `$DF_MANIFEST` must exist first. The file holds local paths, so
+  never commit it.
+- A build that is killed can leave a hidden `.<folder name>.partial-<number>` folder beside
+  the output folder. Delete it once no build is running.
 - Do not pull, switch branch or edit until it ends. The manifest records the commit found
   when it is written; the printed result records the one found at the start.
 - The duration has not been measured.
