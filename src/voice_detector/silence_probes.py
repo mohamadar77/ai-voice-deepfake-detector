@@ -1164,6 +1164,7 @@ def check_report_text(
     settings: ProbeSettings,
     bundles: Sequence[CheckedBundle],
     select: Sequence[Mapping[str, Any]],
+    hashes: Mapping[str, str],
 ) -> None:
     """Scan the report text that is known before scoring for private content.
 
@@ -1197,6 +1198,8 @@ def check_report_text(
                 ],
                 "conditions": list(settings.conditions),
                 "models": [b.pin.name for b in bundles],
+                "families": sorted({b.pin.family for b in bundles}),
+                "settings_sha256": dict(hashes),
                 "package_version": package_version(),
                 "library_versions": scoring_library_versions(),
                 "hardware": _hardware(None),
@@ -1207,7 +1210,7 @@ def check_report_text(
         raise ProbeRefused(
             "private_content_in_report",
             kinds=found,
-            hint="nothing was scored; text every report holds matches the private-content scan",
+            hint="nothing was scored; text a report can hold matches the private-content scan",
         )
 
 
@@ -1359,7 +1362,7 @@ def preflight(
     # Everything below needs the rows and settings, and no audio.
     plan_subset(select, settings, inputs)
     check_writable(out_dir, report_path)
-    check_report_text(settings, bundles, select)
+    check_report_text(settings, bundles, select, hashes)
     return Preflight(
         inputs=inputs,
         settings=settings,
@@ -2078,8 +2081,10 @@ NO_RECORDS_NOTE = (
     "No record of this run's attempt was found beside its store, so later attempts may be "
     "missing from rerun_history."
 )
-# Every fixed word of a report and of run.json, so that preflight can refuse a host
-# of that name before scoring; a test builds runs and fails if one is missing.
+# The fixed words of a report and of run.json, so that preflight can refuse a host
+# of that name before scoring. Words that come from the inputs, such as settings
+# names and model families, are scanned from their source in check_report_text.
+# Tests build runs and fail if a word is in neither.
 REPORT_WORDS = """
     add-1s all_spoof at_frozen_threshold at_own_5pct_point attempt_records_found
     balanced_accuracy bonafide bootstrap bundle_hash bundle_hashes checked chosen_on ci_lower
@@ -2088,11 +2093,11 @@ REPORT_WORDS = """
     edge_column_mean edges_left_out edges_left_out_minus_natural edited edits eer eer_abs_delta
     eer_interval experiment false false_alarm_rate false_alarm_rate_interval family fn fp
     frozen_threshold git_commit groups h2 hardware inconclusive issue kept_original label large
-    large_attacks large_pooled lead library_versions macro_f1 max_clips_per_group
+    large_attacks large_pooled lead library_versions macro_f1 max_clips max_clips_per_group
     median_score_shift median_score_shift_interval minuend minus_natural n_bonafide n_clips
     n_clips_excluded n_clips_with_edges n_excluded n_paired n_segments n_silent_last_window
     n_speakers n_speakers_bonafide n_speakers_spoof n_spoof n_valid_resamples no_edges note
-    notes null own_5pct_point package_version pooled pools previous_report_commit
+    notes null outcome own_5pct_point package_version pooled pools previous_report_commit
     previous_report_sha256 previous_run_id probes_sha256 q00 q10 q100 q25 q50 q75 q90 reason
     reliance replaced_report report_git_commit report_history report_library_versions
     rerun_reason roc_auc roc_auc_abs_delta room_tone run_id sample_rate_hz schema_version
@@ -2102,6 +2107,7 @@ REPORT_WORDS = """
     subset_sha256 subtrahend target_fpr tn tone-fake tone-real torch_threads total_seconds tp
     tracked_files_clean trail trim-20 trim-30 trim-30_minus_edges_left_out trim-40 true unknown
     unreadable untraced within_tolerance without_silent_last_window
+    written
 """
 NOTES = (
     "The trims run on the probe subset, not on the F10 clip set, so their EERs are not "
@@ -2392,7 +2398,7 @@ def check_run_text(
     fixed = [*NOTES, SMOKE_NOTE, CODE_CHANGED_NOTE, NO_RECORDS_NOTE, ROOM_TONE_NOTE]
     parts = (
         (
-            "a word every report holds matches: build it on a host with another name",
+            "a word a report can hold matches: build it on a host with another name",
             {"words": REPORT_WORDS.split(), "notes": fixed},
         ),
         (
