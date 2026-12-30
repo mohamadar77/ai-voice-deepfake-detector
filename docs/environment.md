@@ -198,7 +198,9 @@ The latency and container figures in the model card are from this host
 > checkout is the committed **FROZEN** copy (sha256 `cfd1406c…`). The **REPORTED** copy
 > (sha256 `88f27bda…`) has not been there since the checkout was updated with `git pull`
 > on 25 October 2026. Both commands use the record's state to refuse a second locked run,
-> and a FROZEN record passes that check.
+> and a FROZEN record passes that check. Code with the
+> [evaluation ledger](pipeline.md#the-evaluation-ledger) also refuses locked scoring and
+> reports from this record (`record_predates_checks`); an older checkout does not.
 >
 > REPORTED copies on this host, hashes checked on 16 December 2026. Leave both unchanged:
 >

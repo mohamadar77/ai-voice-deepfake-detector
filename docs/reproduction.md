@@ -319,7 +319,13 @@ These stages are one-way (`DRAFT -> FROZEN -> SCORED -> REPORTED`; see
 [`evaluation-protocol.md`](evaluation-protocol.md)). Write a **new** freeze record for
 a reproduction; never run `eval-score` or `eval-report` against the committed
 `reports/evaluation_freeze_g2.json`, whose published REPORTED state belongs to the
-original locked run.
+original locked run. Evaluation scoring and the locked report refuse it
+(`record_predates_checks`).
+
+The 2019 LA evaluation was already run, so the commands score it again only with a
+reason, which the new report then names: add
+`--second-run-reason "reproduction of v0.1.0"` to the evaluation `eval-score` below.
+Read [the evaluation ledger](pipeline.md#the-evaluation-ledger) first.
 
 Since the checks listed in [`pipeline.md`](pipeline.md), `eval-freeze` accepts bundles
 whose run records show the frozen reservation: newly trained ones do. The four archived
@@ -357,10 +363,11 @@ uv run voice-detector eval-score \
     --partition evaluation \
     --store artifacts/evaluation/predictions.db \
     --dev-store artifacts/evaluation/predictions_dev.db \
+    --second-run-reason "reproduction of v0.1.0" \
     --workers 5
 ```
 
-`--resume` continues a partial store; `--max-clips N` is a development-only smoke
+`--resume` continues a partial store (for an evaluation run, without the reason); `--max-clips N` is a development-only smoke
 option. Then the report. At the Phase 1 commit the bootstrap is slow (issue #78
 measured about 5.5 h on the development store). Later code computes the same values
 much faster; it has not been timed on that store.

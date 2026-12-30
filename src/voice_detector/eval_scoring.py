@@ -66,6 +66,11 @@ class ParityFailedError(ValueError):
 class ScoringPreflightError(ValueError):
     """The scoring inputs are incomplete or inconsistent; nothing was written."""
 
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        super().__init__(message)
+        if reason is not None:
+            self.reason = reason
+
 
 class AudioChecksumError(ScoringPreflightError):
     """An audio file is not the one the manifest was built from.
@@ -879,6 +884,7 @@ def score_partition(
     after_condition: Callable[[str], None] | None = None,
     progress: Callable[[str], None] | None = None,
     before_commit: Callable[[], None] | None = None,
+    before_start: Callable[[], Mapping[str, str]] | None = None,
 ) -> ScoringSummary:
     """Score every clip of ``partition`` under every condition for every candidate.
 
@@ -886,7 +892,8 @@ def score_partition(
     resumed run must match it. ``after_condition`` runs after each condition is
     committed (or found complete on resume) and may raise to abort the run.
     ``before_commit`` runs before each condition is written and may raise to keep it
-    out of the store.
+    out of the store. ``before_start`` runs once every check of the input has passed,
+    before the store is created or changed; what it returns is pinned in the store.
     With ``parallel`` the clips of a condition are scored by worker processes that
     build their own context from ``parallel.factory``; ``scorers``, ``decode`` and the
     ``*_fn`` hooks then serve only the parent's validation and thresholds.
@@ -917,7 +924,9 @@ def score_partition(
             f"prediction store {store_path} already holds {len(existing)} scored "
             "(candidate, condition) pairs; use a fresh --store or pass --resume"
         )
+    extra = {} if before_start is None else dict(before_start())
     pinned = {
+        **extra,
         "freeze_identity": freeze_identity,
         "partition": partition,
         "subset": subset,
@@ -1070,6 +1079,47 @@ def score_partition(
     summary.complete = not summary.missing
     summary.predictions_hash = compute_predictions_hash(store_path)
     return summary
+
+
+def check_scoring_settings(
+    evaluation_spec: Mapping[str, Any], config_dir: Path, conditions: Any
+) -> tuple[RobustnessSpec, ParityTolerances]:
+    """Everything scoring needs from the settings files.
+
+    ``eval-freeze`` and ``eval-score`` both call this, so that no record is frozen
+    that cannot be scored. The refusal's ``reason`` names the faulty part.
+    """
+
+    import yaml
+
+    if (
+        not isinstance(conditions, list)
+        or not all(isinstance(name, str) and name for name in conditions)
+        or len(set(conditions)) != len(conditions)
+        or "clean" not in conditions  # the parity gate runs on it
+    ):
+        raise ScoringPreflightError(
+            f"conditions must be a list of distinct names with 'clean', got {conditions!r}",
+            reason="conditions_invalid",
+        )
+    try:
+        spec = load_robustness_spec(
+            Path(config_dir) / "robustness_spec.yaml", required=conditions
+        )
+    except (yaml.YAMLError, ValueError, TypeError, AttributeError, OSError) as exc:
+        raise ScoringPreflightError(str(exc), reason="robustness_spec_invalid") from exc
+    try:
+        tolerances = ParityTolerances.from_spec(evaluation_spec)
+        values = (
+            tolerances.roc_auc_abs,
+            tolerances.eer_abs,
+            tolerances.max_abs_confusion_delta_total,
+        )
+        if not all(math.isfinite(value) and value >= 0 for value in values):
+            raise ValueError(f"dev_parity tolerances must be finite and not negative: {values}")
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ScoringPreflightError(str(exc), reason="dev_parity_invalid") from exc
+    return spec, tolerances
 
 
 @dataclass(frozen=True)

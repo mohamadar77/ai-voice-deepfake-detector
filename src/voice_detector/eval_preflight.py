@@ -349,11 +349,14 @@ def check_out_dir(out_dir: Path) -> None:
         ) from exc
 
 
-def check_report_target(out_dir: Path, record: FreezeRecord, *, rehearsal: bool) -> None:
+def check_report_target(
+    out_dir: Path, record: FreezeRecord, *, rehearsal: bool, resumable: bool = False
+) -> None:
     """Refuse to replace another record's report, or this record's final one.
 
     A rehearsal report of the same record may be replaced. So may its final report
-    while the record is still SCORED: that is the documented re-run after a crash.
+    while the record is still SCORED, or while the ledger says this run's report was
+    started here and not finished (``resumable``): the re-runs after a crash.
     """
 
     path = Path(out_dir) / "evaluation_report.json"
@@ -371,7 +374,9 @@ def check_report_target(out_dir: Path, record: FreezeRecord, *, rehearsal: bool)
         raise FreezeMismatchError(
             f"{path} belongs to another freeze record; use another --out-dir", "report_exists"
         )
-    if was_rehearsal or (not rehearsal and record.state == FreezeState.SCORED.value):
+    if was_rehearsal or (
+        not rehearsal and (record.state == FreezeState.SCORED.value or resumable)
+    ):
         return
     # Only a rehearsal may go elsewhere: another folder never justifies a second
     # locked report of one record.
@@ -380,7 +385,8 @@ def check_report_target(out_dir: Path, record: FreezeRecord, *, rehearsal: bool)
     elif record.state == FreezeState.FROZEN.value:
         advice = (
             "the record says FROZEN, so it was reset, for example by Git; restore its "
-            "REPORTED copy and write no second locked report"
+            "REPORTED copy. Only a run made with --second-run-reason has a further locked "
+            "report, in a folder of its own"
         )
     else:
         advice = "this record's run is finished"

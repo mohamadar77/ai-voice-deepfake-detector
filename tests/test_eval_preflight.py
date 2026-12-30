@@ -1160,10 +1160,11 @@ def test_a_failed_wiring_check_stops_the_run_after_clean(run, monkeypatch):
     _reversed_scores(monkeypatch)
     frozen = run.record.read_bytes()
 
-    for extra in ([], ["--resume"]):
-        code, out = run.score("evaluation", *extra)
-        assert (code, out["reason"]) == (1, "wiring_check_failed"), out
-        assert out["wiring_check"]["lr_baseline"]["eer"] == 1.0
+    code, out = run.score("evaluation")
+    assert (code, out["reason"]) == (1, "wiring_check_failed"), out
+    assert out["wiring_check"]["lr_baseline"]["eer"] == 1.0
+    # The ledger keeps the failure: the run is not continued.
+    assert run.score("evaluation", "--resume")[1]["reason"] == "evaluation_run_failed"
 
     store = run.tmp / "evaluation.db"
     assert {condition for _c, condition in completed_pairs(store)} == {"clean"}

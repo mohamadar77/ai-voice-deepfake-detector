@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import functools
 import hashlib
@@ -13,7 +14,9 @@ import math
 import os
 import platform
 import re
+import sqlite3
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -711,6 +714,8 @@ def _eval_freeze(
     Lazy imports keep cli.py importable without yaml on dataset-free runs.
     """
 
+    import yaml
+
     from voice_detector.evaluation import (
         CandidateDeclaration,
         create_draft,
@@ -749,6 +754,7 @@ def _eval_freeze(
         check_bundle_provenance,
         check_mel_matches_study,
         check_reservation_coverage,
+        check_scoring_settings,
         describe_bundle,
     )
     from voice_detector.evaluation import (
@@ -813,8 +819,6 @@ def _eval_freeze(
     study_config: dict[str, Any] = {}
     study_path = Path(evaluation_config_path).parent / "cnn_study.yaml"
     if study_path.is_file():
-        import yaml
-
         study_config = yaml.safe_load(study_path.read_text(encoding="utf-8")) or {}
 
     candidates: list[CandidateDeclaration] = []
@@ -874,6 +878,11 @@ def _eval_freeze(
         if expected is not None:
             check_expected_candidates(candidates, expected.candidates)
         evaluation_spec = load_evaluation_spec(Path(evaluation_config_path))
+        if not isinstance(evaluation_spec, dict):
+            raise ValueError(f"{evaluation_config_path} must hold a mapping of settings")
+        check_scoring_settings(
+            evaluation_spec, config_dir, evaluation_spec.get("conditions", ["clean"])
+        )
         draft = create_draft(
             candidates,
             rows,
@@ -900,7 +909,9 @@ def _eval_freeze(
             check_tags_unused(catalog_path)
     except FreezeMismatchError as exc:  # before ValueError, its parent class
         return _refuse(exc.reason, detail=str(exc))
-    except ValueError as exc:
+    except ScoringPreflightError as exc:  # its ``reason`` is a refusal code
+        return _refuse(exc.reason or "settings_invalid", detail=str(exc))
+    except (ValueError, yaml.YAMLError) as exc:  # theirs, if any, is not one
         return _refuse("settings_invalid", detail=str(exc))
 
     # For the owner to compare before the record is committed.
@@ -936,7 +947,15 @@ def _eval_freeze(
     return 0
 
 
-def _eval_score(
+def _eval_score(*args: Any, **kwargs: Any) -> int:
+    """``eval-score``; the ledger's lock is held until it returns."""
+
+    with contextlib.ExitStack() as guard:
+        return _run_eval_score(guard, *args, **kwargs)
+
+
+def _run_eval_score(
+    guard: contextlib.ExitStack,
     manifest_dir: Path | None,
     config_path: Path,
     freeze_record_path: Path,
@@ -948,6 +967,7 @@ def _eval_score(
     torch_threads: int = 4,
     dev_store: Path | None = None,
     workers: int = 1,
+    second_run_reason: str | None = None,
 ) -> int:
     """Score clips under all frozen conditions for every frozen candidate (#35).
 
@@ -957,8 +977,24 @@ def _eval_score(
     A full development run must pass the dev parity gate after the clean
     condition; an evaluation run needs a development store with a passed parity
     under the same freeze record.
+
+    Every evaluation run is claimed in the local ledger first (``eval_ledger``): a
+    test set that was evaluated before is scored again only with
+    ``second_run_reason``, and an interrupted run continues only into its own store.
     """
 
+    from voice_detector.eval_ledger import (
+        COMMIT_STARTED,
+        COMPLETED,
+        CONDITION_COMMITTED,
+        RUN_ID_KEY,
+        WIRING_FAILED,
+        LedgerError,
+        check_new_run,
+        evaluation_checksums,
+        find_resumed_run,
+        open_ledger,
+    )
     from voice_detector.eval_preflight import (
         WiringFailedError,
         load_wiring_check,
@@ -968,16 +1004,15 @@ def _eval_score(
     from voice_detector.eval_scoring import (
         ParallelConfig,
         ParityFailedError,
-        ParityTolerances,
         ScoringPreflightError,
         StoreStateError,
         UnsupportedModelFamily,
+        check_scoring_settings,
         check_store_for_report,
         check_store_provenance,
         decode_verified,
         describe_differences,
         dev_parity,
-        load_robustness_spec,
         load_scorers,
         parity_passed,
         production_worker_context,
@@ -991,9 +1026,24 @@ def _eval_score(
     )
     from voice_detector.features import preprocessing_fingerprint
     from voice_detector.manifest import code_state, resolve_local_path
-    from voice_detector.prediction_store import set_metadata_once
+    from voice_detector.prediction_store import (
+        completed_pairs,
+        get_metadata,
+        set_metadata_once,
+    )
     from voice_detector.preprocessing import PreprocessingConfig
 
+    if second_run_reason is not None:
+        from voice_detector.exploration import find_private_content
+
+        private = find_private_content(second_run_reason)
+        if partition != "evaluation" or resume or not second_run_reason.strip() or private:
+            return _refuse(
+                "second_run_reason_invalid",
+                private_content=private,
+                hint="a non-blank reason without IDs, paths or host names, for a new "
+                "evaluation run, not with --resume",
+            )
     if torch_threads < 1:
         return _refuse("invalid_torch_threads", torch_threads=torch_threads)
     if workers < 1 or workers > (os.cpu_count() or 1):
@@ -1040,6 +1090,8 @@ def _eval_score(
     summary = None
     error: Exception | None = None
     provenance: dict[str, str] | None = None
+    ledger = run_id = None
+    run_info_out: dict[str, Any] | None = None
 
     if partition == "evaluation" and record.analysis_fields_sha256 is None:
         return _refuse(
@@ -1071,13 +1123,12 @@ def _eval_score(
                 dev_store, record, partition="development", require_parity=True
             )
         evaluation_spec = load_evaluation_spec(config_dir / "evaluation_protocol.yaml")
-        tolerances = ParityTolerances.from_spec(evaluation_spec)
+        spec, tolerances = check_scoring_settings(
+            evaluation_spec, config_dir, list(record.conditions)
+        )
         wiring = None
         if tags is not None:
             wiring = load_wiring_check(evaluation_spec, record, rows, tags)
-        spec = load_robustness_spec(
-            config_dir / "robustness_spec.yaml", required=record.conditions
-        )
         ffmpeg = None
         if any(spec.conditions[c].get("transform") == "codec" for c in record.conditions):
             ffmpeg = _check_codec_tooling()
@@ -1122,6 +1173,85 @@ def _eval_score(
                     reason="code_changed_during_run",
                 )
 
+        if partition == "evaluation":
+            identity = freeze_identity_hash(record)
+            checksums = evaluation_checksums(rows)
+            store_file = str(Path(store_path).resolve())
+            ledger = guard.enter_context(open_ledger(create=True))
+            if ledger.created:
+                print(
+                    f"note: no evaluation ledger yet at {ledger.path}; runs recorded "
+                    "elsewhere are unknown to it",
+                    file=sys.stderr,
+                )
+            exists = Path(store_path).exists()
+            earlier: list[str] = []
+            if resume:
+                pairs, held_run = {}, None
+                if exists:
+                    try:
+                        pairs = completed_pairs(store_path)
+                        held_run = get_metadata(store_path).get(RUN_ID_KEY)
+                    except sqlite3.DatabaseError as exc:
+                        raise StoreStateError(
+                            f"{store_path} is not a readable prediction store ({exc}); move "
+                            "it aside and pass --resume again",
+                            reason="store_unreadable",
+                        ) from exc
+                run_id = find_resumed_run(
+                    ledger,
+                    freeze_identity=identity,
+                    store_path=store_file,
+                    store_run_id=held_run,
+                    store_conditions=len({condition for _, condition in pairs}),
+                    store_exists=exists,
+                ).run_id
+            else:
+                earlier = check_new_run(
+                    ledger,
+                    checksums,
+                    freeze_identity=identity,
+                    reason=second_run_reason,
+                    store_exists=exists,
+                )
+            run_info_out = {
+                "ledger": str(ledger.path),
+                "ledger_created": ledger.created,
+                "earlier": earlier,
+            }
+
+        def before_start() -> dict[str, str]:
+            nonlocal run_id
+            if ledger is None:
+                return {}
+            _check_store_writable(Path(store_path))  # before the run is claimed
+            if run_id is None:
+                run_id = ledger.claim(
+                    checksums,
+                    freeze_identity=identity,
+                    manifest_hash=record.manifest_hash,
+                    store_path=store_file,
+                    reason=second_run_reason,
+                    git_commit=provenance["git_commit"],
+                )
+            return {RUN_ID_KEY: run_id}
+
+        def before_commit() -> None:
+            check_code_unchanged()
+            if ledger is not None:
+                ledger.record(run_id, COMMIT_STARTED, {"store": store_file})
+
+        def record_commit(condition: str) -> None:
+            if ledger is None:
+                return
+            recorded = {
+                e.detail.get("condition")
+                for e in ledger.run(run_id).events
+                if e.event == CONDITION_COMMITTED
+            }
+            if condition not in recorded:
+                ledger.record(run_id, CONDITION_COMMITTED, {"condition": condition})
+
         _configure_torch(1 if workers > 1 else torch_threads)
         scorers = load_scorers(record, bundle_root, pre_config=pre_config)
 
@@ -1151,6 +1281,8 @@ def _eval_score(
             wiring_report = run_wiring_check(store_path, record, tags, wiring)
             failed = sorted(c for c, r in wiring_report.items() if not r["within_tolerance"])
             if failed:
+                if ledger is not None:
+                    ledger.record(run_id, WIRING_FAILED)
                 raise WiringFailedError(
                     f"the EER of slice {wiring.slice_id!r} is not near its known value "
                     f"for {failed}"
@@ -1158,6 +1290,7 @@ def _eval_score(
             set_metadata_once(store_path, "wiring_check", "passed")
 
         def after_condition(condition: str) -> None:
+            record_commit(condition)
             parity_gate(condition)
             wiring_gate(condition)
 
@@ -1176,26 +1309,40 @@ def _eval_score(
             max_clips=max_clips,
             parallel=parallel,
             provenance=provenance,
-            before_commit=check_code_unchanged,
+            before_start=before_start,
+            before_commit=before_commit,
             after_condition=after_condition,
             progress=lambda message: print(message, file=sys.stderr),
         )
+        if ledger is not None and summary.complete:
+            completed = ledger.run(run_id).last(COMPLETED)
+            if completed is None:
+                ledger.record(run_id, COMPLETED, {"predictions_hash": summary.predictions_hash})
+            elif completed.detail.get("predictions_hash") != summary.predictions_hash:
+                raise LedgerError(
+                    "the store changed since the run completed", "store_hash_mismatch"
+                )
     except ParityFailedError as exc:
         error = exc
     except (ScoringPreflightError, StoreStateError, UnsupportedModelFamily, ValueError) as exc:
         error = exc
     except Exception as exc:
         error = exc
+        _record_attempt_end(ledger, run_id, exc)
         _write_scoring_sidecar(
             config_path, store_path, torch_threads, resume, max_clips, summary, parity_report, exc,
             workers, provenance, wiring_report,
         )
         raise
 
-    sidecar = _write_scoring_sidecar(
-        config_path, store_path, torch_threads, resume, max_clips, summary, parity_report, error,
-        workers, provenance, wiring_report,
-    )
+    if error is not None:
+        _record_attempt_end(ledger, run_id, error)
+    sidecar = None
+    if not isinstance(error, LedgerError):  # a ledger refusal ran nothing
+        sidecar = _write_scoring_sidecar(
+            config_path, store_path, torch_threads, resume, max_clips, summary, parity_report,
+            error, workers, provenance, wiring_report,
+        )
     if isinstance(error, WiringFailedError):
         return _refuse(
             "wiring_check_failed",
@@ -1218,9 +1365,12 @@ def _eval_score(
         )
 
     assert summary is not None
+    if run_info_out is not None:
+        run_info_out["run_id"] = run_id
     print(
         json.dumps(
             {
+                "evaluation_run": run_info_out,
                 "status": "scored" if summary.complete else "incomplete",
                 **summary.as_dict(),
                 "store": str(store_path),
@@ -1233,6 +1383,36 @@ def _eval_score(
         )
     )
     return 0 if summary.complete else 1
+
+
+def _check_store_writable(store_path: Path) -> None:
+    from voice_detector.eval_scoring import StoreStateError
+
+    try:
+        store_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=store_path.parent):
+            pass
+        if store_path.exists():
+            with open(store_path, "r+b"):
+                pass
+    except OSError as exc:
+        raise StoreStateError(
+            f"cannot write a store at {store_path}: {type(exc).__name__}: {exc}",
+            reason="store_unwritable",
+        ) from exc
+
+
+def _record_attempt_end(ledger: Any, run_id: str | None, error: Exception) -> None:
+    """Note in the ledger that a claimed run's attempt stopped; the type only."""
+
+    if ledger is None or run_id is None:
+        return
+    from voice_detector.eval_ledger import ATTEMPT_ENDED
+
+    try:
+        ledger.record(run_id, ATTEMPT_ENDED, {"error": type(error).__name__})
+    except Exception as exc:  # the attempt's own error is the one to report
+        print(f"warning: the ledger could not note this attempt: {exc}", file=sys.stderr)
 
 
 def _write_scoring_sidecar(
@@ -1454,7 +1634,15 @@ def _check_report_code(
     }
 
 
-def _eval_report(
+def _eval_report(*args: Any, **kwargs: Any) -> int:
+    """``eval-report``; the ledger's lock is held until it returns."""
+
+    with contextlib.ExitStack() as guard:
+        return _run_eval_report(guard, *args, **kwargs)
+
+
+def _run_eval_report(
+    guard: contextlib.ExitStack,
     freeze_record_path: Path,
     store_path: Path,
     out_dir: Path,
@@ -1471,9 +1659,21 @@ def _eval_report(
     store with a passed parity, for the development slices) advances the freeze
     record to SCORED and REPORTED. A development store yields a labelled
     rehearsal report and leaves the record untouched.
+
+    A locked report needs the ledger that scored its store. The ledger is written
+    before the record at each step, so it is what a re-run after a crash goes by.
     """
 
     from voice_detector.bootstrap import BootstrapSpec as BootSpec
+    from voice_detector.eval_ledger import (
+        REPORT_STARTED,
+        REPORTED,
+        RUN_ID_KEY,
+        LedgerError,
+        check_report,
+        open_ledger,
+        report_provenance,
+    )
     from voice_detector.eval_preflight import (
         check_out_dir,
         check_report_target,
@@ -1560,8 +1760,21 @@ def _eval_report(
         except ValueError as exc:
             return _refuse("bootstrap_invalid", detail=str(exc))
     scoring: dict[str, Any] = {}
+    ledger = run_id = None
+    resumable = False
+    out_name = str(Path(out_dir).resolve())
     try:
         if partition == "evaluation":
+            if record.analysis_fields_sha256 is None:
+                raise StoreStateError(
+                    "this record pins no analysis fields, settings or reservation, so no "
+                    "new locked report is written from it. To reproduce the v0.1.0 report "
+                    "use commit c4445f50 (docs/reproduction.md section 7)",
+                    reason="record_predates_checks",
+                )
+            ledger = open_ledger(create=False)
+            if ledger is not None:
+                guard.enter_context(ledger)
             eval_meta = check_store_for_report(store_path, record, partition="evaluation")
             if dev_store is None:
                 raise StoreStateError(
@@ -1571,14 +1784,13 @@ def _eval_report(
             dev_meta = check_store_for_report(
                 dev_store, record, partition="development", require_parity=True
             )
-            pinned = record.analysis_fields_sha256 is not None
             check_store_provenance(
                 dev_meta,
                 commit=eval_meta.get("provenance_git_commit", ""),
                 dependency_versions=eval_meta.get("provenance_dependency_versions", ""),
-                require_clean=pinned,
+                require_clean=True,
             )
-            if pinned and eval_meta.get("provenance_tracked_clean") != "true":
+            if eval_meta.get("provenance_tracked_clean") != "true":
                 raise StoreStateError(
                     "the evaluation store was not scored from unchanged tracked files",
                     reason="provenance_mismatch",
@@ -1589,6 +1801,11 @@ def _eval_report(
                     f"{store_path} has no passed wiring check, which the settings declare",
                     reason="wiring_check_not_passed",
                 )
+            run_id = eval_meta.get(RUN_ID_KEY)
+            run = None if ledger is None or run_id is None else ledger.run(run_id)
+            if run is not None and not run.has(REPORTED):
+                started = run.last(REPORT_STARTED)
+                resumable = started is not None and started.detail.get("out_dir") == out_name
         elif rehearsal:
             check_store_for_report(store_path, record, partition="development")
             if dev_store is not None:
@@ -1601,8 +1818,8 @@ def _eval_report(
                 f"store partition {partition!r} is neither development nor evaluation",
                 reason="store_partition_unknown",
             )
-        check_report_target(out_dir, record, rehearsal=rehearsal)
-    except (StoreStateError, FreezeMismatchError) as exc:
+        check_report_target(out_dir, record, rehearsal=rehearsal, resumable=resumable)
+    except (LedgerError, StoreStateError, FreezeMismatchError) as exc:
         return _refuse(exc.reason, detail=str(exc))
 
     # Whatever can refuse the input comes before the record is saved as SCORED.
@@ -1619,21 +1836,41 @@ def _eval_report(
         check_out_dir(out_dir)
     except FreezeMismatchError as exc:
         return _refuse(exc.reason, detail=str(exc))
+    run_report: dict[str, Any] = {}
     if not rehearsal:
-        if record.state == "FROZEN":
-            record = mark_scored(record, predictions_hash)
-            save_freeze_record(record, freeze_record_path)
-        elif record.state == "SCORED" and record.predictions_hash != predictions_hash:
+        if record.state == "SCORED" and record.predictions_hash != predictions_hash:
             return _refuse(
                 "store_hash_mismatch",
                 hint="the record was scored from a different prediction store",
             )
-        if record.state != "SCORED":
+        try:
+            plan = check_report(
+                ledger,
+                store_run_id=run_id,
+                freeze_identity=freeze_identity_hash(record),
+                predictions_hash=predictions_hash,
+                out_dir=out_name,
+                record_state=record.state,
+            )
+        except LedgerError as exc:
+            return _refuse(exc.reason, detail=str(exc))
+        if record.state not in ("FROZEN", "SCORED"):
             return _refuse(
                 "not_scored",
                 state=record.state,
                 hint="the evaluation record must be SCORED before generating a report",
             )
+        if plan.reported_hash is not None:
+            return _finish_recorded_report(
+                record, freeze_record_path, out_dir, plan.reported_hash
+            )
+        ledger.record(
+            run_id, REPORT_STARTED, {"out_dir": out_name, "predictions_hash": predictions_hash}
+        )
+        run_report = {"evaluation_run": report_provenance(ledger, ledger.run(run_id))}
+        if record.state == "FROZEN":
+            record = mark_scored(record, predictions_hash)
+            save_freeze_record(record, freeze_record_path)
 
     dev_hash = None
     if dev_store is not None:
@@ -1664,6 +1901,7 @@ def _eval_report(
             "predictions_hash": predictions_hash,
             "dev_predictions_hash": dev_hash,
             **scoring,
+            **run_report,
         },
         tags=tags,
     )
@@ -1678,6 +1916,7 @@ def _eval_report(
             "SCORED",
         )
     if not rehearsal:
+        ledger.record(run_id, REPORTED, {"out_dir": out_name, "report_hash": report_hash})
         record = mark_reported(record, report_hash)
         save_freeze_record(record, freeze_record_path)
 
@@ -1687,6 +1926,43 @@ def _eval_report(
                 "status": "rehearsal_report" if rehearsal else "reported",
                 "state": record.state,
                 "n_results": len(report.get("results", [])),
+                "report_hash": report_hash,
+                "output": str(report_path),
+                "freeze_record": str(freeze_record_path),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _finish_recorded_report(
+    record: Any, freeze_record_path: Path, out_dir: Path, report_hash: str
+) -> int:
+    """Advance a record that a crash left SCORED after its report was recorded."""
+
+    from voice_detector.eval_report import compute_report_hash
+    from voice_detector.evaluation import mark_reported, save_freeze_record
+
+    report_path = out_dir / "evaluation_report.json"
+    try:
+        found = compute_report_hash(report_path)
+    except (OSError, ValueError):
+        found = None
+    if found != report_hash:
+        return _refuse(
+            "report_hash_mismatch",
+            report=str(report_path),
+            hint=f"restore the recorded report, hash {report_hash}; it is not written again",
+        )
+    record = mark_reported(record, report_hash)
+    save_freeze_record(record, freeze_record_path)
+    print(
+        json.dumps(
+            {
+                "status": "reported",
+                "state": record.state,
                 "report_hash": report_hash,
                 "output": str(report_path),
                 "freeze_record": str(freeze_record_path),
@@ -2692,6 +2968,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="continue into a non-empty store, skipping conditions already complete",
     )
     eval_score.add_argument(
+        "--second-run-reason",
+        default=None,
+        help="why a test set that was already evaluated is scored again; recorded in the "
+        "evaluation ledger and named in the report",
+    )
+    eval_score.add_argument(
         "--max-clips",
         type=int,
         default=None,
@@ -3049,6 +3331,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             torch_threads=args.torch_threads,
             dev_store=args.dev_store,
             workers=args.workers,
+            second_run_reason=args.second_run_reason,
         )
     if args.command == "eval-report":
         return _eval_report(

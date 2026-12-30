@@ -898,7 +898,7 @@ def find_private_content(text: str, *, hostname: str | None = None) -> list[str]
     """Names of the kinds of content that must not reach a committed report."""
 
     patterns = {
-        "clip_id": r"LA_[TDE]_A?\d+",
+        "clip_id": r"(?:LA|DF)_[TDE]_A?\d+",
         "speaker_id": r"\bLA_\d{4}\b",
         "absolute_path": r"(?<![\w/.-])(?:~|/[\w.-]+)/[\w.-]+",
     }
