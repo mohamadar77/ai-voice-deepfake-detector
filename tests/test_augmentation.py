@@ -8,8 +8,12 @@ and skipped when ffmpeg is unavailable.
 from __future__ import annotations
 
 import hashlib
+import os
+import shlex
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -422,3 +426,66 @@ def test_the_real_tool_gives_the_same_record_twice() -> None:
     assert first["encoder"] == "libopus"
     assert first["ffmpeg"] == augmentation.check_ffmpeg()
     assert len(first["round_trip_sha256"]) == 64 and int(first["round_trip_sha256"], 16) >= 0
+
+
+# ---------------------------------------------------------------------------
+# ffmpeg and the caller's terminal (#177)
+# ---------------------------------------------------------------------------
+
+# Logs each call and whether its stdin is the null device. A transcode copies its input.
+_FAKE_FFMPEG = """
+import os, shutil, sys
+args = sys.argv[1:]
+is_null = os.path.samestat(os.fstat(0), os.stat(os.devnull))
+with open(os.environ["FAKE_FFMPEG_LOG"], "a", encoding="utf-8") as log:
+    kind = "transcode" if "-i" in args else args[-1]
+    log.write(f"{kind} {'null' if is_null else 'inherited'}\\n")
+if "-i" in args:
+    shutil.copyfile(args[args.index("-i") + 1], args[-1])
+else:
+    print("ffmpeg version 9.9 Copyright\\n A..... libopus")
+"""
+
+
+def test_no_ffmpeg_call_inherits_the_callers_stdin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """ffmpeg reads the terminal it inherits, which stops a job run in the background."""
+
+    from voice_detector.cli import _check_codec_tooling
+
+    program = tmp_path / "fake_ffmpeg.py"
+    program.write_text(_FAKE_FFMPEG, encoding="utf-8")
+    exe = tmp_path / "bin" / "ffmpeg"
+    exe.parent.mkdir()
+    command = shlex.join([sys.executable, "-I", str(program)])
+    exe.write_text(f'#!/bin/sh\nexec {command} "$@"\n', encoding="utf-8")
+    exe.chmod(0o755)
+    log = tmp_path / "calls.log"
+    monkeypatch.setenv("FAKE_FFMPEG_LOG", str(log))
+    monkeypatch.setenv("PATH", f"{exe.parent}{os.pathsep}{os.environ['PATH']}")
+    # Set, so that the fake's version does not stay cached for other tests.
+    monkeypatch.setattr(
+        augmentation._ffmpeg_version_cached, "_value", "ffmpeg version 9.9", raising=False
+    )
+
+    # pytest points stdin at the null device, which would hide the fault.
+    saved = os.dup(0)
+    try:
+        with program.open("rb") as not_null:
+            os.dup2(not_null.fileno(), 0)
+        augmentation.codec_tool_record()
+        _check_codec_tooling()
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
+
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "-version null",  # codec_tool_record: check_ffmpeg
+        "-version null",  # its libavcodec line
+        "-encoders null",
+        "transcode null",  # encode
+        "transcode null",  # decode
+        "-version null",  # _check_codec_tooling: check_ffmpeg
+        "-encoders null",
+    ]

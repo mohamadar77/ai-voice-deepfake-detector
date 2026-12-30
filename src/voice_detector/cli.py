@@ -1330,7 +1330,11 @@ def _check_codec_tooling() -> str:
     except Exception as exc:  # noqa: BLE001
         raise ScoringPreflightError(f"codec conditions need ffmpeg: {exc}") from exc
     encoders = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=30
+        ["ffmpeg", "-hide_banner", "-encoders"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
     ).stdout
     if "libopus" not in encoders:
         raise ScoringPreflightError("ffmpeg has no libopus encoder")

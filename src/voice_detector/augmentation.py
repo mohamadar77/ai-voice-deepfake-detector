@@ -102,6 +102,7 @@ def check_ffmpeg() -> str:
         )
     result = subprocess.run(
         [exe, "-version"],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=10,
@@ -150,14 +151,22 @@ def codec_tool_record(*, sample_rate: int = 16000, bitrate_kbps: int = 24) -> di
             raise TransformationError(f"ffmpeg -version gave no version: {version!r}")
         exe = shutil.which("ffmpeg")
         full = subprocess.run(
-            [exe, "-version"], capture_output=True, text=True, timeout=10
+            [exe, "-version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
         ).stdout
         libavcodec = next(
             (" ".join(line.split()) for line in full.splitlines() if line.startswith("libavcodec")),
             None,
         )
         encoders = subprocess.run(
-            [exe, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=30
+            [exe, "-hide_banner", "-encoders"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
         ).stdout
         if "libopus" not in encoders:
             raise TransformationError("ffmpeg has no libopus encoder")
@@ -241,6 +250,8 @@ def codec_transform(
 def _run_ffmpeg(cmd: list[str]) -> None:
     result = subprocess.run(
         cmd,
+        # ffmpeg reads keys from a terminal it inherits, which stops a background job (#177).
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=120,

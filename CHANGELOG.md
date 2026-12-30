@@ -18,6 +18,12 @@ one of three run-history words (`outcome`, `max_clips`, `written`) that a report
 Such a host could be refused only after scoring, when the report was written. Scores,
 statistics and file formats are unchanged.
 
+`ffmpeg` no longer inherits the terminal. A codec-augmented training run, or a scoring run
+with a codec condition, could be stopped at its first codec call when started in the
+background of a terminal, with no message
+([#177](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/177)). The
+transforms and their output are unchanged.
+
 Fixes from the serving code review
 ([#89](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/89)). The model,
 threshold, preprocessing and scores are unchanged.
