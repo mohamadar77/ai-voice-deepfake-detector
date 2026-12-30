@@ -6,6 +6,11 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 ## Unreleased
 
+`eval-supplement` now resamples only the speakers with a clip in each slice, as the locked
+report does, and gives no interval to a slice with fewer than two
+([#182](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/182)). It was never run
+on evaluation data.
+
 `probe-dev` now refuses, before any decode, a bundle whose recorded development metrics were
 taken at a threshold other than the bundle's own ([#183](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/183)).
 
