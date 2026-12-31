@@ -568,9 +568,8 @@ The rules are in [`df-transfer-protocol.md`](df-transfer-protocol.md). **No DF a
 been downloaded, and this section does not authorize the download or any step.** Freezing,
 scoring and reporting cannot be undone.
 
-> **Blocked.** The rehearsal script does not exist yet, so the commit of step 1 cannot be
-> pinned: only the metadata check of step 2 can run now. Do not freeze until the script is
-> merged and the three rehearsals of step 5 have passed.
+> **Do not freeze** until both rehearsal commands of step 5 have passed on the pinned commit
+> and the manifest of step 4. Neither has been run on the host yet.
 
 Run every command from the root of the DF checkout. Write these, as absolute paths, into one
 file of `export` lines outside any checkout, `source` it in every new shell (also inside
@@ -666,22 +665,72 @@ the owner approves the text of a `--second-run-reason` before step 8.
 
 ### Step 5. Rehearsals
 
-In this order: (1) a label-only report on the real manifest and tags with random scores;
-(2) a full-size run through `eval-report`, measuring peak memory; (3) LA development with a
-small synthetic DF through build, freeze, score and report, with the real bundles.
+Three rehearsals, in this order, run by `scripts/df_rehearsal.py`: (1) a label-only report on
+the real manifest and tags with random scores; (2) a full-size run through `eval-report`,
+measuring peak memory; (3) LA development with a small synthetic DF through build, freeze,
+score and report, with the real bundles. **Nothing they write is a result.** They run on
+Linux only and need an otherwise idle host. Run them in `tmux`.
 
 A record made from the committed settings, the real manifest and the same commit **is** the
-real run's identity, and the ledger counts a test set by its audio. So every rehearsal has
-its own ledger folder, artifacts folder, stores, report folder, record path and settings
-folder outside `configs/phase2/`, and its settings differ in a frozen field (the bootstrap
-seed). The script must refuse the identity of the committed settings, a ledger outside the
-rehearsal's own folder, the real ledger folder (given to it as an argument) and the default
-one.
+real run's identity, and the ledger counts a test set by its audio. So each command works in
+a new folder (`--root`) with its own ledger, artifacts, stores, reports, record and settings,
+and changes the bootstrap seed and the wiring targets. It refuses a folder that overlaps the
+real or the default ledger, and fails if either changes. `--real-ledger` is only compared,
+never written.
+
+Rehearsals 1 and 2 first decode and silence-trim 2,000 DF clips, with no model and no score.
+Their scoring gives random scores, reads no audio and takes development parity as passed.
+
+```bash
+uv run --frozen python scripts/df_rehearsal.py real-manifest \
+  --root "$RUN/rehearsal_real" \
+  --real-ledger "$DF_LEDGER" \
+  --manifest-dir "$RUN/artifacts/df_manifest" \
+  --source-artifacts "$RUN/artifacts" \
+  --reservation reports/dev_reservation_frozen.json \
+  --expect-candidates reports/evaluation_freeze_g2.json \
+  --report-workers 10
+```
+
+Rehearsal 3 runs the real commands and models. Give `--workers` the number that steps 7 and 8
+will use.
+
+```bash
+uv run --frozen python scripts/df_rehearsal.py synthetic \
+  --root "$RUN/rehearsal_synthetic" \
+  --real-ledger "$DF_LEDGER" \
+  --la-manifest-dir "$RUN/artifacts/la_manifest" \
+  --source-artifacts "$RUN/artifacts" \
+  --reservation reports/dev_reservation_frozen.json \
+  --expect-candidates reports/evaluation_freeze_g2.json \
+  --real-manifest-result "$RUN/rehearsal_real/rehearsal_result.json" \
+  --workers 30 \
+  --report-workers 10
+```
+
+A command passes when it exits 0 and its `rehearsal_result.json` says `"passed": true`. The
+pass rule, fixed before the first run:
+
+- At the start, at least 70% of the memory is available.
+- In every stage at least 15% of the memory stays available, and the stage's own processes
+  have at most 256 MiB in swap.
+- Step 8 is predicted to leave 15% too. The prediction adds the full-size scoring process of
+  rehearsals 1 and 2 to the whole process tree of the synthetic scoring. It is an estimate:
+  step 8 itself is never run beforehand.
+
+Also read `earlier_runs` in both results: anything listed there is a run that the ledger or
+the list of runs before the ledger knows on the same audio. If a command fails, its `failure`
+and the files in its `logs/` say why. Start again with a new `--root`. Rehearsal 3 also
+refuses a first result from another commit, other settings or other library versions. A different `--workers`
+in step 7 and 8 needs rehearsal 3 again with that number.
 
 ### Step 6. Freeze
 
 Run the command first with `--dry-run` added. Compare the `preflight` counts with
-[`df-transfer-protocol.md`](df-transfer-protocol.md) before running it without.
+[`df-transfer-protocol.md`](df-transfer-protocol.md) before running it without. The
+`manifest_hash` in its output must equal the one in
+`$RUN/rehearsal_real/rehearsal_result.json`; if it does not, the manifest changed after the
+rehearsals and they are run again.
 
 ```bash
 set -o pipefail
@@ -752,7 +801,8 @@ uv run --frozen voice-detector eval-report \
   --workers 10
 ```
 
-There are ten model and condition pairs, so more than 10 workers do not help. Run time and
+Use no more `--workers` than the `--report-workers` the rehearsals passed with. There are ten
+model and condition pairs, so more than 10 do not help. Run time and
 memory have not been measured. Afterwards, archive again and commit the `REPORTED` record
 from another machine as a second change. Read the report in the order of section 5 of the
 protocol, then apply section 6.
