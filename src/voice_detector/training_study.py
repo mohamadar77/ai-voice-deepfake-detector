@@ -39,6 +39,8 @@ CHECKPOINTS = sp.PIN_CHECKPOINTS
 
 # The limits ``check-treatment`` passed under, beside the study file.
 CHECK_SETTINGS_NAME = "check_treatment.yaml"
+# The silence-trim settings ``check-treatment`` read, beside the base study.
+ROBUSTNESS_NAME = "robustness_spec.yaml"
 
 # The run folder.
 STARTED_NAME = "run_started.json"
@@ -311,13 +313,17 @@ def read_check_report(
     edge_policy_path: Path,
     check_settings_path: Path,
     reservation_sha256: str,
+    robustness_path: Path,
+    base_study_path: Path,
+    catalog_rows_sha256: str,
     commit: str,
 ) -> tuple[str, str]:
     """``(report hash, pool hash)`` of a passed ``check-treatment`` report for this run.
 
-    It must be of these settings and of the run's own commit, on a tree that stayed
-    clean while it scored: after a later check of changed code has failed, an older
-    passing report must not open the gate.
+    It must be of these settings, these manifest rows and the run's own commit, on a
+    tree that stayed clean while it scored: after a later check of changed code has
+    failed, an older passing report must not open the gate. The catalog file's own
+    hash is not compared, as ``check-treatment`` does not compare it either.
     """
 
     from voice_detector.check_treatment import REPORT_VERSION
@@ -348,6 +354,9 @@ def read_check_report(
             "edge_policy": hashes["edge_policy"],
             "check_treatment": hashes["check_treatment"],
             "reservation": hashes["reservation"],
+            "robustness_spec": hashes["robustness_spec"],
+            "cnn_study": hashes["cnn_study"],
+            "catalog_rows": hashes["catalog_rows"],
         }
         pool_sha256 = str(provenance["pool"]["sha256"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -363,11 +372,23 @@ def read_check_report(
         "edge_policy": _sha256(edge_policy_path),
         "check_treatment": _sha256(check_settings_path),
         "reservation": reservation_sha256,
+        "robustness_spec": _sha256(robustness_path),
+        "cnn_study": _sha256(base_study_path),
+        "catalog_rows": catalog_rows_sha256,
     }
     for key, value in wanted.items():
         if found[key] != value or type(found[key]) is not type(value):
             raise refused(f"{key} differs from this run's")
     return hashlib.sha256(content).hexdigest(), pool_sha256
+
+
+def check_rows_sha256(rows: Sequence[Mapping[str, Any]]) -> str:
+    """The ``catalog_rows`` hash ``check-treatment`` records, from the same manifest rows."""
+
+    from voice_detector.check_treatment import rows_sha256
+
+    train = [row for label in ep.LABELS for row in sp.pool_rows(rows, label)]
+    return rows_sha256({"train": train, "select": sp.select_rows(rows)})
 
 
 def select_rows_of(
@@ -459,6 +480,7 @@ def preflight(
     out_dir: Path,
     select_rows: Sequence[Mapping[str, Any]],
     reservation_sha256: str,
+    catalog_rows_sha256: str,
     code_state: Callable[[], Any] | None = None,
     is_tracked: Callable[[Path, Path | None], bool] | None = None,
 ) -> StudyRun:
@@ -483,7 +505,15 @@ def preflight(
         raise ProbeRefused("edge_policy_invalid", detail="the control arm takes no --edge-policy")
 
     check_settings_path = study.path.parent / CHECK_SETTINGS_NAME
-    settings_files = [study.path, study.base_path, study.edge_policy_path, check_settings_path]
+    # What check-treatment read for silence trimming; augmentation settings are recorded apart.
+    check_robustness_path = study.base_path.parent / ROBUSTNESS_NAME
+    settings_files = [
+        study.path,
+        study.base_path,
+        study.edge_policy_path,
+        check_settings_path,
+        check_robustness_path,
+    ]
     if augmented:
         settings_files.append(Path(robustness_path))
     commit = _check_tree(settings_files, code_state, is_tracked)
@@ -506,6 +536,9 @@ def preflight(
         edge_policy_path=study.edge_policy_path,
         check_settings_path=check_settings_path,
         reservation_sha256=reservation_sha256,
+        robustness_path=check_robustness_path,
+        base_study_path=study.base_path,
+        catalog_rows_sha256=catalog_rows_sha256,
         commit=commit,
     )
     shuffle_subset(select_rows, study)

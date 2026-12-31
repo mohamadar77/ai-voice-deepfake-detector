@@ -2301,7 +2301,7 @@ def _train_study_cnn(
     import yaml
 
     from voice_detector.silence_store import ProbeRefused
-    from voice_detector.training_study import preflight, select_rows_of
+    from voice_detector.training_study import check_rows_sha256, preflight, select_rows_of
 
     record_sha256 = hashlib.sha256(record_bytes).hexdigest()
     try:
@@ -2316,6 +2316,7 @@ def _train_study_cnn(
             out_dir=out_dir,
             select_rows=select_rows_of(dev_rows, frozen_record),
             reservation_sha256=record_sha256,
+            catalog_rows_sha256=check_rows_sha256(rows),
         )
         from voice_detector.cnn_train import train_study_cnn
 

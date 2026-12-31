@@ -142,6 +142,7 @@ class Data:
         base = yaml.safe_load((CONFIGS / "cnn_study.yaml").read_text(encoding="utf-8"))
         base["training"].update(batch_size=8, num_workers=2, patience=2)
         (folder / "cnn_study.yaml").write_text(yaml.safe_dump(base), encoding="utf-8")
+        shutil.copy(ROBUSTNESS, folder / ts.ROBUSTNESS_NAME)
         raw = yaml.safe_load((SILENCE / "cnn_study_e1e2.yaml").read_text(encoding="utf-8"))
         raw["base"] = "cnn_study.yaml"
         raw["families"] = {"clean": {"max_epochs": 4}, "augmented": {"max_epochs": 3}}
@@ -173,6 +174,9 @@ class Data:
                     "edge_policy": hash_file(SILENCE / "edge_policy.yaml"),
                     "check_treatment": hash_file(SILENCE / ts.CHECK_SETTINGS_NAME),
                     "reservation": self.reservation_sha256,
+                    "robustness_spec": hash_file(ROBUSTNESS),
+                    "cnn_study": hash_file(self.study_path.parent / "cnn_study.yaml"),
+                    "catalog_rows": ts.check_rows_sha256(self.rows),
                 },
                 "pool": {"sha256": self.pool().sha256},
             },
@@ -195,6 +199,7 @@ class Data:
             out_dir=out_dir,
             select_rows=self.select,
             reservation_sha256=self.reservation_sha256,
+            catalog_rows_sha256=ts.check_rows_sha256(self.rows),
             code_state=lambda: SimpleNamespace(commit="abc123", changed=(), root=None),
             is_tracked=lambda *_: True,
         )

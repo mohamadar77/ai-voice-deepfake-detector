@@ -35,6 +35,7 @@ SR = 16000
 LENGTH = 64000
 SEED = 20261004
 RESERVATION = "c" * 64
+ROWS_SHA256 = "r" * 64
 
 
 def refused(reason: str, call: Callable[..., Any], *args: Any, **kwargs: Any) -> ProbeRefused:
@@ -478,6 +479,9 @@ def write_report(folder: Path, **change: Any) -> Path:
                 "edge_policy": ts._sha256(TREATMENT),
                 "check_treatment": ts._sha256(CHECK),
                 "reservation": RESERVATION,
+                "robustness_spec": ts._sha256(ROBUSTNESS),
+                "cnn_study": ts._sha256(BASE),
+                "catalog_rows": ROWS_SHA256,
             },
             "pool": {"sha256": "p" * 64},
         },
@@ -504,6 +508,7 @@ def gates(tmp_path: Path, **change: Any) -> ts.StudyRun:
         "out_dir": tmp_path / "run",
         "select_rows": select_rows(),
         "reservation_sha256": RESERVATION,
+        "catalog_rows_sha256": ROWS_SHA256,
         "code_state": clean_state(),
         "is_tracked": lambda *_: True,
     }
@@ -575,6 +580,10 @@ def test_a_refused_run_leaves_no_folder(tmp_path, reason, change):
         {"provenance__code_state_after_scoring__clean": 1},
         {"provenance__settings_sha256__edge_policy": "0" * 64},
         {"provenance__settings_sha256__check_treatment": "0" * 64},
+        {"provenance__settings_sha256__robustness_spec": "0" * 64},
+        {"provenance__settings_sha256__cnn_study": "0" * 64},
+        {"provenance__settings_sha256__catalog_rows": "0" * 64},
+        {"provenance__settings_sha256__catalog_rows": None},
         {"provenance__pool": {}},
     ],
 )
@@ -588,6 +597,8 @@ def test_the_report_check_treatment_writes_opens_the_gate(tmp_path, monkeypatch)
 
     pytest.importorskip("sklearn")
     from test_check_treatment import CLEAN, Env
+    from test_check_treatment import ROBUSTNESS as CT_ROBUSTNESS
+    from test_check_treatment import STUDY as CT_STUDY
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     env = Env(tmp_path)
@@ -599,6 +610,10 @@ def test_the_report_check_treatment_writes_opens_the_gate(tmp_path, monkeypatch)
         "edge_policy_path": TREATMENT,
         "check_settings_path": CHECK,
         "reservation_sha256": ts._sha256(env.reservation),
+        "robustness_path": CT_ROBUSTNESS,
+        "base_study_path": CT_STUDY,
+        # Recomputed the way train-cnn does, from the rows of the same catalog.
+        "catalog_rows_sha256": ts.check_rows_sha256(env.rows),
     }
     _, pool_sha256 = ts.read_check_report(env.report, commit=CLEAN.commit, **arguments)
     assert pool_sha256 == report["provenance"]["pool"]["sha256"]
