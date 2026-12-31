@@ -3,7 +3,7 @@
 Owner: Mohamad Abo-Ras  
 Created: 4 October 2026  
 Presented: 5 November 2026 (owner, recorded 2026-11-06). Released: [`v0.1.0`](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases/tag/v0.1.0), 16 December 2026  
-Last reconciled with the repository: 26 December 2026 (correcting claims the 24 December focused review found, PR #161). Previous reconciliations: 16 December 2026 (after the release), 6 November 2026 (after the presentation; see `reports/documentation-reconciliation-step2a.md`) and 27 October 2026 (documentation cleanup; see [docs/README.md](docs/README.md))
+Last reconciled with the repository: 31 December 2026 (the documents checked against `main` after PRs #199, #200 and #201). Previous reconciliations: 26 December 2026 (correcting claims the 24 December focused review found, PR #161), 16 December 2026 (after the release), 6 November 2026 (after the presentation; see `reports/documentation-reconciliation-step2a.md`) and 27 October 2026 (documentation cleanup; see [docs/README.md](docs/README.md))
 
 Build and evaluate a reproducible detector for human versus synthesized or voice converted speech. Compare an MFCC feature baseline with a Convolutional Neural Network (CNN), study unfamiliar attacks and audio distortions, and demonstrate a working application.
 
@@ -70,6 +70,13 @@ decided that completed issues stay closed and repairs get new linked issues. The
 G1 repair issues #52-#55 and #57-#59 were moved to the Phase 2 milestone and are still open (#56 is fixed separately, see the decisions table); none
 changes a locked result.
 
+Phase 2 work in progress, as of **31 December 2026** (checked against the merged pull requests):
+
+| Status | Issue or track | Done, with evidence | Not done |
+| --- | --- | --- | --- |
+| In progress | [#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84) silence-robust CNN training | `probe-dev` and the E0 probes ([#174](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/174), [#180](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/180), [#181](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/181), [#184](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/184), [#187](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/187), [#188](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/188)); one authorized E0 run, all four Phase 1 CNNs "large" reliance ([#84, 30 December](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84#issuecomment-8218983584)); design revision 2 adopted (see the decisions table); `ffmpeg` fix #177 ([#191](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/191)); WP3b, the edge treatment, `check-treatment` and the treated probe conditions ([#197](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/197)), with the one-run guard tightened ([#200](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/200)); WP4, the E1/E2 training side ([#201](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/201)) | `check-treatment` on the host; WP3c, the E1/E2 comparison; E1/E2 bundle pins; any E1/E2 training or probe run |
+| In progress | ASVspoof 2021 DF transfer test (research backlog item 1) | Report EER intervals from speaker draw counts ([#155](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/155)); tag slices for combined test sets ([#157](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/157)); freeze gaps closed ([#167](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/167)); tag-slice record checks ([#176](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/176)); DF manifest builder and `build-df-manifest` ([#185](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/185), [#186](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/186)); evaluation ledger and settings check at freeze ([#192](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/192)); protocol and settings declared ([#198](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/198)); host rehearsal script ([#199](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/199)) | DF audio download (needs the owner's yes); DF manifest build; rehearsals; freeze; scoring; report |
+
 ## Milestones
 
 | Target dates (baseline) | Status (16 Dec) | Milestone | Completion evidence |
@@ -86,7 +93,7 @@ changes a locked result.
 
 Budget: estimated 110–150 focused hours, approximately 140–190 with 25% contingency, plus unattended compute. Record actual owner availability at G0; the date is not a feasibility guarantee. **13 October:** G1 slipped about 4 days and the 25% contingency is spent. Owner focused hours per week are still unrecorded and must be recorded now. The cut list is in the roadmap/review.
 
-## Next actions (16 December 2026)
+## Next actions (16 December 2026; item 4 updated 31 December 2026)
 
 Phase 1 is released as [`v0.1.0`](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases/tag/v0.1.0). Nothing below blocks it. The tag is not moved or
 reused: a correction goes into a new version.
@@ -101,7 +108,9 @@ reused: a correction goes into a new version.
    card's open items (#110).
 4. Before any new model: training that cannot use silence
    ([research backlog](docs/research-backlog.md), item 4), because of the #6 result
-   (24 December, see the decisions table).
+   (24 December, see the decisions table). Its state is in the Phase 2 table above. Next,
+   each with its own yes: the one `check-treatment` run on the host, and WP3c, which must
+   be merged before any E1 probe run. E1 trains only after `check-treatment` has passed.
 
 ## 1. Repository and environment
 
@@ -421,3 +430,8 @@ the tag, because a commit cannot contain its own hash.
 | 16 December 2026 | **Released** (owner): `v0.1.0` tagged on `cff02b4` and published after CI and the Linux VM check passed on that commit | Phase 1 is closed with three waivers and four deviations. #111 closed; #6, #89, #107-#110 and #112 stay open | Corrections go into a new version, never a moved tag |
 | 24 December 2026 | **Data exploration result** (#6): duration and edge silence alone separate the classes better than chance (EER 31.81% on `dev_select`, 95% interval 26.91% to 35.05%). The owner accepted what each possible result would change [before the run](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/6#issuecomment-8029785345) | Training that cannot use silence (research backlog item 4) comes before any new model. `v0.1.0`, its threshold and waiver W1 do not change. The result covers A01 to A06 only and does not show how much the CNN relies on silence | Add the evidence to #84 |
 | 24 December 2026 | **Focused review of training, evaluation and claims** ([PR #161](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/161); wording corrected 25 December): no published number was found wrong, and no sign was found that evaluation data reached CNN training, checkpoint selection or thresholds. The deployed-model choice is a separate case: it was not blind (see the 20 October entry). Two deviations were found: the deployed-model choice used the speakers reserved for the threshold, and the training crop did not change between epochs | Both are in the deviation register. Wording in the results, model card, decision record and multi-model design is corrected. No result value changes | Close the gaps in the freeze before the next locked run |
+| 24 December 2026 | **DF transfer protocol choices accepted** (owner), before any DF audio was downloaded; the protocol was declared on 30 December ([`docs/df-transfer-protocol.md`](docs/df-transfer-protocol.md), [#198](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/198)) | No training, tuning, calibration or threshold change on DF; a bad result is a valid result | Download, manifest, rehearsals, freeze and scoring each need the owner's own yes (`docs/reproduction.md` section 13) |
+| 28 December 2026 | **Silence-robust training design on record** on [#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84#issuecomment-8159142032) (SHA-256 `c6e3bc44…`), before any DF scoring | Fixes the E1/E2 arms, the stop rules, the guard rails and the cap of 14 runs and 36 device-hours before any run | Superseded in part by revision 2 (30 December) |
+| 30 December 2026 | **E0 result** ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84#issuecomment-8218983584)): all four Phase 1 CNNs show "large" reliance on edge silence, 32.9 to 35.5 points, on development `select` only | Changes no Phase 1 record. Revision 2 was written after it and uses it | Revision 2 |
+| 30 December 2026 | **Revision 2 adopted** (owner: "Adopt revision 2", [#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84#issuecomment-8219387334)): decisions 11 to 14, before any treatment code, training or DF scoring | Approves rules only; limits, stages and the run cap are unchanged. Building, host runs and training each need their own yes | WP3b ([#197](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/197), [#200](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/200)) and WP4 ([#201](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/201)) merged; `check-treatment` on the host and WP3c next |
+| 30 December 2026 | **DF protocol rules accepted** (owner): the two-grouping silence rule, the limits on investigating a failed wiring check and what "Not shown to carry over" changes ([`docs/df-transfer-protocol.md`](docs/df-transfer-protocol.md)) | Fixed before any DF score | As above |

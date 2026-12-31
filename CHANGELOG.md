@@ -11,8 +11,14 @@ Silence-robust training, work package 4 ([#84](https://github.com/mohamadar77/ai
 `configs/silence/cnn_study_e1e2.yaml`. A run keeps a natural-best and a shuffle-best bundle,
 saves every epoch's weights and needs a passed `check-treatment` report. Bundle pins accept
 the stages `e1` and `e2`. A Phase 1 run trains the same weights as before; its record gains
-the new keys as null, and each epoch gains a weights digest and timings. Nothing has been
-trained or scored on real audio.
+the new keys as null, and each epoch gains a weights digest and timings. Before training,
+the check report's hashes of `configs/robustness_spec.yaml`, `configs/cnn_study.yaml` and the
+manifest rows must equal the run's too. Nothing has been trained or scored on real audio.
+
+Phase 2, ASVspoof 2021 DF transfer test: `scripts/df_rehearsal.py` runs the three rehearsals
+that step 5 of the host runbook ([`docs/reproduction.md`](docs/reproduction.md) section 13)
+needs before the freeze, each in its own folder and ledger, with a memory pass rule fixed
+before the first run. Nothing they write is a result. They have not been run on the host.
 
 Silence-robust training, work package 3b ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)):
 the training treatment (`edge-policy-v1`), the new `check-treatment` command, which computes

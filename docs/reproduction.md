@@ -223,6 +223,20 @@ Before the first run:
   to another commit** and keep its tracked files clean until the last training run has
   ended: a run refuses a report of another commit, and a counted check is shown again, not
   scored again. Probes or comparisons that need newer code run from another checkout.
+- That checkout's `artifacts/` holds no manifest. Build one there with sections 2 and 3, or
+  set `MANIFEST` to an existing `<manifest folder>`; `check-treatment` and every run below
+  read it. The check compares the rows it reads and the reservation's manifest hash, not the
+  catalog file, so a rebuild of the same data matches.
+- **One `check-treatment` run counts.** Every attempt is recorded in
+  `$XDG_STATE_HOME/voice-detector/check-treatment/design-6.1/` (`~/.local/state/…` when
+  `XDG_STATE_HOME` is unset or not absolute), not in `artifacts/`. Run every attempt as the
+  same user with the same `XDG_STATE_HOME`: another folder starts an empty history. A run
+  that stopped early starts again only with the same inputs and `--rerun-reason`. After a
+  counted run only the code may change: a rerun needs `--rerun-reason`, a new commit and the
+  counted run's inputs, and its reason and both results are posted on #84. A folder of the
+  earlier per-manifest layout is refused; keep it and ask the owner.
+- If `check-treatment` misses any limit, nothing is trained: a new dated revision comes
+  first (revision 2, section 6).
 - Do not train E1 or E2 while DF scoring runs on the host.
 - The programme's limits: **14 runs, 36 device-hours and 12 hours per run**. They are not
   enforced in code. A failed run (`run_started.json`, no `result/`) counts. The estimate of
@@ -231,12 +245,18 @@ Before the first run:
   E1 run, from `train_seconds`, `natural_eval_seconds` and `shuffle_eval_seconds`.
 
 ```bash
-uv run voice-detector check-treatment \
-  --settings configs/silence/check_treatment.yaml \
-  --edge-policy configs/silence/edge_policy.yaml \
-  --manifest-dir artifacts/manifest \
-  --reservation reports/dev_reservation_frozen.json \
-  --report artifacts/check_treatment_report.json
+MANIFEST=artifacts/manifest   # or the <manifest folder> chosen above
+check() {
+  uv run voice-detector check-treatment \
+    --settings configs/silence/check_treatment.yaml \
+    --edge-policy configs/silence/edge_policy.yaml \
+    --manifest-dir "$MANIFEST" \
+    --reservation reports/dev_reservation_frozen.json \
+    --report artifacts/check_treatment_report.json "$@"
+}
+
+check --check   # settings, rows and every checksum; reads no samples, writes nothing
+check           # the counted run
 ```
 
 Define this once. Run one command at a time, in `tmux` or another session that survives a
@@ -246,6 +266,7 @@ disconnect. An output folder is used once: after a failed run, choose a new one.
 study() {
   uv run voice-detector train-cnn \
     --study-config configs/silence/cnn_study_e1e2.yaml \
+    --manifest-dir "$MANIFEST" \
     --check-report artifacts/check_treatment_report.json "$@"
 }
 treated=(--arm treated --edge-policy configs/silence/edge_policy.yaml)
