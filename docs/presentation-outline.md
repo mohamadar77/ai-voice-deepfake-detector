@@ -190,12 +190,13 @@ shortcut.
 1. Open the Streamlit UI (via SSH tunnel to the host).
 2. Upload a clean human speech clip → show score, decision, spectrogram.
 3. Upload a synthetic clip → show the score. Clips come from the predeclared demo
-   set (N, sentences, tool, version and terms to be recorded; still open in the TODO plan); each is scored once and all
+   set (tool, version and terms are recorded in `docs/data.md`; the clip count is
+   still open, [#109](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/109)); each is scored once and all
    results are shown, including misses. Report as "n=..., illustrative".
 4. Upload an invalid input via the UI — `too_short.wav` (under 1 s) and
    `digital_silence.wav` (silence) — to show the structured rejection errors.
    MP3 cannot be uploaded (the UI only accepts WAV/FLAC); to show the format
-   rejection, use `curl -s -F file=@demo_clips/real.mp3 localhost:8000/predict`
+   rejection, use `curl -s -F file=@demo_clips/invalid.mp3 localhost:8000/predict`
    in a terminal.
 5. Discuss what the output means: "flagged_spoof_like" is not "fake",
    "not_flagged" is not "real".

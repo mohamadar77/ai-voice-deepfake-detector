@@ -41,7 +41,7 @@ or deferred.
 | Cloud deployment, infrastructure (51) | Local Docker/Compose only (`Dockerfile`, `compose.yaml`); no cloud deployment | Partial (local only) |
 | Performance testing (53) | p50/p95 latency, memory, cold start, failure rate on named hardware ([`model-card.md`](model-card.md) section 6) | Implemented |
 | End-to-end AI workshop (55) | The same preprocessing and scorer serve evaluation, API and UI; container-versus-library parity checked | Implemented |
-| Final project (61) | Working demonstration, measured conclusions, failure analysis ([`presentation.html`](presentation.html)). Fresh-start demonstration and rehearsal are still open in the TODO plan | Partial |
+| Final project (61) | Working demonstration, measured conclusions, failure analysis ([`presentation.html`](presentation.html)). The clean container-startup check is still open in the TODO plan; rehearsal was waived (W3, 16 December 2026) | Partial |
 
 Practice and office-hour sessions introduce no separately named topics. The generic
 advanced-ML session has no supplied algorithm list, so what it taught is unverified.

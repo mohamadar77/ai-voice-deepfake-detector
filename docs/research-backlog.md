@@ -338,14 +338,14 @@ The original research note referenced the ASVspoof 5 journal paper and preprint 
 - Audit speaker, source, generator, and recording overlap where metadata permits.
 - Score frozen Phase 1 bundles only.
 - Do not retrain, fine-tune, recalibrate, or change thresholds for this transfer test.
-- Predeclare the comparison with the existing ASVspoof 2021 DF result.
+- Predeclare the comparison with the item 1 ASVspoof 2021 DF transfer result, once it exists.
 - Report per-condition results and protocol details rather than relying on one pooled number.
 
 **Acceptance criteria**
 
 - A protocol-compliant transfer report with dataset provenance and version identity.
 - Documented overlap and independence audit, including limitations where metadata is unavailable.
-- Per-condition metrics and a clearly defined comparison with the existing transfer benchmark.
+- Per-condition metrics and a clearly defined comparison with the item 1 transfer benchmark, once it has run.
 - Reproducible scoring using frozen model bundles and unchanged thresholds.
 
 **Dependencies**
@@ -358,7 +358,7 @@ The original research note referenced the ASVspoof 5 journal paper and preprint 
 
 **Open decision**
 
-Should a second transfer benchmark be run before Gate 2 model research, or should it wait until the existing 2021 DF result has been reviewed and its limitations are understood?
+Should a second transfer benchmark be run before Gate 2 model research, or should it wait until the item 1 2021 DF result exists and has been reviewed for its limitations?
 
 ---
 

@@ -96,9 +96,9 @@ Git is the only path between the two:
    Then run the slice's real job, detached, and bring the run record and summary
    back to the PR.
    **Exception — `Linux VM` main checkout:** see the warning under
-   "Second host" below. That checkout holds a live REPORTED evaluation record
-   and must not be pulled, checked-out, stashed or reset. Use a detached
-   worktree there instead.
+   "Second host" below. That checkout holds the committed **FROZEN** copy of the
+   evaluation record, not the REPORTED one, and must not be pulled, checked-out,
+   stashed or reset. Use a detached worktree there instead.
 4. **Done** means: local checks green, CI green, the host's full suite green **on the
    same commit**, and real-data outputs (if any) with a run record citing that commit.
 

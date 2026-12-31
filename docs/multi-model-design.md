@@ -155,7 +155,7 @@ Extraction is the expensive step on CPU, so it is cached and the cache is conten
 
 ### CLI
 
-Three subcommands, named like the existing ones (`extract`, `train-lr`, `train-cnn`, `eval-freeze`, `eval-score`):
+Three subcommands, named like the existing ones (`extract-features`, `train-lr`, `train-cnn`, `eval-freeze`, `eval-score`):
 
 1. `embed-extract --config configs/embeddings.yaml --encoder wavlm_base --split train` — writes a cache shard and prints its key.
 2. `train-head --config configs/embeddings.yaml --head linear_lr --seed N` — fits one head on a cached shard, selects on development data, writes a bundle whose run record holds what `AGENTS.md` requires (see artifact versioning below).
