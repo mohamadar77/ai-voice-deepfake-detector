@@ -106,7 +106,7 @@ uv run voice-detector build-manifest --config configs/default.yaml
 Manifest rows store each clip's audio path relative to that root, so the same
 `VOICE_DETECTOR_LA_ROOT` variable also has to be set (not just for
 `build-manifest`) whenever a later command reads the audio itself —
-`extract-features`, `train-lr`, `train-cnn`, `eval-score` — unless it is run
+`extract-features`, `train-cnn`, `eval-score` — unless it is run
 with its working directory already at the LA root.
 
 The local `data/` and `artifacts/` directories are intentionally excluded from version control except for their documentation files. Do not commit audio, extracted features, checkpoints, databases, credentials, or uploaded recordings.
@@ -139,7 +139,7 @@ or, with Docker, `VOICE_DETECTOR_BUNDLE_DIR=/path/to/cnn_augmented_seed1 docker 
 
 ## Deliverables
 
-Delivered: a manifest checked against the published counts, file checksums and exact duplicates, shared preprocessing, baseline and CNN experiments with recorded seeds and configurations, locked evaluation and robustness reports with failure analysis, a versioned inference service and UI, container packaging, a draft model card, a 12-slide deck ([`docs/presentation.html`](docs/presentation.html)) and the 5 November presentation itself. Still open: the EDA report, PCA/K-means diagnostics, the rest of the fresh-checkout reproduction, the serving code review, and container verification and score parity on the presenting laptop; see [`TODO-Plan.md`](TODO-Plan.md). The trained model bundle is not published; its checksums are in the [model card](docs/model-card.md). The demo set itself is recorded in [`docs/data.md`](docs/data.md).
+Delivered: a manifest checked against the published counts, file checksums and exact duplicates, shared preprocessing, baseline and CNN experiments with recorded seeds and configurations, locked evaluation and robustness reports with failure analysis, a versioned inference service and UI, container packaging, a draft model card, a 12-slide deck ([`docs/presentation.html`](docs/presentation.html)) and the 5 November presentation itself. The EDA report was added after the release (#6, 24 December 2026) and the serving code review is done, its fixes merged ([PR #139](https://github.com/mohamadar77/ai-voice-deepfake-detector/pull/139)); both issues stay open for smaller follow-ups. Still open: PCA/K-means diagnostics, the rest of the fresh-checkout reproduction, and container verification and score parity on the presenting laptop; see [`TODO-Plan.md`](TODO-Plan.md). The trained model bundle is not published; its checksums are in the [model card](docs/model-card.md). The demo set itself is recorded in [`docs/data.md`](docs/data.md).
 
 ## Data
 

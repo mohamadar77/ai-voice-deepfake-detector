@@ -3,7 +3,7 @@
 Owner: Mohamad Abo-Ras  
 Created: 4 October 2026  
 Presented: 5 November 2026 (owner, recorded 2026-11-06). Released: [`v0.1.0`](https://github.com/mohamadar77/ai-voice-deepfake-detector/releases/tag/v0.1.0), 16 December 2026  
-Last reconciled with the repository: 16 December 2026 (after the release). Previous reconciliations: 6 November 2026 (after the presentation; see `reports/documentation-reconciliation-step2a.md`) and 27 October 2026 (documentation cleanup; see [docs/README.md](docs/README.md))
+Last reconciled with the repository: 26 December 2026 (correcting claims the 24 December focused review found, PR #161). Previous reconciliations: 16 December 2026 (after the release), 6 November 2026 (after the presentation; see `reports/documentation-reconciliation-step2a.md`) and 27 October 2026 (documentation cleanup; see [docs/README.md](docs/README.md))
 
 Build and evaluate a reproducible detector for human versus synthesized or voice converted speech. Compare an MFCC feature baseline with a Convolutional Neural Network (CNN), study unfamiliar attacks and audio distortions, and demonstrate a working application.
 

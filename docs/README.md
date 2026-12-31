@@ -47,6 +47,7 @@ not listed in this file is not an authority; see "Not authoritative" at the end.
 | [`pre-tuning-protocol.md`](pre-tuning-protocol.md) | Selection metric, tuning budget and threshold rule declared before any development score existed |
 | [`evaluation-protocol.md`](evaluation-protocol.md) | Locked-evaluation methodology and interpretation rules (written before the report was generated) |
 | [`evaluation-results-g2.md`](evaluation-results-g2.md) | The locked REPORTED results, failure analysis and research-question mapping |
+| [`df-transfer-protocol.md`](df-transfer-protocol.md) | Phase 2: the ASVspoof 2021 DF transfer test's fixed rules, reading order and what each result changes (written before any DF scoring) |
 
 ## Model selection and model card
 
@@ -81,6 +82,7 @@ are not.
 | [`../configs/deployed_model_summary.yaml`](../configs/deployed_model_summary.yaml) | The measured numbers the Streamlit UI displays, copied one-way from [`evaluation-results-g2.md`](evaluation-results-g2.md) and pinned by `tests/test_ui.py` | [`model-card.md`](model-card.md) |
 | [`../configs/cnn_study.yaml`](../configs/cnn_study.yaml) | The `mel-v1` feature contract, CNN architecture/budget and declared seeds | [`model-card.md`](model-card.md), [`architecture-and-delivery-plan.md`](architecture-and-delivery-plan.md) |
 | [`../configs/df/manifest.yaml`](../configs/df/manifest.yaml) | Codec and vocoder names, bona fide values and file map columns of the ASVspoof 2021 DF text files | [`data.md`](data.md) |
+| [`../configs/phase2/evaluation_protocol.yaml`](../configs/phase2/evaluation_protocol.yaml) | What the DF transfer test computes: conditions, tag slices, primary slice, wiring check, bootstrap specification | [`df-transfer-protocol.md`](df-transfer-protocol.md): "that file and the freeze record win" |
 
 ## Future research
 

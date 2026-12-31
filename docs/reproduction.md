@@ -209,13 +209,15 @@ bundle hashes (e.g. `999bd10a…` for `cnn_augmented_seed1`), are **not** claime
 verified; to reproduce the reported numbers exactly, use the archived bundles
 (section 12).
 
-### Silence probes of the CNNs (E0, optional; not yet run)
+### Silence probes of the CNNs (E0, optional)
 
 [#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84) asks how much
 the four Phase 1 CNNs rely on edge silence. `probe-dev` answers it on development
-`select` clips only, trains nothing and changes no Phase 1 record. **No real run has been
-made, and this section does not authorize one.** It needs the four archived bundles
-(section 12), the dataset and the manifest.
+`select` clips only, trains nothing and changes no Phase 1 record. **One authorized run
+has been made** (commit `6ec52b3`; all four CNNs read "large" reliance, 32.9 to 35.5
+points; result on #84). **This section does not authorize another one:** a further run
+still needs its own authorization and `--rerun-reason`. It needs the four archived
+bundles (section 12), the dataset and the manifest.
 
 Use the same two output paths for every attempt, and run one attempt at a time. Each
 attempt records itself in `--out-dir/attempts/` before it scores anything, and the history of
@@ -230,7 +232,7 @@ probe() {
     --report artifacts/silence_probes_report.json "$@"
 }
 inputs=(--bundle-pins configs/silence/bundle_pins.yaml
-  --manifest-dir artifacts/manifests
+  --manifest-dir artifacts/manifest
   --reservation reports/dev_reservation_frozen.json
   --bundle artifacts/cnn_clean_seed1 --bundle artifacts/cnn_clean_seed2
   --bundle artifacts/cnn_augmented_seed1 --bundle artifacts/cnn_augmented_seed2)
@@ -252,8 +254,10 @@ Before and during the run:
   **scores real data**, so a smoke run needs the same authorization as a full one.
 - The design estimated about an hour of scoring. A review estimated 7 to 8 minutes of
   statistics after it, on 10,000 resamples; on made-up scores an Intel Mac took 144
-  seconds per model, about 10 minutes for four. Neither is measured on the Linux host.
-  The fake room-tone pool takes about 1.5 GB of memory.
+  seconds per model, about 10 minutes for four. The one authorized run took about 45
+  minutes on CPU on the Linux host, without a separate scoring/statistics split recorded
+  ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)). The fake
+  room-tone pool takes about 1.5 GB of memory.
 
 A failure after scoring does not lose the run. The report is built from the store in
 `--out-dir`, so it can be built again without bundles, manifest or audio:
@@ -278,7 +282,8 @@ decision: copy the report to its committed path by hand, after reading it.
 
 `build-df-manifest` prepares the data of the Phase 2 transfer test and scores nothing.
 [`data.md`](data.md) lists the downloads and their fingerprints. **No DF audio has been
-downloaded, and this section does not authorize it.** Check the text files first; this takes
+downloaded, and this section does not authorize it.** The whole test is in
+section 13. Check the text files first; this takes
 seconds and needs no audio:
 
 ```bash
@@ -464,6 +469,222 @@ The original archive (`archive_g2_20261020`: 80 files, SHA-256 checksums, verifi
 off-host) is held outside Git. The owner decided on 16 December 2026 that the model
 bundle stays private, so there are no public artifact-retrieval instructions. Its
 checksums are in the [model card](model-card.md).
+
+## 13. ASVspoof 2021 DF transfer test (Phase 2; not yet run)
+
+The rules are in [`df-transfer-protocol.md`](df-transfer-protocol.md). **No DF audio has
+been downloaded, and this section does not authorize the download or any step.** Freezing,
+scoring and reporting cannot be undone.
+
+> **Blocked.** The rehearsal script does not exist yet, so the commit of step 1 cannot be
+> pinned: only the metadata check of step 2 can run now. Do not freeze until the script is
+> merged and the three rehearsals of step 5 have passed.
+
+Run every command from the root of the DF checkout. Write these, as absolute paths, into one
+file of `export` lines outside any checkout, `source` it in every new shell (also inside
+`tmux`), and check before each step:
+
+```bash
+: "${RUN:?}" "${DF_LEDGER:?}" "${DF_ARCHIVE:?}" "${VOICE_DETECTOR_ARTIFACTS_DIR:?}" "${VOICE_DETECTOR_LEDGER_DIR:?}" "${VOICE_DETECTOR_LA_ROOT:?}"
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `RUN` | A new, durable folder outside any checkout, for everything this test writes |
+| `VOICE_DETECTOR_ARTIFACTS_DIR` | `$RUN/artifacts` |
+| `DF_LEDGER` | One permanent ledger folder for every DF run ever, outside `$RUN` and any checkout |
+| `VOICE_DETECTOR_LEDGER_DIR` | `$DF_LEDGER`, for scoring and report. A new, empty folder would not know of an earlier DF run |
+| `DF_ARCHIVE` | A durable folder for copies of this test's results, never the Phase 1 archive |
+| `VOICE_DETECTOR_LA_ROOT` | The folder that holds `ASVspoof2019_LA_dev` |
+| `ARCHIVE` | A copy of the Phase 1 archive; it is only read |
+| `DF_KEYS`, `DF_MAPS` | The unpacked keys and file maps ([`data.md`](data.md)) |
+| `DF_AUDIO` | The unpacked DF audio |
+
+Never use a Phase 1 record, store or report folder. The only use of
+`reports/evaluation_freeze_g2.json` is as `--expect-candidates`.
+
+### Step 1. Disk and checkout
+
+Have at least 100 GB free where `$RUN` and `$DF_AUDIO` are (`df -h`): the archives are
+34.5 GB and the size of the unpacked audio is not published.
+
+Use a **separate clone**, checked out detached at one commit of `main` that includes the
+rehearsal script. Do not pull, switch branch or edit in it from the first rehearsal to the
+report, and never touch the checkout that produced Phase 1. A code fix means: merge it, pin
+the new commit, rebuild the manifest if the builder or decoder changed, and repeat the
+rehearsals. After the freeze it also means a new freeze and new development scores.
+
+```bash
+git status --porcelain --untracked-files=no
+```
+
+This must print nothing (`eval-freeze` does not check it). Install with `uv sync --frozen`
+and run everything with `uv run --frozen`, so that `uv.lock` is never rewritten.
+
+### Step 2. Check the text files and copy the frozen inputs
+
+This check takes seconds, needs no audio and comes before the download:
+
+```bash
+uv run --frozen voice-detector build-df-manifest --metadata-only \
+  --settings configs/df/manifest.yaml \
+  --metadata "$DF_KEYS/keys/DF/CM/trial_metadata.txt" \
+  --source-map "$DF_MAPS/ASVspoof2021_DF_VCTK_MetaInfo.tsv" \
+  --source-map "$DF_MAPS/ASVspoof2021_DF_VCC_MetaInfo.tsv"
+```
+
+In `$ARCHIVE`, check `SHA256SUMS`. Then copy, never move:
+`bundles/<candidate>` to `$RUN/artifacts/<candidate>` for the five candidates, and
+`manifest/manifest.sqlite` to `$RUN/artifacts/la_manifest/`. Copy without macOS `._` and
+`.DS_Store` files: a bundle's hash covers every file in its folder.
+
+### Step 3. Download (needs the owner's own yes)
+
+Download the DF audio from the record in [`data.md`](data.md), which also accepts its
+licence. Record each file's size and SHA-256, and unpack into `$DF_AUDIO`. The layout of
+the archives has not been checked.
+
+### Step 4. Build the manifest
+
+```bash
+uv run --frozen voice-detector build-df-manifest \
+  --settings configs/df/manifest.yaml \
+  --metadata "$DF_KEYS/keys/DF/CM/trial_metadata.txt" \
+  --source-map "$DF_MAPS/ASVspoof2021_DF_VCTK_MetaInfo.tsv" \
+  --source-map "$DF_MAPS/ASVspoof2021_DF_VCC_MetaInfo.tsv" \
+  --audio-dir "$DF_AUDIO" \
+  --la-manifest-dir "$RUN/artifacts/la_manifest" \
+  --reservation reports/dev_reservation_frozen.json \
+  --out-dir "$RUN/artifacts/df_manifest"
+```
+
+The notes on this command in section 6 apply. Keep its printed result. **Its
+`clip_tags_sha256` must equal the one in the settings.** Then count the audio files that are
+byte-identical to an LA evaluation file:
+
+```bash
+python3 -c 'import sqlite3,sys
+q="SELECT checksum_sha256 FROM clips WHERE official_split=?"
+a,b=({r[0] for r in sqlite3.connect(p).execute(q,("evaluation",))} for p in sys.argv[1:])
+print(len(a&b))' "$RUN/artifacts/la_manifest/manifest.sqlite" "$RUN/artifacts/df_manifest/manifest.sqlite"
+```
+
+If it is not 0, the ledger may treat the DF run as a repeat of the Phase 1 evaluation. Then
+the owner approves the text of a `--second-run-reason` before step 8.
+
+### Step 5. Rehearsals
+
+In this order: (1) a label-only report on the real manifest and tags with random scores;
+(2) a full-size run through `eval-report`, measuring peak memory; (3) LA development with a
+small synthetic DF through build, freeze, score and report, with the real bundles.
+
+A record made from the committed settings, the real manifest and the same commit **is** the
+real run's identity, and the ledger counts a test set by its audio. So every rehearsal has
+its own ledger folder, artifacts folder, stores, report folder, record path and settings
+folder outside `configs/phase2/`, and its settings differ in a frozen field (the bootstrap
+seed). The script must refuse the identity of the committed settings, a ledger outside the
+rehearsal's own folder, the real ledger folder (given to it as an argument) and the default
+one.
+
+### Step 6. Freeze
+
+Run the command first with `--dry-run` added. Compare the `preflight` counts with
+[`df-transfer-protocol.md`](df-transfer-protocol.md) before running it without.
+
+```bash
+set -o pipefail
+uv run --frozen voice-detector eval-freeze \
+  --manifest-dir "$RUN/artifacts/df_manifest" \
+  --config configs/phase2/default.yaml \
+  --evaluation-config configs/phase2/evaluation_protocol.yaml \
+  --reservation-record reports/dev_reservation_frozen.json \
+  --expect-candidates reports/evaluation_freeze_g2.json \
+  --bundle "$RUN/artifacts/lr_baseline" \
+  --bundle "$RUN/artifacts/cnn_clean_seed1" \
+  --bundle "$RUN/artifacts/cnn_clean_seed2" \
+  --bundle "$RUN/artifacts/cnn_augmented_seed1" \
+  --bundle "$RUN/artifacts/cnn_augmented_seed2" \
+  --out reports/evaluation_freeze_df.json | tee "$RUN/freeze_output.json"
+```
+
+Keep that output: it shows that `--expect-candidates` was used, and with which record.
+Through it the four CNN bundles are accepted by hash alone, with no check of their training
+data.
+
+### Step 7. Development scores and parity
+
+```bash
+uv run --frozen voice-detector eval-score \
+  --manifest-dir "$RUN/artifacts/df_manifest" \
+  --config configs/phase2/default.yaml \
+  --freeze-record reports/evaluation_freeze_df.json \
+  --partition development \
+  --store "$RUN/stores/predictions_dev_df.db" \
+  --workers 30
+```
+
+### Stop: publish the frozen record before any DF score
+
+Copy `reports/evaluation_freeze_df.json` off the host, compare its SHA-256, commit it from
+another machine and merge it. Note the merge commit. The file stays untracked in the DF
+checkout, which is never pulled. Just before step 8, compare the SHA-256 of the file on the
+host with the merged copy again.
+
+### Step 8. DF scores
+
+```bash
+uv run --frozen voice-detector eval-score \
+  --manifest-dir "$RUN/artifacts/df_manifest" \
+  --config configs/phase2/default.yaml \
+  --freeze-record reports/evaluation_freeze_df.json \
+  --partition evaluation \
+  --store "$RUN/stores/predictions_df.db" \
+  --dev-store "$RUN/stores/predictions_dev_df.db" \
+  --workers 30
+```
+
+Use `tmux` or similar. The wiring check runs after `clean` and stops the run if it fails.
+Scores are saved after each whole condition. Then archive (see below).
+
+### Step 9. Report, once
+
+```bash
+uv run --frozen voice-detector eval-report \
+  --manifest-dir "$RUN/artifacts/df_manifest" \
+  --evaluation-config configs/phase2/evaluation_protocol.yaml \
+  --freeze-record reports/evaluation_freeze_df.json \
+  --store "$RUN/stores/predictions_df.db" \
+  --dev-store "$RUN/stores/predictions_dev_df.db" \
+  --out-dir "$RUN/report" \
+  --bootstrap \
+  --workers 10
+```
+
+There are ten model and condition pairs, so more than 10 workers do not help. Run time and
+memory have not been measured. Afterwards, archive again and commit the `REPORTED` record
+from another machine as a second change. Read the report in the order of section 5 of the
+protocol, then apply section 6.
+
+### Archive, after step 8 and again after step 9
+
+With no evaluation command running, copy into a new folder under `$DF_ARCHIVE`: both
+prediction stores and the files written beside them in `$RUN/stores`, the freeze record,
+`$RUN/freeze_output.json`, the DF manifest folder, the whole `$DF_LEDGER` folder and, after
+step 9, `$RUN/report`. Compare the SHA-256 of every copy with its source, then copy the
+folder off the host. `scripts/archive_artifacts.sh` is for Phase 1 and does not apply.
+
+### If something fails
+
+| Event | What to do |
+| --- | --- |
+| Scoring stops (crash, disconnect) | The same command and `--store`, with `--resume` added and `--second-run-reason` removed. Never a new store |
+| A code fault found after DF scoring has started | Stop. A fix changes the commit, so the store cannot be resumed. A further run needs the owner's approval, a new record, new development scores, a new evaluation store and report folder, and `--second-run-reason` |
+| `parity_failed` | Stop before DF. The tolerances do not change |
+| `wiring_check_failed` | Stop; the run is closed. Follow section 7 of the protocol. A further run needs the owner's approval, a new record, evaluation store and report folder, `--second-run-reason`, the same `$DF_LEDGER`, and new development scores if the commit or a frozen input changed |
+| The report stops (crash, out of memory) | The identical command with the same `--out-dir`; fewer workers are allowed |
+| `no_usable_interval` | The record stays `SCORED`. Stop and ask the owner |
+
+What every refusal means is in [`pipeline.md`](pipeline.md#what-the-evaluation-commands-refuse).
 
 ## Temporary audio handling
 

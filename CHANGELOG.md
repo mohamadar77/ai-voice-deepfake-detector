@@ -12,6 +12,11 @@ the design 6.1 manipulation check and counts one run, and the `treated` and `tre
 probe conditions (`silence-probes-v3`, not for Phase 1 bundles). No training or scoring
 changes, and nothing has run on real audio. `configs/silence/probes.yaml` is unchanged.
 
+Phase 2: the protocol and settings of the ASVspoof 2021 DF transfer test are declared
+([`docs/df-transfer-protocol.md`](docs/df-transfer-protocol.md), `configs/phase2/`), with the
+host runbook in [`docs/reproduction.md`](docs/reproduction.md) section 13. No DF audio has been
+downloaded and nothing has been scored. No Phase 1 record, setting or model changed.
+
 Evaluation lifecycle ([#163](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/163),
 [#172](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/172)). Every
 evaluation-partition run is now recorded in a local ledger outside the repository.
@@ -19,6 +24,14 @@ Scoring audio that was evaluated before needs `--second-run-reason`, each run ge
 final report, and records without pinned fields (`v0.1.0`) take no new locked report.
 `eval-freeze` refuses settings that `eval-score` would refuse. No published record,
 bundle, store or result changed.
+
+The ASVspoof 2021 DF transfer manifest builder and its `build-df-manifest` command
+([#185](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/185),
+[#186](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/186)). Step 3 of
+the owner-approved DF transfer plan: combines the 2019 LA development rows with the DF
+`eval` trials into one manifest, with `--metadata-only` able to check the real keys and
+file maps before any audio is downloaded. The LA manifest and its hash are unchanged; no
+DF audio has been downloaded, and no DF manifest has been built, yet.
 
 `eval-supplement` now resamples only the speakers with a clip in each slice, as the locked
 report does, and gives no interval to a slice with fewer than two
