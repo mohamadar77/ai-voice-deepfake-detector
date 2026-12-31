@@ -14,6 +14,14 @@ final report, and records without pinned fields (`v0.1.0`) take no new locked re
 `eval-freeze` refuses settings that `eval-score` would refuse. No published record,
 bundle, store or result changed.
 
+The ASVspoof 2021 DF transfer manifest builder and its `build-df-manifest` command
+([#185](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/185),
+[#186](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/186)). Step 3 of
+the owner-approved DF transfer plan: combines the 2019 LA development rows with the DF
+`eval` trials into one manifest, with `--metadata-only` able to check the real keys and
+file maps before any audio is downloaded. The LA manifest and its hash are unchanged; no
+DF audio has been downloaded, and no DF manifest has been built, yet.
+
 `eval-supplement` now resamples only the speakers with a clip in each slice, as the locked
 report does, and gives no interval to a slice with fewer than two
 ([#182](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/182)). It was never run
