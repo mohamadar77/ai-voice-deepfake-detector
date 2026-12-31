@@ -175,7 +175,7 @@ production readiness.
 This list is repository configuration guidance, not a second project task tracker.
 
 - [x] Review the GitHub About description and topics. Both match this guide (2026-12-16).
-- [ ] Protect `main` from deletion and force-push.
+- [x] Protect `main` from deletion and force-push. Confirmed via the GitHub API (`allow_force_pushes: false`, `allow_deletions: false`).
 - [ ] Require the existing `checks` workflow before merging pull requests.
 - [ ] Decide whether GitHub private vulnerability reporting is enabled.
 - [ ] Review existing labels and align them with the vocabulary above without duplicates.

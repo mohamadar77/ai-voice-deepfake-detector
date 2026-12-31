@@ -209,13 +209,15 @@ bundle hashes (e.g. `999bd10a…` for `cnn_augmented_seed1`), are **not** claime
 verified; to reproduce the reported numbers exactly, use the archived bundles
 (section 12).
 
-### Silence probes of the CNNs (E0, optional; not yet run)
+### Silence probes of the CNNs (E0, optional)
 
 [#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84) asks how much
 the four Phase 1 CNNs rely on edge silence. `probe-dev` answers it on development
-`select` clips only, trains nothing and changes no Phase 1 record. **No real run has been
-made, and this section does not authorize one.** It needs the four archived bundles
-(section 12), the dataset and the manifest.
+`select` clips only, trains nothing and changes no Phase 1 record. **One authorized run
+has been made** (commit `6ec52b3`; all four CNNs read "large" reliance, 32.9 to 35.5
+points; result on #84). **This section does not authorize another one:** a further run
+still needs its own authorization and `--rerun-reason`. It needs the four archived
+bundles (section 12), the dataset and the manifest.
 
 Use the same two output paths for every attempt, and run one attempt at a time. Each
 attempt records itself in `--out-dir/attempts/` before it scores anything, and the history of
@@ -230,7 +232,7 @@ probe() {
     --report artifacts/silence_probes_report.json "$@"
 }
 inputs=(--bundle-pins configs/silence/bundle_pins.yaml
-  --manifest-dir artifacts/manifests
+  --manifest-dir artifacts/manifest
   --reservation reports/dev_reservation_frozen.json
   --bundle artifacts/cnn_clean_seed1 --bundle artifacts/cnn_clean_seed2
   --bundle artifacts/cnn_augmented_seed1 --bundle artifacts/cnn_augmented_seed2)
@@ -252,8 +254,10 @@ Before and during the run:
   **scores real data**, so a smoke run needs the same authorization as a full one.
 - The design estimated about an hour of scoring. A review estimated 7 to 8 minutes of
   statistics after it, on 10,000 resamples; on made-up scores an Intel Mac took 144
-  seconds per model, about 10 minutes for four. Neither is measured on the Linux host.
-  The fake room-tone pool takes about 1.5 GB of memory.
+  seconds per model, about 10 minutes for four. The one authorized run took about 45
+  minutes on CPU on the Linux host, without a separate scoring/statistics split recorded
+  ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)). The fake
+  room-tone pool takes about 1.5 GB of memory.
 
 A failure after scoring does not lose the run. The report is built from the store in
 `--out-dir`, so it can be built again without bundles, manifest or audio:

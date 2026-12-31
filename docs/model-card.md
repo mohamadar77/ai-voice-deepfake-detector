@@ -1,6 +1,6 @@
 # Model card: `cnn_augmented_seed1` (deployed demo model)
 
-**Status: DRAFT** (written 2026-10-20; last re-checked against the repository 2026-12-16). It is released with `v0.1.0` still marked DRAFT: the open items below are not all closed, and promoting the card would assert evidence that does not exist ([#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110)).
+**Status: DRAFT** (written 2026-10-20; last re-checked against the repository 2026-12-25). It is released with `v0.1.0` still marked DRAFT: the open items below are not all closed, and promoting the card would assert evidence that does not exist ([#110](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/110)).
 Every number below is copied from a committed source (`docs/evaluation-results-g2.md`,
 `docs/deployed-model-decision.md`, `configs/*.yaml`) or from the host verification logs
 named in the text. Nothing here is a new measurement. This is a project evaluation,
