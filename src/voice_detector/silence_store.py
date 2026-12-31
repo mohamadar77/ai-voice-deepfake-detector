@@ -23,7 +23,7 @@ import os
 import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -282,6 +282,9 @@ class StoredRun:
     left_out: Mapping[str, Mapping[str, float | None]]  # model, clip
     column_means: Mapping[str, Mapping[str, tuple[float | None, float | None]]]
     edits: Mapping[str, Mapping[str, str]]  # condition, clip
+    # The whole select role (WP3c): facts.csv by clip ID, and natural_select.csv.
+    select: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    natural_select: Mapping[str, Mapping[str, float]] = field(default_factory=dict)  # model, clip
 
 
 def _require(condition: bool, file: str, detail: str) -> None:
@@ -290,7 +293,10 @@ def _require(condition: bool, file: str, detail: str) -> None:
 
 
 def _finite(text: str, file: str) -> float:
-    value = float(text)
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan  # an empty or malformed value is refused like a non-finite one
     _require(math.isfinite(value), file, "a value is not finite")
     return value
 
@@ -358,6 +364,9 @@ def _load(out_dir: Path, meta: Mapping[str, Any], sha256: str) -> StoredRun:
         NATURAL_SELECT_NAME,
         "not one score per select clip and model",
     )
+    natural_select: dict[str, dict[str, float]] = {model: {} for model in models}
+    for (clip_id, model), row in gate_rows.items():
+        natural_select[model][clip_id] = _finite(row["score"], NATURAL_SELECT_NAME)
 
     natural = _keyed(_rows(texts["natural"]), "natural")
     ids = tuple(sorted({clip_id for clip_id, _ in natural}))
@@ -434,6 +443,8 @@ def _load(out_dir: Path, meta: Mapping[str, Any], sha256: str) -> StoredRun:
         left_out=left_out,
         column_means=column_means,
         edits=edits,
+        select={row["clip_id"]: dict(row) for row in sorted(rows, key=lambda r: r["clip_id"])},
+        natural_select=natural_select,
     )
 
 

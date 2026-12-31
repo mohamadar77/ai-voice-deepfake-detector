@@ -2545,6 +2545,7 @@ def _probe_dev(args: argparse.Namespace) -> int:
             "--all-spoof": args.all_spoof,
             "--max-clips": args.max_clips is not None,
             "--check": args.check,
+            "--compare-settings": args.compare_settings is not None,
         }
         if used := [flag for flag, value in extra.items() if value]:
             return _refuse(
@@ -2577,9 +2578,30 @@ def _probe_dev(args: argparse.Namespace) -> int:
                 rerun_reason=args.rerun_reason,
                 all_spoof=args.all_spoof,
                 max_clips=args.max_clips,
+                compare_settings_path=args.compare_settings,
             )
             command = check_probe_dev if args.check else run_probe_dev
             result = command(inputs, progress=progress)
+    except ProbeRefused as refusal:
+        return _refuse(refusal.reason, **refusal.details)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def _compare_silence(args: argparse.Namespace) -> int:
+    """E1 against E2 from probe-dev stores (#84, WP3c); the body is in silence_compare."""
+
+    from voice_detector.silence_compare import CompareInputs, run_compare
+    from voice_detector.silence_store import ProbeRefused
+
+    inputs = CompareInputs(
+        settings_path=args.settings,
+        stage=args.stage,
+        store_dirs=tuple(args.store),
+        report_path=args.report,
+    )
+    try:
+        result = run_compare(inputs)
     except ProbeRefused as refusal:
         return _refuse(refusal.reason, **refusal.details)
     print(json.dumps(result, indent=2))
@@ -3323,6 +3345,12 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("--manifest-dir", type=Path, help="holds manifest.sqlite")
     probe.add_argument("--reservation", type=Path, help="reports/dev_reservation_frozen.json")
     probe.add_argument(
+        "--compare-settings",
+        type=Path,
+        default=None,
+        help="configs/silence/compare_e1e2.yaml; required by silence-probes-v3 runs",
+    )
+    probe.add_argument(
         "--out-dir",
         type=Path,
         required=True,
@@ -3349,6 +3377,29 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="smoke only: the first N clips of each group; the report is marked smoke",
+    )
+    compare = subparsers.add_parser(
+        "compare-silence",
+        help="E1 against E2 from probe-dev stores; aggregates only, torch-free (#84)",
+    )
+    compare.add_argument(
+        "--settings", type=Path, required=True, help="configs/silence/compare_e1e2.yaml"
+    )
+    compare.add_argument(
+        "--stage",
+        type=int,
+        choices=(1, 2, 3),
+        required=True,
+        help="1: E1 alone; 2: E2 against E1, clean; 3: the augmented pairs and third seed",
+    )
+    compare.add_argument(
+        "--store", type=Path, action="append", required=True, help="a probe-dev store; repeat"
+    )
+    compare.add_argument(
+        "--report",
+        type=Path,
+        required=True,
+        help="aggregate report; must be git-ignored or outside the repository",
     )
     treatment = subparsers.add_parser(
         "check-treatment",
@@ -3562,6 +3613,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "probe-dev":
         return _probe_dev(args)
+    if args.command == "compare-silence":
+        return _compare_silence(args)
     if args.command == "check-treatment":
         return _check_treatment(args)
     if args.command == "build-df-manifest":

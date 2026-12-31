@@ -1227,6 +1227,8 @@ class ProbeInputs:
     evaluation_protocol_path: Path = Path("configs/evaluation_protocol.yaml")
     robustness_spec_path: Path = Path("configs/robustness_spec.yaml")
     study_config_path: Path = Path("configs/cnn_study.yaml")
+    # silence-probes-v3 only: compare-silence's rules, fixed when E1 is first scored.
+    compare_settings_path: Path | None = None
 
 
 @dataclass
@@ -1382,6 +1384,57 @@ def load_catalog(
     return rows, catalog
 
 
+def check_compare_settings(
+    path: Path | None,
+    settings: ProbeSettings,
+    tracked: Callable[[Path, Path | None], bool],
+    root: Path | None,
+) -> str | None:
+    """A v3 run needs compare-silence's settings: committed, complete, for this probe file.
+
+    Their hash goes into run.json, so the rules are fixed before E1 is first
+    read; compare-silence refuses a store scored under other ones. Returns the
+    hash, or None for a v2 run, which takes none.
+    """
+
+    if settings.version != PROBES_V3_VERSION:
+        if path is not None:
+            raise ProbeRefused(
+                "arguments_not_used",
+                arguments=["--compare-settings"],
+                hint="only silence-probes-v3 runs take compare settings",
+            )
+        return None
+    if path is None:
+        raise ProbeRefused(
+            "missing_arguments",
+            missing=["--compare-settings"],
+            hint="pass configs/silence/compare_e1e2.yaml",
+        )
+    from voice_detector.silence_compare import load_compare_settings
+
+    if not tracked(Path(path), root):
+        raise ProbeRefused(
+            "settings_not_tracked",
+            file=Path(path).name,
+            hint="pass the committed files under configs/silence/",
+        )
+    compare = load_compare_settings(Path(path))
+    if compare.probes_sha256 != settings.sha256:
+        raise ProbeRefused(
+            "compare_settings_invalid", detail="they name another probe settings file"
+        )
+    boot = (compare.n_resamples, compare.confidence_level, compare.bootstrap_seed)
+    if boot != (settings.n_resamples, settings.confidence_level, settings.bootstrap_seed):
+        raise ProbeRefused("compare_settings_invalid", detail="the bootstrap differs")
+    if not compare.complete:
+        raise ProbeRefused(
+            "compare_settings_incomplete",
+            hint="the Phase 1 trim rises must be declared before any E1 or E2 store exists",
+        )
+    return compare.sha256
+
+
 def preflight(
     inputs: ProbeInputs,
     *,
@@ -1458,6 +1511,7 @@ def preflight(
         )
     except (ScoringPreflightError, ValueError, OSError) as exc:
         raise ProbeRefused("parity_tolerances_invalid", detail=str(exc)) from exc
+    compare_sha256 = check_compare_settings(inputs.compare_settings_path, settings, tracked, root)
     pins = load_bundle_pins(inputs.pins_path)
 
     reservation, reservation_sha256 = load_reservation(inputs.reservation_path)
@@ -1503,6 +1557,8 @@ def preflight(
     }
     if settings.treatment_sha256 is not None:
         hashes["edge_policy"] = settings.treatment_sha256
+    if compare_sha256 is not None:
+        hashes["compare"] = compare_sha256
     # Everything below needs the rows and settings, and no audio.
     plan_subset(select, settings, inputs)
     check_writable(out_dir, report_path)
@@ -1704,6 +1760,38 @@ def draw_donor_ids(
         )
         for row in sorted(rows, key=lambda r: str(r["clip_id"]))
     }
+
+
+class EditDigest:
+    """``edit_sha256`` of one condition (WP3c): which audio each subset clip was scored on.
+
+    A clip that was edited adds ``clip_id|dtype|shape|`` and the bytes of the exact
+    array the models scored; a skipped clip adds ``clip_id|skip_reason``. The
+    per-clip digests are folded in clip-ID order, so two runs that agree here
+    scored the same audio whatever their commits. ``natural`` covers the subset
+    clips only, like every other condition.
+    """
+
+    def __init__(self) -> None:
+        self._clips: dict[str, str] = {}
+
+    def add(self, clip_id: str, waveform: Any, how: str) -> None:
+        import numpy as np
+
+        digest = hashlib.sha256(f"{clip_id}|".encode())
+        if waveform is None:
+            digest.update(how.encode())
+        else:
+            array = np.ascontiguousarray(waveform)
+            digest.update(f"{array.dtype.str}|{array.shape}|".encode())
+            digest.update(array.tobytes())
+        self._clips[clip_id] = digest.hexdigest()
+
+    def hexdigest(self) -> str:
+        folded = hashlib.sha256()
+        for clip_id in sorted(self._clips):
+            folded.update(f"{self._clips[clip_id]}\n".encode())
+        return folded.hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -2030,6 +2118,10 @@ def _score_run(
         return out
 
     seconds: dict[str, float] = {}
+    # silence-probes-v3 only, so that E0's run.json keeps its keys.
+    fingerprint = settings.version == PROBES_V3_VERSION
+    in_subset = {str(r["clip_id"]) for r in subset}
+    edit_digests: dict[str, EditDigest] = {"natural": EditDigest()}
     started = time.perf_counter()
     facts: dict[str, ClipFacts] = {}
     natural: dict[str, dict[str, float]] = {m: {} for m in models}
@@ -2040,6 +2132,8 @@ def _score_run(
         waveform = decode(row)
         fact = clip_facts(row, waveform, settings, pre.trim_rule, geometry)
         facts[clip_id] = fact
+        if fingerprint and clip_id in in_subset:
+            edit_digests["natural"].add(clip_id, waveform, "natural")
         for model, (value, result) in score(waveform, clip_id, "natural").items():
             natural[model][clip_id] = value
             mask = edge_column_mask(result.spans, fact.core, geometry)
@@ -2110,10 +2204,12 @@ def _score_run(
             started = time.perf_counter()
             scores[condition] = {m: {} for m in models}
             edits[condition] = {}
+            edit_digests[condition] = EditDigest()
             for row in subset:
                 clip_id = str(row["clip_id"])
                 edited, how = edit_clip(condition, row, decode(row), ctx)
                 edits[condition][clip_id] = how
+                edit_digests[condition].add(clip_id, edited, how)
                 if edited is None:
                     for model in models:
                         scores[condition][model][clip_id] = natural[model][clip_id]
@@ -2178,6 +2274,11 @@ def _score_run(
             threads=torch_threads,
             code_state_after=after,
             attempt=attempt,
+            edit_sha256=(
+                {c: d.hexdigest() for c, d in sorted(edit_digests.items())}
+                if fingerprint
+                else None
+            ),
         ),
     )
     meta = {
@@ -2226,8 +2327,13 @@ def _run_record(
     threads: int,
     code_state_after: Mapping[str, Any] | None,
     attempt: Mapping[str, Any],
+    edit_sha256: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """``run.json``: what the report needs about the run, fixed when it scored.
+
+    A silence-probes-v3 run also records, for ``compare-silence``, each bundle's
+    stage, arm and checkpoint role (its pin, which ``check_study_record`` held
+    against its run record) and ``edit_sha256``; E0's run.json keeps its keys.
 
     ``hostname`` stays in the store: a rebuild on another host must still refuse
     a report that names the one that scored.
@@ -2237,7 +2343,8 @@ def _run_record(
     from voice_detector.runtime import scoring_library_versions
 
     bundles = {b.pin.name: b for b in pre.bundles}
-    return {
+    roles = edit_sha256 is not None
+    record = {
         "run_id": attempt["run_id"],
         "started_at": attempt["started_at"],
         "rerun_reason": attempt["reason"],
@@ -2252,6 +2359,15 @@ def _run_record(
                 "family": bundles[m].pin.family,
                 "seed": bundles[m].pin.seed,
                 "frozen_threshold": float(bundles[m].descriptor.threshold),
+                **(
+                    {
+                        "stage": bundles[m].pin.stage,
+                        "arm": bundles[m].pin.arm,
+                        "checkpoint_role": bundles[m].pin.checkpoint,
+                    }
+                    if roles
+                    else {}
+                ),
             }
             for m in models
         },
@@ -2273,6 +2389,9 @@ def _run_record(
         "gate": dict(gate),
         "rerun_history": attempt["earlier"],
     }
+    if edit_sha256 is not None:
+        record["edit_sha256"] = dict(edit_sha256)
+    return record
 
 
 # ---------------------------------------------------------------------------
@@ -2300,6 +2419,7 @@ NO_RECORDS_NOTE = (
 # Tests build runs and fail if a word is in neither.
 REPORT_WORDS = """
     add-1s all_spoof at_frozen_threshold at_own_5pct_point attempt_records_found edge_policy treated
+    compare
     treated-no-fill
     balanced_accuracy bonafide bootstrap bundle_hash bundle_hashes checked chosen_on ci_lower
     ci_upper clean column_means column_split complete conditions confusion confusion_delta
