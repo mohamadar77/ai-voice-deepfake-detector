@@ -43,6 +43,24 @@ SHARES = VALUES[:3]
 BONAFIDE = "bonafide"
 MIN_SMOKE_CLIPS = 2
 _ATTEMPT_FILE = re.compile(r"[0-9a-f]{32}\.json")
+# One folder holds every attempt of the 6.1 check, whatever the manifest: a new
+# manifest is a changed input, not a fresh count. Earlier code kept one folder per
+# manifest hash; such a folder is refused, never merged.
+RECORDS_FOLDER = "design-6.1"
+_OLD_FOLDER = re.compile(r"[0-9a-f]{64}")
+# The recorded input hashes a restart or rerun must match ("the same settings",
+# revision 2 section 3.1). The catalog file's own hash is recorded but not
+# compared: rebuilding an identical manifest changes its bytes (build time,
+# commit, local paths). ``catalog_rows`` stands in for it: the rows that are read.
+COMPARED_INPUTS = (
+    "check_treatment",
+    "edge_policy",
+    "robustness_spec",
+    "cnn_study",
+    "reservation",
+    "catalog_rows",
+    "manifest",
+)
 _SETTINGS_KEYS = (
     "version",
     "declared_on",
@@ -69,7 +87,8 @@ REPORT_WORDS = """
     trim_top_db versions complete check-treatment-report-v1 edge-policy-v1 cpu_count cpu_model
     system machine python numpy librosa scikit-learn band_db n_segments n_windows started share_auc
     length_auc eer_pooled eer_attack n_bonafide n_spoof C groups true false null unknown
-    check_treatment edge_policy robustness_spec cnn_study reservation catalog manifest
+    check_treatment edge_policy robustness_spec cnn_study reservation catalog catalog_rows
+    manifest
     tiles_mean segments_per_group_and_side segment_seconds_quantiles label total_seconds
     q00 q10 q25 q50 q75 q90 q100 lead trail
 """
@@ -673,8 +692,25 @@ def state_base() -> Path:
     return Path(base) / "voice-detector" / "check-treatment"
 
 
-def state_dir(manifest_hash: str) -> Path:
-    return state_base() / manifest_hash
+def state_dir() -> Path:
+    """The one folder of every 6.1 attempt."""
+
+    return state_base() / RECORDS_FOLDER
+
+
+def _refuse_old_folders(base: Path) -> None:
+    """Attempts kept per manifest by earlier code cannot be matched: stop."""
+
+    if not base.is_dir():
+        return
+    for path in sorted(base.iterdir()):
+        if path.is_dir() and _OLD_FOLDER.fullmatch(path.name) and any(path.iterdir()):
+            raise ProbeRefused(
+                "check_record_old_folder",
+                folder=path.name,
+                hint="earlier code kept attempts per manifest; they may hold a counted run: "
+                "keep the folder and ask the owner",
+            )
 
 
 def write_record(path: Path, record: Mapping[str, Any]) -> None:
@@ -714,6 +750,7 @@ def read_records(folder: Path) -> list[dict[str, Any]]:
     """Every attempt, oldest first. A record that cannot be read stops everything."""
 
     records = []
+    _refuse_old_folders(folder.parent)
     if not folder.is_dir():
         return records
     for path in sorted(folder.iterdir()):
@@ -729,7 +766,12 @@ def read_records(folder: Path) -> list[dict[str, Any]]:
                 "counted",
             ):
                 raise ValueError("unknown record")
-            record["started_at"], record["treatment_version"], record["settings_sha256"]
+            record["started_at"], record["treatment_version"]
+            hashes = record["settings_sha256"]
+            if not isinstance(hashes, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in hashes.items()
+            ):
+                raise ValueError("settings_sha256 is not a table of hashes")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise ProbeRefused(
                 "check_record_unreadable",
@@ -767,18 +809,28 @@ def decide(
     """
 
     reason = (reason or "").strip() or None
+    if any(set(r["settings_sha256"]) != set(hashes) for r in records):
+        raise ProbeRefused(
+            "check_record_old_settings",
+            hint="an attempt record holds other input hashes than this code compares, so "
+            "whether its settings were the same cannot be told: keep the file and ask the "
+            "owner; a rerun after it is decided and posted on #84",
+        )
     counted = [r for r in records if r["state"] == "counted"]
     if counted:
         if reason is None:
             return counted[-1]
-        same = [
-            r for r in counted if r["git_commit"] == commit and r["settings_sha256"] == dict(hashes)
-        ]
-        if same:
+        if counted[-1]["settings_sha256"] != dict(hashes):
+            raise ProbeRefused(
+                "check_settings_changed",
+                hint="after a counted run only the code may change: the settings, limits "
+                "and rows stay as the counted run recorded them",
+            )
+        if any(r["git_commit"] == commit for r in counted):
             raise ProbeRefused(
                 "check_already_counted",
                 hint="a rerun is allowed only if the code did not follow revision 2: it "
-                "needs a changed commit or settings, and both results are posted on #84",
+                "needs a commit that fixes the code, and both results are posted on #84",
             )
         later = records[list(records).index(counted[-1]) + 1 :]
         if any(r["settings_sha256"] != dict(hashes) for r in later):
@@ -851,11 +903,28 @@ class Ready:
 
     @property
     def settings_hashes(self) -> dict[str, str]:
-        return {k: self.hashes[k] for k in ("check_treatment", "edge_policy")}
+        """Every recorded input that a restart or rerun must match."""
+
+        return {k: self.hashes[k] for k in COMPARED_INPUTS}
 
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def rows_sha256(rows: Mapping[str, Sequence[Mapping[str, Any]]]) -> str:
+    """The rows a run reads, by their manifest columns: no local path, no build time."""
+
+    from voice_detector.manifest import MANIFEST_COLUMNS
+
+    chosen = {
+        name: [
+            {c: row.get(c) for c in MANIFEST_COLUMNS}
+            for row in sorted(split, key=lambda r: str(r["clip_id"]))
+        ]
+        for name, split in sorted(rows.items())
+    }
+    return hashlib.sha256(canonical_json(chosen).encode()).hexdigest()
 
 
 def _check_host_and_words(reason: str | None) -> None:
@@ -1023,6 +1092,7 @@ def preflight(
         "cnn_study": _sha256(inputs.study_config_path),
         "reservation": reservation_sha256,
         "catalog": _sha256(catalog),
+        "catalog_rows": rows_sha256({"train": train, "select": select}),
         "manifest": manifest_hash,
     }
     return Ready(
@@ -1034,7 +1104,7 @@ def preflight(
         hashes=hashes,
         manifest_hash=manifest_hash,
         commit=str(state.commit),
-        records=read_records(state_dir(manifest_hash)),
+        records=read_records(state_dir()),
         code_state=code_state,
     )
 
@@ -1076,7 +1146,7 @@ def check_only(
     return {
         "status": "checked",
         "clips": {name: len(chosen) for name, chosen in ready.rows.items()},
-        "records_folder": str(state_dir(ready.manifest_hash)),
+        "records_folder": str(state_dir()),
         "attempts": [
             {k: r[k] for k in ("run_id", "started_at", "state", "treatment_version")}
             for r in ready.records
@@ -1096,7 +1166,7 @@ def run_check(
     say = progress or (lambda message: None)
     ready = preflight_fn(inputs)
     smoke = inputs.max_clips is not None
-    folder = state_dir(ready.manifest_hash)
+    folder = state_dir()
     report_path = Path(ready.inputs.report_path)
     with contextlib.nullcontext() if smoke else locked(folder):
         records = [] if smoke else read_records(folder)
@@ -1111,6 +1181,19 @@ def run_check(
                 hint="an earlier attempt record holds it: edit that text, and keep the file",
             )
         if not smoke:
+            # A new treatment version is a rerun of 6.1 while it has no count of its own.
+            counted = {r["treatment_version"] for r in records if r["state"] == "counted"}
+            older = counted - {ep.EDGE_POLICY_VERSION}
+            if (
+                older
+                and not counted & {ep.EDGE_POLICY_VERSION}
+                and not ((inputs.rerun_reason or "").strip())
+            ):
+                raise ProbeRefused(
+                    "check_reason_required",
+                    hint="a run of an earlier treatment version counted: say why this "
+                    "version runs again with --rerun-reason; both results are posted on #84",
+                )
             shown = decide(current, inputs.rerun_reason, ready.commit, ready.settings_hashes)
             if shown is not None:
                 return _render(shown["result"], report_path)

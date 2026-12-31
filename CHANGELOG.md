@@ -11,6 +11,15 @@ the training treatment (`edge-policy-v1`), the new `check-treatment` command, wh
 the design 6.1 manipulation check and counts one run, and the `treated` and `treated-no-fill`
 probe conditions (`silence-probes-v3`, not for Phase 1 bundles). No training or scoring
 changes, and nothing has run on real audio. `configs/silence/probes.yaml` is unchanged.
+Before its one counted run, the `check-treatment` guard was tightened. Every attempt is now
+kept in one records folder, whatever the manifest, and folders of the earlier per-manifest
+layout are refused. A restart after an early stop must match every recorded input: both
+silence settings, `configs/robustness_spec.yaml`, `configs/cnn_study.yaml`, the reservation,
+the manifest, and a hash of the rows that are read. After a counted run, only the code may
+change: a rerun needs `--rerun-reason`, a new commit and the counted run's inputs. The
+catalog file's own hash is still recorded but not compared, because rebuilding an identical
+catalog changes it. A record holding other input hashes is refused, not matched. A new
+treatment version needs `--rerun-reason` while an earlier version holds a counted run.
 
 Phase 2: the protocol and settings of the ASVspoof 2021 DF transfer test are declared
 ([`docs/df-transfer-protocol.md`](docs/df-transfer-protocol.md), `configs/phase2/`), with the
