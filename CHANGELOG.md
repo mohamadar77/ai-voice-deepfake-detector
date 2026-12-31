@@ -6,6 +6,12 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 ## Unreleased
 
+Silence-robust training, work package 3b ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)):
+the training treatment (`edge-policy-v1`), the new `check-treatment` command, which computes
+the design 6.1 manipulation check and counts one run, and the `treated` and `treated-no-fill`
+probe conditions (`silence-probes-v3`, not for Phase 1 bundles). No training or scoring
+changes, and nothing has run on real audio. `configs/silence/probes.yaml` is unchanged.
+
 Evaluation lifecycle ([#163](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/163),
 [#172](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/172)). Every
 evaluation-partition run is now recorded in a local ledger outside the repository.

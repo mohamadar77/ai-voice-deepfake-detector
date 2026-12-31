@@ -17,13 +17,17 @@ import hashlib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 
 from voice_detector.augmentation import derive_clip_seed
 
-PROBES_VERSION = "silence-probes-v2"
+PROBES_VERSION = "silence-probes-v2"  # also part of every pool digest: do not change
+# v2's keys plus ``edge_policy``: the probes of the E1 and E2 models.
+PROBES_V3_VERSION = "silence-probes-v3"
+# The training treatment (I2'', design 4.2). Any change to the rule changes this name.
+EDGE_POLICY_VERSION = "edge-policy-v1"
 # Versions this loader knows and refuses, with what to do instead.
 LEGACY_VERSIONS = {
     "silence-probes-v1": "v1 predates probe-dev; rewrite the file as silence-probes-v2 "
@@ -55,6 +59,20 @@ ANALYSIS_KEYS = (
 )
 
 
+class CutSettings(Protocol):
+    """What the cut and the room-tone pool read from a settings object."""
+
+    sample_rate_hz: int
+    top_db: float
+    frame_length: int
+    hop_length: int
+    min_core_seconds: float
+    min_segment_seconds: float
+    crossfade_seconds: float
+
+    def samples(self, seconds: float) -> int: ...
+
+
 class ProbeSettingsVersionError(ValueError):
     """The settings file has another schema version; ``hint`` says what to do."""
 
@@ -68,7 +86,7 @@ class ProbeSettingsVersionError(ValueError):
 
 @dataclass(frozen=True)
 class EdgeSettings:
-    """Settings of ``configs/silence/probes.yaml`` at one sample rate."""
+    """Settings of a probe settings file (``configs/silence/``) at one sample rate."""
 
     sample_rate_hz: int
     seed: int
@@ -109,9 +127,10 @@ def load_edge_settings(path: Path, *, sample_rate_hz: int) -> EdgeSettings:
     # The version first, so an old file gets the version error and not a key list.
     if not isinstance(raw, dict):
         raise ValueError("probe settings must be a mapping")
-    if raw.get("version") != PROBES_VERSION:
+    if raw.get("version") not in (PROBES_VERSION, PROBES_V3_VERSION):
         raise ProbeSettingsVersionError(raw.get("version"))
-    top = _section(raw, "probe settings", _EDGE_KEYS + ANALYSIS_KEYS)
+    extra = ("edge_policy",) if raw["version"] == PROBES_V3_VERSION else ()
+    top = _section(raw, "probe settings", _EDGE_KEYS + ANALYSIS_KEYS + extra)
     if _integer(top, "sample_rate_hz") != sample_rate_hz:
         raise ValueError(
             f"probe settings are for {top['sample_rate_hz']} Hz, not {sample_rate_hz} Hz"
@@ -172,7 +191,7 @@ class Cut:
     usable: bool
 
 
-def cut_edges(waveform: np.ndarray, settings: EdgeSettings) -> Cut:
+def cut_edges(waveform: np.ndarray, settings: CutSettings) -> Cut:
     """Split a mono clip with the energy rule, relative to its own loudest frame.
 
     Audio with no frame ``top_db`` below the loudest, all zeros included, has no edges.
@@ -254,14 +273,21 @@ class RoomTonePool:
     def tone(self, n_samples: int, rng: np.random.Generator) -> np.ndarray:
         """``n_samples`` from one segment: a random stretch of it, or the segment looped."""
 
+        return self.draw(n_samples, rng)[0]
+
+    def draw(self, n_samples: int, rng: np.random.Generator) -> tuple[np.ndarray, int, int]:
+        """:meth:`tone`, with the segment's length and how often it was looped."""
+
         segment = self._segments[rng.integers(len(self._segments))]
         if segment.size >= n_samples:
             start = rng.integers(segment.size - n_samples + 1)
-            return segment[start : start + n_samples].copy()
+            return segment[start : start + n_samples].copy(), segment.size, 0
         out = segment
+        loops = 0
         while out.size < n_samples:
             out = join([out, segment], self._fade)
-        return out[:n_samples].copy()
+            loops += 1
+        return out[:n_samples].copy(), segment.size, loops
 
 
 def build_room_tone_pool(
@@ -269,7 +295,7 @@ def build_room_tone_pool(
     load: Callable[[Mapping[str, Any]], np.ndarray],
     *,
     label: str,
-    settings: EdgeSettings,
+    settings: CutSettings,
 ) -> RoomTonePool:
     """Cut the pool from the edges of train clips of one label.
 
@@ -502,3 +528,253 @@ def add_leading_tone(
     fade = settings.samples(settings.crossfade_seconds)
     tone = pool.tone(settings.samples(settings.add_seconds) + min(fade, waveform.size), rng)
     return EdgeEdit(join([tone, waveform], fade))
+
+
+# ---------------------------------------------------------------------------
+# The training treatment (I2'', design 4.2 steps 1-4)
+# ---------------------------------------------------------------------------
+#
+# Nothing here takes a label, a clip ID or a manifest row: a caller turns the ID
+# into a generator first, so the label cannot reach the audio.
+
+_TREATMENT_KEYS = (
+    "version",
+    "declared_on",
+    "sample_rate_hz",
+    "cut",
+    "pool",
+    "crossfade_seconds",
+    "window_seconds",
+    "max_non_speech_share",
+)
+SIDES = ("start", "end")
+
+
+@dataclass(frozen=True)
+class TreatmentSettings:
+    """Settings of ``configs/silence/edge_policy.yaml``. It holds no seed."""
+
+    sample_rate_hz: int
+    top_db: float
+    frame_length: int
+    hop_length: int
+    min_core_seconds: float
+    min_segment_seconds: float
+    crossfade_seconds: float
+    window_seconds: float
+    max_non_speech_share: float
+
+    def __post_init__(self) -> None:
+        for name in ("sample_rate_hz", "top_db", "frame_length", "hop_length"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be positive")
+        for name in ("min_core_seconds", "crossfade_seconds", "window_seconds"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be positive")
+        if self.min_segment_seconds <= 2 * self.crossfade_seconds:
+            raise ValueError("min_segment_seconds must be more than twice crossfade_seconds")
+        if not 0 <= self.max_non_speech_share < 1:
+            raise ValueError("max_non_speech_share must be from 0 to below 1")
+        if self.min_core_seconds >= self.window_seconds:
+            raise ValueError("min_core_seconds must be shorter than window_seconds")
+
+    def samples(self, seconds: float) -> int:
+        return int(round(seconds * self.sample_rate_hz))
+
+    @property
+    def window_samples(self) -> int:
+        return self.samples(self.window_seconds)
+
+
+def load_treatment_settings(path: Path, *, sample_rate_hz: int) -> TreatmentSettings:
+    """Read the treatment's rule; refuse a missing, unknown or wrongly typed value."""
+
+    from voice_detector.evaluation import load_evaluation_spec
+
+    raw = load_evaluation_spec(Path(path))
+    if not isinstance(raw, dict) or raw.get("version") != EDGE_POLICY_VERSION:
+        raise ValueError(f"treatment settings must have version {EDGE_POLICY_VERSION}")
+    top = _section(raw, "treatment settings", _TREATMENT_KEYS)
+    if _integer(top, "sample_rate_hz") != sample_rate_hz:
+        raise ValueError(
+            f"treatment settings are for {top['sample_rate_hz']} Hz, not {sample_rate_hz} Hz"
+        )
+    cut = _section(top["cut"], "cut", ("top_db", "frame_length", "hop_length", "min_core_seconds"))
+    pool = _section(top["pool"], "pool", ("min_segment_seconds",))
+    return TreatmentSettings(
+        sample_rate_hz=sample_rate_hz,
+        top_db=_number(cut, "top_db"),
+        frame_length=_integer(cut, "frame_length"),
+        hop_length=_integer(cut, "hop_length"),
+        min_core_seconds=_number(cut, "min_core_seconds"),
+        min_segment_seconds=_number(pool, "min_segment_seconds"),
+        crossfade_seconds=_number(top, "crossfade_seconds"),
+        window_seconds=_number(top, "window_seconds"),
+        max_non_speech_share=_number(top, "max_non_speech_share"),
+    )
+
+
+def _seeded(text: str) -> np.random.Generator:
+    return np.random.default_rng(int(hashlib.sha256(text.encode()).hexdigest()[:16], 16))
+
+
+def training_rng(run_seed: int, clip_id: str, epoch: int) -> np.random.Generator:
+    """The treatment's generator for one training clip in one epoch, counted from 0."""
+
+    return _seeded(f"{run_seed}|treat|{clip_id}|{epoch}")
+
+
+def probe_rng(probe_seed: int, clip_id: str, window: int) -> np.random.Generator:
+    """The ``treated`` probe's generator for one scoring window. Never a training one."""
+
+    return _seeded(f"{probe_seed}|treated|{clip_id}|{window}")
+
+
+@dataclass(frozen=True)
+class WindowPlan:
+    """One window's draws, in samples. ``core_from``/``core_to`` index into the core."""
+
+    share: float
+    lead_fraction: float
+    side: str
+    budget: int
+    lead: int
+    trail: int
+    core_from: int
+    core_to: int
+
+
+def plan_window(
+    core_samples: int, rng: np.random.Generator, settings: TreatmentSettings
+) -> WindowPlan:
+    """Design 4.2 steps 1 to 4. All three draws are made whatever the core's length."""
+
+    length = settings.window_samples
+    share = float(rng.uniform(0.0, settings.max_non_speech_share))
+    lead_fraction = float(rng.random())
+    side = SIDES[int(rng.integers(len(SIDES)))]
+    budget = int(round(length * (1 - share)))
+    if core_samples < budget:
+        filler = min(int(round(core_samples * share / (1 - share))), length - core_samples)
+        lead = int(round(lead_fraction * filler))
+        return WindowPlan(
+            share, lead_fraction, side, budget, lead, filler - lead, 0, core_samples
+        )
+    filler = length - budget
+    if side == "start":
+        return WindowPlan(share, lead_fraction, side, budget, filler, 0, 0, budget)
+    return WindowPlan(
+        share, lead_fraction, side, budget, 0, filler, core_samples - budget, core_samples
+    )
+
+
+def clip_plan(
+    waveform: np.ndarray, rng: np.random.Generator, settings: TreatmentSettings
+) -> tuple[Cut, WindowPlan | None]:
+    """The treatment's cut and, unless the core is too short, its draws."""
+
+    cut = cut_edges(waveform, settings)
+    return cut, plan_window(cut.core.size, rng, settings) if cut.usable else None
+
+
+@dataclass(frozen=True)
+class TreatmentRecord:
+    """Where everything ended up, in samples.
+
+    ``core_start``/``core_stop`` are positions in the unit, at the middle of each
+    crossfade. ``source_start``/``source_stop`` are the kept core in the clip.
+    """
+
+    plan: WindowPlan
+    source_start: int
+    source_stop: int
+    unit_samples: int
+    core_start: int
+    core_stop: int
+    tiles: float
+    cut_at_edge: bool
+    segment_samples: tuple[int, ...]
+    segment_loops: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Treated:
+    """A treated window. All three are None for a short core, which is left to the caller."""
+
+    window: np.ndarray | None
+    unit: np.ndarray | None
+    record: TreatmentRecord | None
+
+    @property
+    def skipped(self) -> str | None:
+        return "short_core" if self.window is None else None
+
+
+def tile_to(unit: np.ndarray, n_samples: int) -> np.ndarray:
+    """``unit`` repeated and cut to ``n_samples``: ``cnn_dataset.repeat_pad``, without torch."""
+
+    if unit.size >= n_samples:
+        return unit[:n_samples]
+    return np.tile(unit, n_samples // unit.size + 1)[:n_samples]
+
+
+def treat_window(
+    waveform: np.ndarray,
+    rng: np.random.Generator,
+    pool: RoomTonePool,
+    settings: TreatmentSettings,
+) -> Treated:
+    """One training window of ``waveform``. The only entry point of the treatment."""
+
+    cut, plan = clip_plan(waveform, rng, settings)
+    if plan is None:
+        return Treated(None, None, None)
+    piece = cut.core[plan.core_from : plan.core_to]
+    fade = settings.samples(settings.crossfade_seconds)
+    # Each filler is longer by what its junction with the core takes away again.
+    spare = min(fade, piece.size)
+    segments: list[int] = []
+    loops: list[int] = []
+    parts = [piece[:0], piece, piece[:0]]
+    for at, wanted in ((0, plan.lead), (2, plan.trail)):
+        if wanted:
+            parts[at], segment, looped = pool.draw(wanted + spare, rng)
+            segments.append(segment)
+            loops.append(looped)
+    unit = join(parts, fade)
+    length = settings.window_samples
+    core_start = plan.lead + spare // 2 if plan.lead else 0
+    core_stop = plan.lead + piece.size - (spare // 2 if plan.trail else 0)
+    if cut.core.size >= plan.budget:
+        cut_at_edge = cut.core.size > plan.budget
+    else:
+        # A partial last tile that ends inside the core cuts the speech.
+        cut_at_edge = core_start < length % unit.size < core_stop
+    record = TreatmentRecord(
+        plan=plan,
+        source_start=cut.lead.size + plan.core_from,
+        source_stop=cut.lead.size + plan.core_to,
+        unit_samples=unit.size,
+        core_start=core_start,
+        core_stop=core_stop,
+        tiles=length / unit.size,
+        cut_at_edge=cut_at_edge,
+        segment_samples=tuple(segments),
+        segment_loops=tuple(loops),
+    )
+    return Treated(tile_to(unit, length), unit, record)
+
+
+def natural_unit(
+    waveform: np.ndarray, crop_rng: np.random.Generator, n_samples: int
+) -> tuple[np.ndarray, int]:
+    """An untreated clip as ``crop-v2`` shows it, before tiling, and where the crop starts.
+
+    ``crop_rng`` is :func:`voice_detector.crop_policy.crop_rng` for the clip and
+    epoch. The same draw as ``cnn_dataset._random_crop``, which needs torch.
+    """
+
+    if waveform.size <= n_samples:
+        return waveform, 0
+    start = int(crop_rng.integers(0, waveform.size - n_samples + 1))
+    return waveform[start : start + n_samples], start

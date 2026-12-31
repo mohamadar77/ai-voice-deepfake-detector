@@ -41,9 +41,13 @@ from typing import Any
 
 from voice_detector.edge_policy import (
     ANALYSIS_KEYS,
+    PROBES_V3_VERSION,
+    PROBES_VERSION,
     EdgeSettings,
     ProbeSettingsVersionError,
+    TreatmentSettings,
     load_edge_settings,
+    load_treatment_settings,
 )
 from voice_detector.silence_store import (
     ATTEMPT_VERSION,
@@ -59,6 +63,7 @@ from voice_detector.silence_store import (
     STORE_DIR_NAME,
     STORE_META_NAME,
     STORE_VERSION,
+    TREATED_CONDITIONS,
     ProbeRefused,
     StoredRun,
     atomic_write,
@@ -122,6 +127,11 @@ class ProbeSettings:
     confidence_level: float
     readings: Readings
     sha256: str
+    version: str = PROBES_VERSION
+    # silence-probes-v3 only: the treatment that ``treated`` is built from.
+    treatment: TreatmentSettings | None = None
+    treatment_path: Path | None = None
+    treatment_sha256: str | None = None
 
 
 def _invalid(detail: str) -> ProbeRefused:
@@ -179,10 +189,12 @@ def load_probe_settings(path: Path, *, sample_rate_hz: int) -> ProbeSettings:
         raise _invalid("conditions must be a list of names")
     if len(set(conditions)) != len(conditions):
         raise _invalid("a condition is declared twice")
-    if unknown := [c for c in conditions if c not in CONDITIONS]:
-        raise ProbeRefused("unknown_condition", unknown=unknown, known=list(CONDITIONS))
-    if missing := [c for c in CONDITIONS if c not in conditions]:
-        raise _invalid(f"conditions must declare every E0 condition; missing {missing}")
+    version = raw["version"]
+    declared = CONDITIONS + (TREATED_CONDITIONS if version == PROBES_V3_VERSION else ())
+    if unknown := [c for c in conditions if c not in declared]:
+        raise ProbeRefused("unknown_condition", unknown=unknown, known=list(declared))
+    if missing := [c for c in declared if c not in conditions]:
+        raise _invalid(f"conditions must declare every condition of {version}; missing {missing}")
     if conditions[0] != "natural":
         raise _invalid("natural must be the first condition: the gate scores it")
 
@@ -240,7 +252,16 @@ def load_probe_settings(path: Path, *, sample_rate_hz: int) -> ProbeSettings:
         small_attack=_fraction(small, "attack", "readings.small"),
     )
 
+    treatment, treatment_path, treatment_sha256 = None, None, None
+    if version == PROBES_V3_VERSION:
+        treatment_path, treatment = _load_treatment(path, raw["edge_policy"], edge)
+        treatment_sha256 = hashlib.sha256(treatment_path.read_bytes()).hexdigest()
+
     return ProbeSettings(
+        version=version,
+        treatment=treatment,
+        treatment_path=treatment_path,
+        treatment_sha256=treatment_sha256,
         edge=edge,
         conditions=tuple(conditions),
         spoof_per_attack=spoof_per_attack,
@@ -254,6 +275,34 @@ def load_probe_settings(path: Path, *, sample_rate_hz: int) -> ProbeSettings:
         readings=limits,
         sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
     )
+
+
+def _load_treatment(
+    probes_path: Path, name: Any, edge: EdgeSettings
+) -> tuple[Path, TreatmentSettings]:
+    """The treatment file named beside the probe settings, with the same cut and pool."""
+
+    if not isinstance(name, str) or Path(name).name != name:
+        raise _invalid("edge_policy must be the name of a file beside the probe settings")
+    path = probes_path.parent / name
+    try:
+        treatment = load_treatment_settings(path, sample_rate_hz=edge.sample_rate_hz)
+    except (ValueError, OSError) as exc:
+        raise _invalid(f"edge_policy: {exc}") from exc
+    shared = (
+        "top_db",
+        "frame_length",
+        "hop_length",
+        "min_core_seconds",
+        "min_segment_seconds",
+        "crossfade_seconds",
+    )
+    if differ := [key for key in shared if getattr(treatment, key) != getattr(edge, key)]:
+        raise _invalid(
+            f"edge_policy and the probe settings differ in {differ}: one room-tone pool "
+            "serves both"
+        )
+    return path, treatment
 
 
 def check_trim_rule(settings: ProbeSettings, robustness_spec_path: Path) -> dict[str, float]:
@@ -915,8 +964,13 @@ def check_bundles(
     reservation: Mapping[str, Any],
     reservation_sha256: str,
     study_config: Mapping[str, Any],
+    treated: bool = False,
 ) -> list[CheckedBundle]:
-    """Check each bundle from its hash and JSON run record only, before any torch load."""
+    """Check each bundle from its hash and JSON run record only, before any torch load.
+
+    ``treated`` is the v3 probe set: it is for the models trained after E0, so
+    Phase 1 bundles are refused and none is required.
+    """
 
     from voice_detector.eval_scoring import (
         BundleProvenanceError,
@@ -933,6 +987,16 @@ def check_bundles(
 
     if not bundle_dirs:
         raise ProbeRefused("no_bundles", hint="pass --bundle once per CNN")
+    if treated:
+        for bundle_dir in bundle_dirs:
+            pin = pins.get(Path(bundle_dir).name)
+            if pin is not None and pin.stage == "phase1":
+                raise ProbeRefused(
+                    "treated_refused_for_phase1",
+                    bundle=pin.name,
+                    hint="the treated conditions apply to the E1 and E2 models only; "
+                    "probe Phase 1 models with probes.yaml",
+                )
     checked: list[CheckedBundle] = []
     seen: set[str] = set()
     for bundle_dir in bundle_dirs:
@@ -1012,7 +1076,8 @@ def check_bundles(
             )
         check_metric_totals(metrics, name)
         checked.append(CheckedBundle(bundle_dir, pin, descriptor))
-    missing = sorted(n for n, p in pins.items() if p.stage == "phase1" and n not in seen)
+    required = () if treated else pins.items()
+    missing = sorted(n for n, p in required if p.stage == "phase1" and n not in seen)
     if missing:
         raise ProbeRefused(
             "missing_bundles",
@@ -1187,10 +1252,10 @@ def check_report_text(
         canonical_json(
             {
                 "words": REPORT_WORDS.split(),
-                "experiment": EXPERIMENT,
+                "experiment": experiment_text(settings.version),
                 "groups": ["pooled", *sorted({clip_group(row) for row in select})],
                 "notes": [
-                    *NOTES,
+                    *notes_for(settings.version),
                     SMOKE_NOTE,
                     CODE_CHANGED_NOTE,
                     NO_RECORDS_NOTE,
@@ -1227,6 +1292,48 @@ def require_clean_tree(state: Any) -> None:
         )
 
 
+def load_reservation(path: Path) -> tuple[dict[str, Any], str]:
+    """The frozen development reservation and the hash of its file."""
+
+    from voice_detector.eval_scoring import check_reservation_coverage
+    from voice_detector.reservation import parse_frozen_record
+
+    reservation_path = Path(path)
+    if not reservation_path.is_file():
+        raise ProbeRefused("reservation_mismatch", detail="the reservation record is missing")
+    reservation_bytes = reservation_path.read_bytes()
+    try:
+        reservation, _ = parse_frozen_record(
+            reservation_bytes.decode("utf-8"), source=str(reservation_path)
+        )
+        check_reservation_coverage(reservation)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise ProbeRefused("reservation_mismatch", detail=f"{type(exc).__name__}: {exc}") from exc
+    return reservation, hashlib.sha256(reservation_bytes).hexdigest()
+
+
+def load_catalog(
+    manifest_dir: Path, reservation: Mapping[str, Any]
+) -> tuple[list[Mapping[str, Any]], Path]:
+    """The manifest rows, checked against the reservation, and the catalog file."""
+
+    from voice_detector.manifest import read_manifest_sqlite
+    from voice_detector.reservation import verify_frozen_reservation
+
+    catalog = Path(manifest_dir) / "manifest.sqlite"
+    if not catalog.is_file():
+        raise ProbeRefused("catalog_not_found", hint="rebuild the manifest with build-manifest")
+    try:
+        rows, _ = read_manifest_sqlite(catalog)
+    except (sqlite3.Error, ValueError, KeyError) as exc:
+        raise ProbeRefused("catalog_unreadable", detail=f"{type(exc).__name__}: {exc}") from exc
+    try:
+        verify_frozen_reservation(rows, reservation)
+    except ValueError as exc:
+        raise ProbeRefused("reservation_mismatch", detail=str(exc)) from exc
+    return rows, catalog
+
+
 def preflight(
     inputs: ProbeInputs,
     *,
@@ -1246,12 +1353,9 @@ def preflight(
     from voice_detector.eval_scoring import (
         ParityTolerances,
         ScoringPreflightError,
-        check_reservation_coverage,
         validate_scoring_rows,
     )
     from voice_detector.evaluation import load_evaluation_spec
-    from voice_detector.manifest import read_manifest_sqlite
-    from voice_detector.reservation import parse_frozen_record, verify_frozen_reservation
 
     if inputs.max_clips is not None and inputs.max_clips < MIN_SMOKE_CLIPS:
         raise ProbeRefused("invalid_max_clips", max_clips=inputs.max_clips, minimum=MIN_SMOKE_CLIPS)
@@ -1290,6 +1394,16 @@ def preflight(
     sample_rate = int(study.get("mel", {}).get("sample_rate_hz", 0))
     settings = load_probe_settings(inputs.probes_path, sample_rate_hz=sample_rate)
     trim_rule = check_trim_rule(settings, inputs.robustness_spec_path)
+    if settings.treatment is not None:
+        if not tracked(settings.treatment_path, root):
+            raise ProbeRefused(
+                "settings_not_tracked",
+                file=settings.treatment_path.name,
+                hint="pass the committed files under configs/silence/",
+            )
+        mel = study.get("mel", {})
+        if settings.treatment.window_seconds != mel.get("window_seconds"):
+            raise _invalid("edge_policy window_seconds is not the CNN's window")
     try:
         tolerances = ParityTolerances.from_spec(
             load_evaluation_spec(Path(inputs.evaluation_protocol_path))
@@ -1298,18 +1412,7 @@ def preflight(
         raise ProbeRefused("parity_tolerances_invalid", detail=str(exc)) from exc
     pins = load_bundle_pins(inputs.pins_path)
 
-    reservation_path = Path(inputs.reservation_path)
-    if not reservation_path.is_file():
-        raise ProbeRefused("reservation_mismatch", detail="the reservation record is missing")
-    reservation_bytes = reservation_path.read_bytes()
-    try:
-        reservation, _ = parse_frozen_record(
-            reservation_bytes.decode("utf-8"), source=str(reservation_path)
-        )
-        check_reservation_coverage(reservation)
-    except (ValueError, TypeError, KeyError, AttributeError) as exc:
-        raise ProbeRefused("reservation_mismatch", detail=f"{type(exc).__name__}: {exc}") from exc
-    reservation_sha256 = hashlib.sha256(reservation_bytes).hexdigest()
+    reservation, reservation_sha256 = load_reservation(inputs.reservation_path)
 
     bundles = check_bundles(
         inputs.bundle_dirs,
@@ -1317,19 +1420,10 @@ def preflight(
         reservation=reservation,
         reservation_sha256=reservation_sha256,
         study_config=study,
+        treated=settings.treatment is not None,
     )
 
-    catalog = Path(inputs.manifest_dir) / "manifest.sqlite"
-    if not catalog.is_file():
-        raise ProbeRefused("catalog_not_found", hint="rebuild the manifest with build-manifest")
-    try:
-        rows, _ = read_manifest_sqlite(catalog)
-    except (sqlite3.Error, ValueError, KeyError) as exc:
-        raise ProbeRefused("catalog_unreadable", detail=f"{type(exc).__name__}: {exc}") from exc
-    try:
-        verify_frozen_reservation(rows, reservation)
-    except ValueError as exc:
-        raise ProbeRefused("reservation_mismatch", detail=str(exc)) from exc
+    rows, catalog = load_catalog(inputs.manifest_dir, reservation)
 
     select = select_rows(rows)
     require_select_rows(select)
@@ -1359,6 +1453,8 @@ def preflight(
         "catalog": _sha256(catalog),
         "manifest": str(reservation["manifest_hash_after"]),
     }
+    if settings.treatment_sha256 is not None:
+        hashes["edge_policy"] = settings.treatment_sha256
     # Everything below needs the rows and settings, and no audio.
     plan_subset(select, settings, inputs)
     check_writable(out_dir, report_path)
@@ -1553,6 +1649,7 @@ class ConditionContext:
     rows_by_id: Mapping[str, Mapping[str, Any]]
     donors: dict[str, dict[str, str]] = field(default_factory=dict)
     pools: dict[str, Any] = field(default_factory=dict)  # label -> RoomTonePool
+    n_fft: int = 0  # for the scoring windows of ``treated``
 
 
 def edit_clip(condition: str, row: Mapping[str, Any], waveform: Any, ctx: ConditionContext):
@@ -1567,6 +1664,8 @@ def edit_clip(condition: str, row: Mapping[str, Any], waveform: Any, ctx: Condit
 
     clip_id = str(row["clip_id"])
     edge = ctx.settings.edge
+    if condition in TREATED_CONDITIONS:
+        return _treated_clip(condition, clip_id, waveform, ctx)
     if condition in ("shuffle-control", "shuffle-test"):
         donor = ctx.donors[condition][clip_id]
         result = swap_edges(waveform, ctx.decode(ctx.rows_by_id[donor]), edge)
@@ -1590,12 +1689,50 @@ def edit_clip(condition: str, row: Mapping[str, Any], waveform: Any, ctx: Condit
     return (result.waveform, EDITED) if result.edited else (None, str(result.skipped))
 
 
+def _treated_clip(condition: str, clip_id: str, waveform: Any, ctx: ConditionContext):
+    """Rule C: one training window per natural scoring window, joined without a crossfade.
+
+    ``window_spans`` returns exactly those windows again, so scoring is unchanged.
+    ``treated-no-fill`` makes the same draws and repeats the kept core alone.
+    """
+
+    import numpy as np
+
+    from voice_detector.edge_policy import clip_plan, probe_rng, tile_to, treat_window
+    from voice_detector.preprocessing import window_spans
+
+    treatment = ctx.settings.treatment
+    length = treatment.window_samples
+    seed = ctx.settings.edge.seed
+    n_windows = len(window_spans(waveform.size, window_samples=length, n_fft=ctx.n_fft))
+    windows = []
+    for k in range(n_windows):
+        rng = probe_rng(seed, clip_id, k)
+        if condition == "treated":
+            window = treat_window(waveform, rng, ctx.pools["bonafide"], treatment).window
+        else:
+            cut, plan = clip_plan(waveform, rng, treatment)
+            window = (
+                None
+                if plan is None
+                else tile_to(cut.core[plan.core_from : plan.core_to], length)
+            )
+        if window is None:
+            return None, "short_core"
+        windows.append(window)
+    return np.concatenate(windows), EDITED
+
+
 # ---------------------------------------------------------------------------
 # The run: gate, subset, conditions (serial; condition -> clip -> models)
 # ---------------------------------------------------------------------------
 
 # tone-fake runs last so the spoof pool (about 1.5 GB) is built once, at the end.
-RUN_ORDER = tuple(c for c in CONDITIONS if c != "tone-fake") + ("tone-fake",)
+RUN_ORDER = (
+    *(c for c in CONDITIONS if c != "tone-fake"),
+    *TREATED_CONDITIONS,
+    "tone-fake",
+)
 
 
 @dataclass
@@ -1867,7 +2004,7 @@ def _score_run(
 
     rows_by_id = {str(r["clip_id"]): r for r in subset}
     subset_facts = {c: facts[c] for c in rows_by_id}
-    ctx = ConditionContext(settings, pre.trim_rule, decode, rows_by_id)
+    ctx = ConditionContext(settings, pre.trim_rule, decode, rows_by_id, n_fft=geometry.n_fft)
     donor_sha256 = {}
     for condition in ("shuffle-control", "shuffle-test"):
         try:
@@ -1890,7 +2027,7 @@ def _score_run(
     scores = {"natural": {m: {c: natural[m][c] for c in rows_by_id} for m in models}}
     edits: dict[str, dict[str, str]] = {"natural": {c: "natural" for c in rows_by_id}}
     store: dict[str, str] = {FACTS_NAME: write_facts(out_dir, facts)}
-    for condition in RUN_ORDER:
+    for condition in (c for c in RUN_ORDER if c in settings.conditions):
         if condition == "natural":
             pass
         else:
@@ -2071,6 +2208,10 @@ def _run_record(
 # ---------------------------------------------------------------------------
 
 EXPERIMENT = "E0: frozen Phase 1 CNNs on development select clips"
+TREATED_EXPERIMENT = "Silence probes of retrained CNNs on development select clips"
+TREATED_SELECTION_NOTE = (
+    "The checkpoints were selected on select clips, so every level here is optimistic."
+)
 ROOM_TONE_NOTE = "The room tone was cut from train clips the CNNs were trained on."
 SMOKE_NOTE = "Smoke run (--max-clips): not evidence; no gate check and no reading."
 CODE_CHANGED_NOTE = (
@@ -2086,7 +2227,8 @@ NO_RECORDS_NOTE = (
 # names and model families, are scanned from their source in check_report_text.
 # Tests build runs and fail if a word is in neither.
 REPORT_WORDS = """
-    add-1s all_spoof at_frozen_threshold at_own_5pct_point attempt_records_found
+    add-1s all_spoof at_frozen_threshold at_own_5pct_point attempt_records_found edge_policy treated
+    treated-no-fill
     balanced_accuracy bonafide bootstrap bundle_hash bundle_hashes checked chosen_on ci_lower
     ci_upper clean column_means column_split complete conditions confusion confusion_delta
     cpu_count cpu_model detection_rate detection_rate_interval difference donor_sha256
@@ -2129,6 +2271,21 @@ NOTES = (
     "H7 (design 5.1): its 3-point rule applies to the point differences in "
     "tone_fake_minus_tone_real.",
 )
+def experiment_text(version: str) -> str:
+    return TREATED_EXPERIMENT if version == PROBES_V3_VERSION else EXPERIMENT
+
+
+def notes_for(version: str) -> tuple[str, ...]:
+    """E0's notes; the later models were not selected in Phase 1."""
+
+    if version != PROBES_V3_VERSION:
+        return NOTES
+    return tuple(
+        TREATED_SELECTION_NOTE if note.startswith("The Phase 1 checkpoints") else note
+        for note in NOTES
+    )
+
+
 H2_CONTRASTS = (
     ("trim-30_minus_edges_left_out", "trim-30", "edges_left_out"),
     ("edges_left_out_minus_natural", "edges_left_out", "natural"),
@@ -2296,7 +2453,7 @@ def build_report(
         "schema_version": REPORT_VERSION,
         "status": "smoke" if run["smoke"] else "complete",
         "issue": 84,
-        "experiment": EXPERIMENT,
+        "experiment": experiment_text(settings.version),
         "provenance": {
             "run_id": run["run_id"],
             "started_at": run["started_at"],
@@ -2325,7 +2482,7 @@ def build_report(
         "edits": _edit_counts(stored),
         "models": models,
         "notes": [
-            *NOTES,
+            *notes_for(settings.version),
             *([SMOKE_NOTE] if run["smoke"] else []),
             *([CODE_CHANGED_NOTE] if _code_changed(run) else []),
             *([] if attempt_records_found else [NO_RECORDS_NOTE]),
@@ -2395,7 +2552,15 @@ def check_run_text(
     A rebuild can run on another host than the one preflight checked.
     """
 
-    fixed = [*NOTES, SMOKE_NOTE, CODE_CHANGED_NOTE, NO_RECORDS_NOTE, ROOM_TONE_NOTE]
+    fixed = [
+        *NOTES,
+        TREATED_SELECTION_NOTE,
+        TREATED_EXPERIMENT,
+        SMOKE_NOTE,
+        CODE_CHANGED_NOTE,
+        NO_RECORDS_NOTE,
+        ROOM_TONE_NOTE,
+    ]
     parts = (
         (
             "a word a report can hold matches: build it on a host with another name",
@@ -2555,6 +2720,20 @@ def rebuild_report(
     if not run["smoke"] and not parity_passed(run["gate"]):
         raise ProbeRefused("parity_failed", hint="the stored run's gate did not pass")
     settings = load_probe_settings(inputs.probes_path, sample_rate_hz=run["sample_rate_hz"])
+    if settings.treatment is not None:
+        if not (is_tracked or _is_tracked)(settings.treatment_path, root):
+            raise ProbeRefused(
+                "settings_not_tracked",
+                file=settings.treatment_path.name,
+                hint="pass the committed files under configs/silence/",
+            )
+        if settings.treatment_sha256 != run["settings_sha256"].get("edge_policy"):
+            raise ProbeRefused(
+                "settings_changed",
+                scored_with=run["settings_sha256"].get("edge_policy"),
+                now=settings.treatment_sha256,
+                hint="build the report with the edge_policy.yaml the run used",
+            )
     if settings.sha256 != run["probes_sha256"]:
         raise ProbeRefused(
             "settings_changed",

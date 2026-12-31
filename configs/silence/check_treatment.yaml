@@ -1,0 +1,25 @@
+# check-treatment (design 6.1, revision 2 section 3.1, #84): the manipulation check of
+# the treated training windows. These values were recorded before any audio was read.
+# One run counts. The limits do not move.
+version: check-treatment-v1
+declared_on: "2026-12-30"
+run_seeds: [20261004, 20261005]  # as training (configs/cnn_study.yaml)
+epochs: [0, 1, 2, 3, 4]
+# Measured with cuts other than the treatment's: the frozen silence_trim rule.
+trim_top_db: [20, 40]
+baseline:  # logistic regression on the five values, standardised inputs
+  C: 1.0
+  solver: lbfgs
+  max_iter: 1000
+  class_weight: balanced
+limits:
+  share_auc: [0.45, 0.55]   # leading, trailing and total non-speech share
+  length_auc: [0.35, 0.65]  # tiles per window, speech cut at the window's edge
+  eer_pooled: 0.42
+  eer_attack: 0.35
+diagnostics:  # reported, never gated
+  frame_length: 400
+  hop_length: 160
+  background_percentile: 10
+  band_edges_hz: [0, 1000, 2000, 4000, 8000]
+  floor_dbfs: -120
