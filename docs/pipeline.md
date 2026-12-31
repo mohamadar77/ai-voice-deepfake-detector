@@ -71,7 +71,8 @@ Entry point: `uv run voice-detector <command>` (`src/voice_detector/cli.py`). Ar
 | `eval-report` | Metrics, slices and bootstrap intervals from a scored store | no | store |
 | `eval-supplement` | Post-report supplementary analysis (outside Phase 1; needs explicit authorization on an evaluation store) | no | store |
 | `serve` | FastAPI scorer; `--check` verifies the pinned bundle and exits | uploads only | bundle |
-| `probe-dev` | E0 silence probes of the CNNs on development `select` clips (#84); `--check` verifies and exits, `--stage report` rebuilds the report from the store | score: yes; `--check`: hashes only; report: no | score and `--check`: yes |
+| `probe-dev` | Silence probes of the CNNs on development `select` clips (#84): E0 on the Phase 1 bundles (`probes.yaml`), or E1 and E2 bundles with the `treated` and `treated-no-fill` conditions (`probes_e1e2.yaml`, `silence-probes-v3`); `--check` verifies and exits, `--stage report` rebuilds the report from the store | score: yes; `--check`: hashes only; report: no | score and `--check`: yes |
+| `check-treatment` | The design 6.1 check of the treated training windows (#84); one run counts. It trains and scores no CNN; `--check` verifies and exits | run: train and `select`; `--check`: hashes only | yes |
 | `build-df-manifest` | Combined manifest of the 2019 LA development rows and the ASVspoof 2021 DF `eval` trials, with clip tags; `--metadata-only` checks the text files and exits | build: every DF file; `--metadata-only`: no | DF keys and file maps; a build also needs the DF audio and the LA manifest |
 
 ### What `explore-data` refuses
@@ -119,6 +120,30 @@ that reason as its outcome and must be scored again.
 | --- | --- |
 | `store_incomplete`, `store_version`, `store_mismatch` | The store is unfinished, changed, or its files disagree |
 | `settings_changed`, `report_exists` | The settings are not the run's, or a report would be replaced without a reason |
+
+### What `check-treatment` refuses
+
+Each prints a JSON `reason`. All but the last row are checked before any audio is read. One
+run counts: the records of every attempt are kept in
+`$XDG_STATE_HOME/voice-detector/check-treatment/design-6.1/` (`~/.local/state/…` when
+`XDG_STATE_HOME` is unset or not absolute), so a new `--report` path does not start a new
+history. The inputs every attempt must match are both silence settings,
+`configs/robustness_spec.yaml`, `configs/cnn_study.yaml`, the reservation, the manifest hash
+the reservation records and a hash of the manifest rows read (`catalog_rows`). The catalog
+file's own hash is recorded but not compared. Without `--rerun-reason`, a counted run is
+shown again, not scored again.
+
+| Reason | Cause |
+| --- | --- |
+| `invalid_max_clips`, `output_not_ignored`, `output_not_writable`, `output_overlaps_input`, `report_exists` | `--max-clips` is below 2, or the report path is one git would see, cannot be written, lies in an input or the records folder, or holds a file this command did not write |
+| `tracked_files_changed`, `settings_not_tracked`, `check_settings_invalid` | The code or the settings are not the committed ones, or the edge policy's window is not the CNN's |
+| `catalog_not_found`, `catalog_unreadable`, `reservation_mismatch`, `row_not_select`, `rows_invalid`, `pool_rows_invalid` | The reservation record, the manifest or its rows are not the frozen ones that 6.1 reads |
+| `check_already_running` | Another attempt holds the records folder |
+| `check_record_unreadable`, `check_record_old_settings`, `check_record_old_folder` | An attempt record cannot be read, holds other input hashes than this code compares, or sits in a folder of the earlier per-manifest layout. Keep the file and ask the owner |
+| `check_reason_required` | An earlier attempt stopped early, or an earlier treatment version holds a counted run: say why with `--rerun-reason` |
+| `check_settings_changed` | An input differs from the earlier attempts'. After a counted run only the code may change |
+| `check_already_counted` | A rerun after a counted run, at a commit a counted run already used. It needs a commit that fixes the code, and both results are posted on #84 |
+| `private_content_in_report` | The host name, `--rerun-reason`, an earlier record or the finished result holds a path, a host name or a clip or speaker ID. On the finished result, the run does not count |
 
 ### What `build-df-manifest` refuses
 
@@ -262,7 +287,7 @@ Each epoch scores `select` twice: as it is, and as E0's `shuffle-test` on E0's s
 
 The run stops when neither EER has improved for 5 epochs, or at 20 epochs (clean) or 10 (augmented).
 
-**Before training** the run is refused, with no folder left behind, if: the study file is wrong; the seed is not declared; tracked files changed or a settings file is untracked; `--edge-policy` is not the study's own file (treated) or is given at all (control); the edge policy's window is not the CNN's; `--check-report` is not a passed `check-treatment` report for these settings, this reservation and this commit, from a tree that stayed clean while it scored; the shuffle subset is not E0's; or, augmented, the codec shortens a 4 s window by more than 320 samples. The treated arm builds the room-tone pool after the folder is claimed: if a bona fide file fails its checksum, or the pool is not the checked one, the run stops before the statistics and leaves `run_started.json`, so it counts as a failed run.
+**Before training** the run is refused, with no folder left behind, if: the study file is wrong (`study_invalid`); the seed is not declared (`seed_not_declared`) or the arm is unknown (`arm_invalid`); tracked files changed or a settings file is untracked (`tracked_files_changed`, `settings_not_tracked`); `--edge-policy` is not the study's own file (treated) or is given at all (control), or the edge policy's window is not the CNN's (`edge_policy_invalid`); `--check-report` is not a passed, complete `check-treatment` report of this treatment version and this commit, from a tree that stayed clean while it scored, whose recorded hashes of `check_treatment.yaml`, `edge_policy.yaml`, `configs/robustness_spec.yaml`, `configs/cnn_study.yaml`, the reservation and the manifest rows (`catalog_rows`, recomputed from the same rows this run reads) all equal this run's (`check_report_invalid`); the shuffle subset is not E0's (`subset_mismatch`); or, augmented, the codec fails or shortens a 4 s window by more than 320 samples (`codec_unusable`). An `--out-dir` that holds files or cannot be created is refused too (`run_folder_taken`, `run_folder_unwritable`). The treated arm builds the room-tone pool after the folder is claimed: if a bona fide file fails its checksum (`pool_rows_invalid`), or the pool is not the checked one (`pool_mismatch`), the run stops before the statistics and leaves `run_started.json`, so it counts as a failed run.
 
 **Run folder** (`--out-dir`, new for every run):
 
@@ -282,4 +307,4 @@ A folder with `run_started.json` and no `result/` is a failed run: keep it, and 
 
 **What these runs cannot show.** E2 against E1 compares the whole recipe (edge treatment, the source of the statistics and the order of augmentation), not the edges alone. In the augmented treated arm the noise level is set against the whole window, filler included, and `check-treatment` did not check augmented windows. Checkpoints are chosen and judged on `select`, which is optimistic for both arms. The raw shuffle-test EER includes the cost of the splice: it picks epochs within a run and is not compared across arms.
 
-Streamlit: `uv run streamlit run src/voice_detector/ui.py`, where `src/voice_detector/.streamlit/config.toml` applies (127.0.0.1, 20 MiB uploads). Helper scripts in `scripts/`: `docker_smoke.sh` (with `container_checks.py`, the checks it runs inside the containers), `latency_benchmark.py`, `container_parity.py`, `archive_artifacts.sh`, `preflight.sh`, `setup_linux-vm.sh`, and the presentation helpers `generate_demo_clips.py`, `demo_backup.py`, `demo_setup.sh`.
+Streamlit: `uv run streamlit run src/voice_detector/ui.py`, where `src/voice_detector/.streamlit/config.toml` applies (127.0.0.1, 20 MiB uploads). Helper scripts in `scripts/`: `docker_smoke.sh` (with `container_checks.py`, the checks it runs inside the containers), `latency_benchmark.py`, `container_parity.py`, `archive_artifacts.sh`, `preflight.sh`, `setup_linux-vm.sh`, `df_rehearsal.py` (the DF rehearsals, [`reproduction.md`](reproduction.md) section 13), and the presentation helpers `generate_demo_clips.py`, `demo_backup.py`, `demo_setup.sh`.
