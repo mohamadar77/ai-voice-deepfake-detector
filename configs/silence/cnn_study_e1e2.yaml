@@ -1,0 +1,29 @@
+# The E1 (control) and E2 (treated) training runs of the silence-robust programme
+# (#84, WP4). Declared before any of these runs. Mel, architecture, input policy,
+# normalisation and training come from the Phase 1 study named in ``base``; only
+# max_epochs is set here, per family. Read by voice_detector.training_study.
+version: cnn-study-v2
+declared_on: "2026-12-31"
+base: ../cnn_study.yaml
+arms:
+  control: {edge_policy: null}             # the Phase 1 recipe with crop-v2 (E1)
+  treated: {edge_policy: edge_policy.yaml} # the treatment I2'' (E2)
+families:
+  clean: {max_epochs: 20}
+  augmented: {max_epochs: 10}
+selection:
+  patience: 5             # stop when neither metric has improved for this many epochs
+  natural: {role: select, metric: clip_eer}
+  shuffle:                # probe-dev's shuffle-test on E0's subset, with another donor seed
+    role: select
+    metric: clip_eer
+    bonafide: all
+    spoof_per_attack: 500
+    # The probe seed, used for one thing: drawing the clips E0 drew. Training
+    # never draws donors or room tone from it.
+    subset_membership_seed: 20261228
+    expected_subset_sha256: "6fcb04ac3788d39a753d1edb62ecfb82af86de140f6d32cf8272026150046915"
+    donor_seed: 20261230  # neither the probe seed nor a run seed
+    cut: edge_policy.yaml
+seeds: [20261004, 20261005, 20261006]
+budget: {max_runs: 14, max_device_hours_total: 36, max_device_hours_per_run: 12}

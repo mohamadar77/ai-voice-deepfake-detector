@@ -16,6 +16,9 @@ import hashlib
 import numpy as np
 
 CROP_POLICY_VERSION = "crop-v2"
+# A finished training window that augmentation shortened by up to one 20 ms frame is
+# padded back; a larger loss is refused.
+MAX_WINDOW_SHORTFALL = 320
 
 
 def crop_seed(run_seed: int, clip_id: str, epoch: int) -> int:

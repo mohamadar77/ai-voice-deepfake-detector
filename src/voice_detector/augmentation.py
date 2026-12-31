@@ -8,7 +8,9 @@ and the same underlying clips with frozen parameters. Silence-trim is a
 diagnostic-only transform, never used during training.
 
 Training augmentation is applied BEFORE random crop so that codec has full
-waveform context and noise SNR uses full-signal RMS.
+waveform context and noise SNR uses full-signal RMS. The treated arm of the silence
+study (#84) is the exception: it augments the finished window, so there the codec and
+the noise level see that window only.
 """
 
 from __future__ import annotations
@@ -371,7 +373,8 @@ class TrainingAugmentor:
     added in #33 augmented runs). Call ``set_epoch()`` before each epoch so
     the per-clip seed incorporates the epoch number.
 
-    Augmentation is applied BEFORE random crop.
+    ``MelDataset`` applies it BEFORE the random crop, or, when a ``window_fn`` makes
+    the window (#84), to that window.
     """
 
     global_seed: int = 20261004

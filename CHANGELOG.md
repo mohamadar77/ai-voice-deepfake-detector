@@ -6,6 +6,14 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 ## Unreleased
 
+Silence-robust training, work package 4 ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)):
+`train-cnn` can run the control arm (E1) and the treated arm (E2), declared in
+`configs/silence/cnn_study_e1e2.yaml`. A run keeps a natural-best and a shuffle-best bundle,
+saves every epoch's weights and needs a passed `check-treatment` report. Bundle pins accept
+the stages `e1` and `e2`. A Phase 1 run trains the same weights as before; its record gains
+the new keys as null, and each epoch gains a weights digest and timings. Nothing has been
+trained or scored on real audio.
+
 Silence-robust training, work package 3b ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)):
 the training treatment (`edge-policy-v1`), the new `check-treatment` command, which computes
 the design 6.1 manipulation check and counts one run, and the `treated` and `treated-no-fill`

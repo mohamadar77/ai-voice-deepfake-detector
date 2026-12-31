@@ -124,14 +124,12 @@ def test_a_phase1_bundle_is_refused_before_it_is_hashed(env, monkeypatch):
     assert error.details["bundle"] == env.names[0]
 
 
-def test_v3_needs_no_phase1_bundle(env, monkeypatch):
-    """With WP4's stage beside the Phase 1 pins, only the new bundle is passed."""
+def test_v3_needs_no_phase1_bundle(env):
+    """With an E1 pin beside the Phase 1 pins, only the new bundle is passed."""
 
-    monkeypatch.setattr(sp, "PIN_STAGES", ("phase1", "e1"))
     new = env.names[1]
-    env.write_pins()
-    pins = yaml.safe_load(env.pins.read_text(encoding="utf-8"))["pins"]
-    env.write_pins(**{new: {**pins[new], "stage": "e1"}})
+    env.edit_record(new, arm="control", family="augmented", checkpoint_role="natural_best")
+    env.pin_as_study(new, stage="e1", checkpoint="natural_best")
     pre = env.preflight(probes_path=V3, bundle_dirs=(env.bundles / new,))
     assert [b.pin.name for b in pre.bundles] == [new]
     assert pre.hashes["edge_policy"] == load(V3).treatment_sha256

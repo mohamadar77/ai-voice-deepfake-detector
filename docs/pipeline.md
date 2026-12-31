@@ -65,7 +65,7 @@ Entry point: `uv run voice-detector <command>` (`src/voice_detector/cli.py`). Ar
 | `extract-features` | Pooled MFCC feature cache for train and development | yes | yes |
 | `train-lr` | MFCC + Logistic Regression bundle and development report | no | feature cache |
 | `cnn-pilot` | Synthetic-data CPU timing pilot | no | no |
-| `train-cnn` | Log-Mel CNN bundle (`--augmented` for the augmented family) | yes | yes |
+| `train-cnn` | Log-Mel CNN bundle (`--augmented` for the augmented family); with a `cnn-study-v2` study file, one E1 or E2 run that writes two bundles (#84) | yes | yes |
 | `eval-freeze` | DRAFT to FROZEN evaluation record over declared bundles | no | manifest + bundles |
 | `eval-score` | Score every frozen candidate and condition into a prediction store | yes | yes |
 | `eval-report` | Metrics, slices and bootstrap intervals from a scored store | no | store |
@@ -243,5 +243,43 @@ Each refusal prints a JSON `reason` and exits before any training.
 | `bundle_unwritable` | Nothing can be created beside the output folder |
 
 `train_cnn` also raises if a development clip does not fall in exactly one role. The bundle is written to a temporary folder beside the target and renamed into place. Its run record holds the SHA-256 of the weights and normalization file, which the loader checks before loading either; bundles saved without these checksums load as before. The record also holds the manifest hash, the reservation record's hash, Python and dependency versions, CPU model and count, torch thread count and whether tracked files were clean. It holds no hostname.
+
+### E1 and E2 study runs ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84))
+
+**No study run has been made.** The `version` of `--study-config` picks the recipe: `cnn-study-v1` (or none) is the Phase 1 run above, unchanged; `cnn-study-v2` ([`configs/silence/cnn_study_e1e2.yaml`](../configs/silence/cnn_study_e1e2.yaml)) is one run of one arm, one family (`--augmented` or not) and one declared seed.
+
+| Step | Control arm (E1) | Treated arm (E2) |
+| --- | --- | --- |
+| Training window | the Phase 1 `crop-v2` crop of the clip | made by the treatment `edge-policy-v1`; a clip with a short core gets the `crop-v2` window, counted |
+| Augmentation (augmented family) | on the clip, before the crop | on the finished window, after the treatment |
+| Normalisation statistics | first 4 s of 2,000 training clips | the treated windows (epoch 0) of the same 2,000 clips |
+| Room-tone pool | none | train bona fide only; must be the pool `check-treatment` checked |
+
+Each epoch scores `select` twice: as it is, and as E0's `shuffle-test` on E0's subset with its own donor seed. Both EERs, the time of each pass and a digest of the weights go into the record, and the weights of every epoch are saved. Two checkpoints are kept:
+
+- **natural-best**, the epoch the Phase 1 rule keeps (lowest EER, frozen after 5 epochs without a new best);
+- **shuffle-best**, the epoch with the lowest shuffle-test EER.
+
+The run stops when neither EER has improved for 5 epochs, or at 20 epochs (clean) or 10 (augmented).
+
+**Before training** the run is refused, with no folder left behind, if: the study file is wrong; the seed is not declared; tracked files changed or a settings file is untracked; `--edge-policy` is not the study's own file (treated) or is given at all (control); the edge policy's window is not the CNN's; `--check-report` is not a passed `check-treatment` report for these settings, this reservation and this commit, from a tree that stayed clean while it scored; the shuffle subset is not E0's; or, augmented, the codec shortens a 4 s window by more than 320 samples. The treated arm builds the room-tone pool after the folder is claimed: if a bona fide file fails its checksum, or the pool is not the checked one, the run stops before the statistics and leaves `run_started.json`, so it counts as a failed run.
+
+**Run folder** (`--out-dir`, new for every run):
+
+```
+run_started.json       commit, study hash, arm, family, seed, time; written first
+epochs/epoch_NN.pt     the weights after each epoch
+cnn_norm_stats.pt
+result/                appears complete or not at all
+  cnn_{arm}_{family}_{seed}_natural_best/    a bundle: checkpoint, statistics, run record
+  cnn_{arm}_{family}_{seed}_shuffle_best/
+  study_run.json       every epoch, both choices, both bundle hashes
+```
+
+A folder with `run_started.json` and no `result/` is a failed run: keep it, and count it against the run limit. A run does not resume.
+
+**What the comparison (WP3c) reads.** Each bundle's run record keeps `schema_version: cnn-study-v1`, has its own threshold and `dev_select_metrics`, and adds `study`, `arm`, `family`, `edge_policy` (with the pool's digest), `check_report_sha256`, `robustness_spec_sha256`, `checkpoint_role`, `selection` (both epochs, the stop reason, and the shuffle subset and donor digests), `short_core_skips` and `window_length_fixes`. A Phase 1 run holds these keys as null. A pin in `configs/silence/bundle_pins.yaml` for one of these bundles has `bundle_hash` (from `result/study_run.json` only), `stage` (`e1` for control, `e2` for treated), `arm`, `family`, `seed` and `checkpoint` (`natural_best` or `shuffle_best`), under the bundle's folder name. `probe-dev` refuses a bundle whose record says anything else. No such pin exists yet. The API loads a bundle that sits directly under its artifacts root, so serve one from `result/` or from a copy under the same name.
+
+**What these runs cannot show.** E2 against E1 compares the whole recipe (edge treatment, the source of the statistics and the order of augmentation), not the edges alone. In the augmented treated arm the noise level is set against the whole window, filler included, and `check-treatment` did not check augmented windows. Checkpoints are chosen and judged on `select`, which is optimistic for both arms. The raw shuffle-test EER includes the cost of the splice: it picks epochs within a run and is not compared across arms.
 
 Streamlit: `uv run streamlit run src/voice_detector/ui.py`, where `src/voice_detector/.streamlit/config.toml` applies (127.0.0.1, 20 MiB uploads). Helper scripts in `scripts/`: `docker_smoke.sh` (with `container_checks.py`, the checks it runs inside the containers), `latency_benchmark.py`, `container_parity.py`, `archive_artifacts.sh`, `preflight.sh`, `setup_linux-vm.sh`, and the presentation helpers `generate_demo_clips.py`, `demo_backup.py`, `demo_setup.sh`.

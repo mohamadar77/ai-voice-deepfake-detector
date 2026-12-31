@@ -347,3 +347,90 @@ def test_refusing_does_not_import_the_training_module(
     _drop_one_clip(rows)
     assert _train(tmp_path, rows, record_path) == 1
     assert _refusal(capsys) == "reservation_mismatch"
+
+
+# -- study runs (#84, WP4) -----------------------------------------------------
+
+STUDY = "configs/silence/cnn_study_e1e2.yaml"
+EDGE = "configs/silence/edge_policy.yaml"
+
+
+def _study_train(tmp_path: Path, frozen: tuple, *extra: str, study: str = STUDY) -> int:
+    rows, record_path = frozen
+    write_manifest_sqlite(rows, tmp_path / "manifest" / "manifest.sqlite")
+    return main(
+        [
+            "train-cnn",
+            "--manifest-dir",
+            str(tmp_path / "manifest"),
+            "--frozen-record",
+            str(record_path),
+            "--study-config",
+            study,
+            *extra,
+        ]
+    )
+
+
+def _study_flags(tmp_path: Path, arm: str = "control") -> list[str]:
+    return [
+        "--arm",
+        arm,
+        "--seed",
+        "20261004",
+        "--out-dir",
+        str(tmp_path / "run"),
+        "--check-report",
+        str(tmp_path / "report.json"),
+    ]
+
+
+@pytest.mark.parametrize("flag", ["--arm", "--seed", "--out-dir", "--check-report"])
+def test_a_study_run_needs_every_flag(
+    tmp_path: Path, frozen: tuple, no_training: None, capsys, flag: str
+) -> None:
+    flags = _study_flags(tmp_path)
+    at = flags.index(flag)
+    del flags[at : at + 2]
+    assert _study_train(tmp_path, frozen, *flags) == 1
+    assert _refusal(capsys) == "study_flags_missing"
+    assert not (tmp_path / "run").exists()
+
+
+def test_a_study_run_takes_no_run_label(
+    tmp_path: Path, frozen: tuple, no_training: None, capsys
+) -> None:
+    flags = [*_study_flags(tmp_path), "--run-label", "clean"]
+    assert _study_train(tmp_path, frozen, *flags) == 1
+    assert _refusal(capsys) == "run_label_refused"
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [["--arm", "control"], ["--edge-policy", EDGE], ["--check-report", "report.json"]],
+)
+def test_the_phase1_study_takes_no_study_flag(
+    tmp_path: Path, frozen: tuple, no_training: None, capsys, flags: list[str]
+) -> None:
+    assert _study_train(tmp_path, frozen, *flags, study="configs/cnn_study.yaml") == 1
+    assert _refusal(capsys) == "study_flags_refused"
+
+
+def test_an_unknown_study_version_is_refused(
+    tmp_path: Path, frozen: tuple, no_training: None, capsys
+) -> None:
+    other = tmp_path / "study.yaml"
+    other.write_text("version: cnn-study-v9\n", encoding="utf-8")
+    assert _study_train(tmp_path, frozen, study=str(other)) == 1
+    assert _refusal(capsys) == "study_invalid"
+
+
+@pytest.mark.parametrize("policy", [[], ["--edge-policy", "configs/silence/probes_e1e2.yaml"]])
+def test_the_treated_arm_is_refused_without_its_edge_policy(
+    tmp_path: Path, frozen: tuple, no_training: None, capsys, policy: list[str]
+) -> None:
+    pytest.importorskip("librosa")
+    flags = [*_study_flags(tmp_path, "treated"), *policy]
+    assert _study_train(tmp_path, frozen, *flags) == 1
+    assert _refusal(capsys) == "edge_policy_invalid"
+    assert not (tmp_path / "run").exists()

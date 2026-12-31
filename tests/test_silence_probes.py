@@ -209,6 +209,41 @@ def test_a_trim_short_of_the_minimum_keeps_the_clip():
     assert result.kept_original and np.array_equal(result.waveform, wave)
 
 
+# -- subset and donor draws ------------------------------------------------------
+
+
+def draw_rows() -> list[dict[str, Any]]:
+    def row(clip_id: str, label: str, attack: str | None = None) -> dict[str, Any]:
+        found = {"clip_id": clip_id, "label": label, "official_split": "development"}
+        return {**found, "development_role": ROLE_SELECT, "speaker_id": "s", "attack_id": attack}
+
+    rows = [row(f"b{i:03d}", "bonafide") for i in range(12)]
+    return rows + [
+        row(f"{a}_{i:03d}", "spoof", a) for a in ("A01", "A02", "A03") for i in range(20)
+    ]
+
+
+def test_the_draws_are_the_ones_made_before_they_were_shared_with_training():
+    """The hashes were taken from the code before ``draw_subset_rows`` was split out."""
+
+    edge = sp.load_probe_settings(PROBES, sample_rate_hz=SR).edge
+    assert edge.seed == 20261228
+    subset = sp.draw_subset_rows(draw_rows(), spoof_per_attack=7, seed=edge.seed)
+    assert (len(subset), sp.subset_hash(subset)) == (
+        33,
+        "de7f6d5d938605a0315bdd3de35a58f29cb15b4cfb9f784eb07227d18f50d0ba",
+    )
+    short_core = [r["clip_id"] for r in subset if r["clip_id"].endswith("3")]
+    drawn = {
+        condition: sp.donor_hash(sp.draw_donor_ids(subset, short_core, edge.seed, condition))
+        for condition in ("shuffle-test", "shuffle-control")
+    }
+    assert drawn == {
+        "shuffle-test": "02bbd6c7fab9f925eb249055a1d6f32c8722739dbc07aa753c30822d333d8174",
+        "shuffle-control": "cfad7066216d1528cf0b909766de2b8d721d631d31de45b3cc3047e3d6c9839f",
+    }
+
+
 # -- pins (test 6) --------------------------------------------------------------
 
 
@@ -244,6 +279,51 @@ def test_a_bad_pins_file_is_refused(tmp_path, old, new):
     assert old in text
     path = write(tmp_path, "pins.yaml", text.replace(old, new, 1))
     refused("bundle_pins_invalid", sp.load_bundle_pins, path)
+
+
+def study_pin(**fields: Any) -> dict[str, Any]:
+    return {
+        "bundle_hash": "a" * 64,
+        "stage": "e2",
+        "family": "clean",
+        "seed": 20261004,
+        "arm": "treated",
+        "checkpoint": "shuffle_best",
+        **fields,
+    }
+
+
+def write_pin(tmp_path: Path, entry: dict[str, Any]) -> Path:
+    text = yaml.safe_dump({"version": sp.PINS_VERSION, "pins": {"b": entry}})
+    return write(tmp_path, "pins.yaml", text)
+
+
+def test_a_study_pin_names_its_arm_and_checkpoint(tmp_path):
+    pin = sp.load_bundle_pins(write_pin(tmp_path, study_pin()))["b"]
+    assert (pin.stage, pin.arm, pin.checkpoint) == ("e2", "treated", "shuffle_best")
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"arm": "control"},  # not the arm of E2
+        {"checkpoint": "best"},
+        {"arm": None},
+        {"stage": "e3"},
+        {"stage": "phase1"},  # a Phase 1 pin has neither arm nor checkpoint
+        {"epoch": 3},
+    ],
+)
+def test_a_bad_study_pin_is_refused(tmp_path, fields):
+    path = write_pin(tmp_path, study_pin(**fields))
+    refused("bundle_pins_invalid", sp.load_bundle_pins, path)
+
+
+@pytest.mark.parametrize("key", ["arm", "checkpoint"])
+def test_a_study_pin_without_arm_or_checkpoint_is_refused(tmp_path, key):
+    entry = study_pin()
+    del entry[key]
+    refused("bundle_pins_invalid", sp.load_bundle_pins, write_pin(tmp_path, entry))
 
 
 # -- output paths and reruns (tests 20, 21 and 22) -------------------------------
@@ -405,6 +485,14 @@ class Env:
         )
         return sp.ProbeInputs(**{**values, **changes})
 
+    def pin_as_study(self, name: str, **fields: Any) -> None:
+        """Pin ``name`` as an E1 or E2 bundle whose arm follows its stage."""
+
+        pins = yaml.safe_load(self.pins.read_text(encoding="utf-8"))["pins"]
+        entry = {**pins[name], "family": "augmented" if "augmented" in name else "clean"}
+        entry["arm"] = sp.PIN_ARM_OF_STAGE[fields["stage"]]
+        self.write_pins(**{name: {**entry, **fields}})
+
     def preflight(self, **changes: Any) -> sp.Preflight:
         state = changes.pop("state", CLEAN)
         return sp.preflight(
@@ -448,6 +536,44 @@ def test_a_good_setup_passes_every_check(env, no_torch):
     assert checked.select and all(r["development_role"] == ROLE_SELECT for r in checked.select)
     assert set(checked.pool_rows) == {"bonafide", "spoof"}
     assert set(checked.hashes) >= {"probes", "bundle_pins", "reservation", "catalog", "manifest"}
+
+
+STUDY_RECORD = {"arm": "control", "family": "clean", "checkpoint_role": "natural_best"}
+
+
+def study_bundle(env: Env, **record: Any) -> Path:
+    """``env``'s first bundle with a study record, pinned as the E1 clean natural-best."""
+
+    name = env.names[0]
+    env.edit_record(name, **{**STUDY_RECORD, **record})
+    env.pin_as_study(name, stage="e1", checkpoint="natural_best")
+    return env.bundles / name
+
+
+def test_a_study_bundle_that_agrees_with_its_pin_passes(env, no_torch):
+    study_bundle(env)
+    bundle = env.preflight().bundles[0]
+    assert (bundle.pin.stage, bundle.pin.arm, bundle.pin.checkpoint) == (
+        "e1",
+        "control",
+        "natural_best",
+    )
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("arm", "treated"),
+        ("family", "augmented"),
+        ("checkpoint_role", "shuffle_best"),  # the two bundles of a run, swapped
+        ("run_label", "another_run"),
+        ("arm", None),
+    ],
+)
+def test_a_study_record_that_differs_from_its_pin_is_refused(env, no_torch, key, value):
+    study_bundle(env, **{key: value})
+    error = refused("bundle_invalid", env.preflight)
+    assert error.details["detail"] == f"{key} differs from its pin"
 
 
 def test_an_unpinned_bundle_is_refused_before_anything_is_loaded(env, no_torch):
