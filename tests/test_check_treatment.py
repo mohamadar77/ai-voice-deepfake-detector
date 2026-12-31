@@ -20,7 +20,7 @@ from voice_detector import reservation as r
 from voice_detector.cli import main
 from voice_detector.crop_policy import crop_rng
 from voice_detector.exploration import TrimSettings
-from voice_detector.manifest import CodeState
+from voice_detector.manifest import CodeState, read_manifest_sqlite, write_manifest_sqlite
 
 pytest.importorskip("librosa")
 pytest.importorskip("sklearn")
@@ -297,13 +297,13 @@ def test_a_counted_run_is_shown_again_and_rerun_only_after_a_change():
 # -- the command -------------------------------------------------------------
 
 
-def reserved(*, all_attacks: bool = True) -> tuple[list[dict[str, Any]], bytes]:
+def reserved(*, all_attacks: bool = True, extra: int = 4) -> tuple[list[dict[str, Any]], bytes]:
     """The synthetic manifest with several train clips of every class, and its record."""
 
     rows = [dict(row) for row in full_manifest_rows()]
     train = {row["label"]: row for row in rows if row["official_split"] == "train"}
     attacks = [f"A0{n}" for n in range(1, 7)] if all_attacks else ["A01"]
-    for i in range(4):
+    for i in range(extra):
         rows.append({**train["bonafide"], "clip_id": f"X_B_{i}"})
         rows += [{**train["spoof"], "clip_id": f"X_{a}_{i}", "attack_id": a} for a in attacks]
     spec = r.load_reservation_spec(ROOT / "configs" / "dev_reservation.yaml")
@@ -314,6 +314,7 @@ def reserved(*, all_attacks: bool = True) -> tuple[list[dict[str, Any]], bytes]:
 
 class Env:
     def __init__(self, tmp_path: Path, **kwargs: Any) -> None:
+        tmp_path.mkdir(parents=True, exist_ok=True)
         rows, record_bytes = reserved(**kwargs)
         self.rows = rows
         self.tmp = tmp_path
@@ -494,14 +495,13 @@ def test_a_smoke_run_writes_and_shows_no_value(env):
 
 
 def test_two_runs_at_once_are_refused(env):
-    pre = env.preflight(env.inputs())
-    with ct.locked(ct.state_dir(pre.manifest_hash)):
+    with ct.locked(ct.state_dir()):
         refused("check_already_running", env.run)
     assert env.decoded == []
 
 
 def test_an_unreadable_record_stops_everything(env):
-    folder = ct.state_dir(env.preflight(env.inputs()).manifest_hash)
+    folder = ct.state_dir()
     folder.mkdir(parents=True)
     (folder / ("a" * 32 + ".json")).write_text("{")
     refused("check_record_unreadable", env.run)
@@ -509,7 +509,7 @@ def test_an_unreadable_record_stops_everything(env):
 
 
 def test_another_treatment_version_is_listed_and_does_not_count(env):
-    folder = ct.state_dir(env.preflight(env.inputs()).manifest_hash)
+    folder = ct.state_dir()
     folder.mkdir(parents=True)
     older = {
         "version": ct.ATTEMPT_VERSION,
@@ -793,9 +793,20 @@ def test_loose_settings_types_are_refused(tmp_path, key, value):
 
 
 def test_a_crashed_rerun_may_not_change_the_settings():
-    records = [record("counted", when="1"), record("started", "c2", "h2", when="2")]
+    records = [record("counted", when="1"), record("started", "c2", when="2")]
     refused("check_settings_changed", decide, records, "again", commit="c3", hashes="h3")
-    assert decide(records, "again", commit="c3", hashes="h2") is None
+    assert decide(records, "again", commit="c3") is None
+
+
+def test_after_a_counted_run_only_the_code_may_change():
+    counted = [record("counted")]
+    refused("check_settings_changed", decide, counted, "fix", commit="c2", hashes="h2")
+    refused("check_settings_changed", decide, counted, "fix", hashes="h2")
+    assert decide(counted, "the code did not follow 3.1", commit="c2") is None
+    # A second counted rerun may not return to a commit that already counted.
+    twice = [*counted, record("counted", "c2", when="2")]
+    refused("check_already_counted", decide, twice, "again", commit="c1")
+    assert decide(twice, "again", commit="c3") is None
 
 
 @pytest.mark.parametrize("target", ["manifest", "reservation", "state", "other"])
@@ -816,7 +827,7 @@ def test_a_report_path_that_would_overwrite_something_is_refused(env, target):
 
 @pytest.mark.parametrize("text", ['{"state": "counted", "result": {}}', '{"version": "che'])
 def test_a_leftover_write_that_may_hold_values_stops_everything(env, text):
-    folder = ct.state_dir(env.preflight(env.inputs()).manifest_hash)
+    folder = ct.state_dir()
     folder.mkdir(parents=True)
     (folder / f"{'a' * 32}.json.tmp").write_text(text)
     refused("check_record_unreadable", env.run)
@@ -824,7 +835,7 @@ def test_a_leftover_write_that_may_hold_values_stops_everything(env, text):
 
 
 def test_a_leftover_started_write_is_ignored(env):
-    folder = ct.state_dir(env.preflight(env.inputs()).manifest_hash)
+    folder = ct.state_dir()
     folder.mkdir(parents=True)
     (folder / f"{'a' * 32}.json.tmp").write_text('{"state": "started"}')
     assert env.run()["status"] == "counted"
@@ -837,7 +848,7 @@ def test_a_relative_state_home_is_ignored(monkeypatch, tmp_path):
 
 
 def test_an_old_private_reason_is_refused_before_any_audio(env):
-    folder = ct.state_dir(env.preflight(env.inputs()).manifest_hash)
+    folder = ct.state_dir()
     folder.mkdir(parents=True)
     old = {
         "version": ct.ATTEMPT_VERSION,
@@ -869,3 +880,212 @@ def test_the_code_state_after_scoring_is_recorded(env):
     )
     after = json.loads(env.report.read_text())["provenance"]["code_state_after_scoring"]
     assert after == {"commit": "d" * 40, "clean": False}
+
+
+# -- the same settings: every recorded input (P2-1) and older versions (P2-2) --
+
+
+FIXED = CodeState("e" * 40, (), None)
+
+
+def changed_input(env: Env, key: str, state: Any = CLEAN):
+    """A preflight whose recorded hash of ``key`` differs from the real one."""
+
+    def preflight(inputs):
+        ready = env.preflight(inputs, state)
+        ready.hashes = {**ready.hashes, key: "0" * 64}
+        return ready
+
+    return preflight
+
+
+def rerun(env: Env, preflight, reason: str = "the code did not follow 3.1", decode=None):
+    return ct.run_check(
+        env.inputs(rerun_reason=reason), preflight_fn=preflight, decode=decode or env.decode
+    )
+
+
+def test_every_recorded_input_but_the_catalog_file_is_compared(env):
+    ready = env.preflight(env.inputs())
+    assert set(ready.settings_hashes) == set(ct.COMPARED_INPUTS)
+    assert set(ready.hashes) - set(ct.COMPARED_INPUTS) == {"catalog"}
+
+
+@pytest.mark.parametrize("key", ct.COMPARED_INPUTS)
+def test_an_input_changed_after_a_counted_run_is_refused(env, key):
+    env.run()
+    # A rerun at a fixed commit stops early; its restart may not change the input.
+    env.decoded.clear()
+    with pytest.raises(Crash):
+        rerun(env, lambda inputs: env.preflight(inputs, FIXED), decode=crash_at(env, 5))
+    env.decoded.clear()
+    refused("check_settings_changed", rerun, env, changed_input(env, key, FIXED))
+    assert env.decoded == []
+
+
+@pytest.mark.parametrize("key", ct.COMPARED_INPUTS)
+def test_an_input_changed_after_an_early_stop_is_refused(env, key):
+    with pytest.raises(Crash):
+        env.run(decode=crash_at(env, 5))
+    env.decoded.clear()
+    refused("check_settings_changed", rerun, env, changed_input(env, key), "the decoder stopped")
+    assert env.decoded == []
+
+
+@pytest.mark.parametrize(
+    "field, path",
+    [
+        ("settings_path", SETTINGS),
+        ("edge_policy_path", TREATMENT),
+        ("robustness_spec_path", ROBUSTNESS),
+        ("study_config_path", STUDY),
+    ],
+)
+def test_an_edited_settings_file_changes_the_compared_hashes(env, field, path):
+    copy = env.tmp / path.name
+    copy.write_text(path.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+    before = env.preflight(env.inputs()).settings_hashes
+    assert env.preflight(env.inputs(**{field: copy})).settings_hashes != before
+
+
+def test_an_edited_reservation_changes_the_compared_hashes(env):
+    before = env.preflight(env.inputs()).settings_hashes
+    env.reservation.write_text(json.dumps(json.loads(env.reservation.read_bytes()), indent=1))
+    after = env.preflight(env.inputs()).settings_hashes
+    assert after["reservation"] != before["reservation"] and after != before
+
+
+def test_a_rebuilt_identical_catalog_keeps_the_compared_hashes(env):
+    before = env.preflight(env.inputs())
+    catalog = env.manifest_dir / "manifest.sqlite"
+    _, meta = read_manifest_sqlite(catalog)
+    moved = [{**row, "local_path": f"elsewhere/{row['clip_id']}.flac"} for row in env.rows]
+    later = {**meta, "build_utc": "2027-01-01T00:00:00+00:00", "git_commit": "f" * 40}
+    write_manifest_sqlite(list(reversed(moved)), catalog, meta=later)
+    after = env.preflight(env.inputs())
+    assert after.hashes["catalog"] != before.hashes["catalog"]
+    assert after.settings_hashes == before.settings_hashes
+
+
+def test_the_rows_hash_ignores_local_paths_and_order_but_not_values():
+    rows = [dict(row) for row in full_manifest_rows()][:4]
+    base = ct.rows_sha256({"train": rows, "select": []})
+    moved = [{**row, "local_path": "elsewhere"} for row in reversed(rows)]
+    assert ct.rows_sha256({"select": [], "train": moved}) == base
+    edited = [{**rows[0], "duration_seconds": 9.5}, *rows[1:]]
+    assert ct.rows_sha256({"train": edited, "select": []}) != base
+
+
+@pytest.mark.parametrize("state", ["started", "counted"])
+def test_a_record_with_other_input_hashes_is_refused(env, state):
+    """A record of the two-key layout cannot show the same settings: refuse, never guess."""
+
+    ready = env.preflight(env.inputs())
+    folder = ct.state_dir()
+    folder.mkdir(parents=True)
+    old = {
+        "version": ct.ATTEMPT_VERSION,
+        "run_id": "a" * 32,
+        "treatment_version": ep.EDGE_POLICY_VERSION,
+        "started_at": "2026-12-01T00:00:00+00:00",
+        "reason": None,
+        "git_commit": ready.commit,
+        "settings_sha256": {k: ready.hashes[k] for k in ("check_treatment", "edge_policy")},
+        "state": state,
+        "result": None,
+    }
+    (folder / f"{'a' * 32}.json").write_text(json.dumps(old))
+    refused("check_record_old_settings", env.run)
+    refused("check_record_old_settings", env.run, rerun_reason="again")
+    assert env.decoded == []
+
+
+def older_counted(env: Env) -> None:
+    folder = ct.state_dir()
+    folder.mkdir(parents=True)
+    older = {
+        "version": ct.ATTEMPT_VERSION,
+        "run_id": "b" * 32,
+        "treatment_version": "edge-policy-v0",
+        "started_at": "2026-12-01T00:00:00+00:00",
+        "reason": None,
+        "git_commit": "old",
+        "settings_sha256": {},
+        "state": "counted",
+        "result": {"passed": False, "failed": ["20dB"]},
+    }
+    (folder / f"{'b' * 32}.json").write_text(json.dumps(older))
+
+
+def test_a_new_treatment_version_after_a_counted_one_needs_a_reason(env):
+    older_counted(env)
+    refused("check_reason_required", env.run)
+    refused("check_reason_required", env.run, rerun_reason="   ")
+    assert env.decoded == [] and not env.report.exists()
+
+
+def test_a_new_treatment_version_with_a_reason_runs_and_reports_the_older_one(env):
+    older_counted(env)
+    assert env.run(rerun_reason="the treatment changed in v1")["status"] == "counted"
+    report = json.loads(env.report.read_text())
+    assert [(a["treatment_version"], a["state"]) for a in report["other_versions"]] == [
+        ("edge-policy-v0", "counted")
+    ]
+    assert [a["state"] for a in report["attempts"]] == ["counted"]
+    # The new version's count now stands on its own: shown again without a reason.
+    before = env.report.read_bytes()
+    env.decoded.clear()
+    assert env.run()["status"] == "counted"
+    assert env.decoded == [] and env.report.read_bytes() == before
+
+
+def test_a_changed_manifest_is_a_changed_input(env, tmp_path):
+    """Another manifest shares the one records folder: it cannot start a fresh count."""
+
+    other = Env(tmp_path / "other", extra=5)
+    assert (
+        other.preflight(other.inputs()).manifest_hash != env.preflight(env.inputs()).manifest_hash
+    )
+    env.run()
+    shown = env.report.read_bytes()
+    other.run()  # no reason: the counted run is shown again, nothing is decoded
+    assert other.decoded == [] and other.report.read_bytes() == shown
+    refused("check_settings_changed", other.run, rerun_reason="a new manifest")
+    assert other.decoded == []
+
+
+def test_a_changed_manifest_after_an_early_stop_is_refused(env, tmp_path):
+    with pytest.raises(Crash):
+        env.run(decode=crash_at(env, 5))
+    other = Env(tmp_path / "other", extra=5)
+    refused("check_settings_changed", other.run, rerun_reason="the decoder stopped")
+    assert other.decoded == []
+
+
+def test_a_folder_of_the_per_manifest_layout_is_refused(env):
+    old = ct.state_base() / ("a" * 64)
+    old.mkdir(parents=True)
+    (old / f"{'a' * 32}.json").write_text("{}")
+    refused("check_record_old_folder", env.run)
+    refused("check_record_old_folder", env.run, rerun_reason="again")
+    assert env.decoded == []
+
+
+@pytest.mark.parametrize("value", [None, 7, ["check_treatment"], {"check_treatment": 1}])
+def test_a_record_whose_hashes_are_not_a_table_is_unreadable(env, value):
+    folder = ct.state_dir()
+    folder.mkdir(parents=True)
+    bad = {
+        "version": ct.ATTEMPT_VERSION,
+        "run_id": "a" * 32,
+        "treatment_version": ep.EDGE_POLICY_VERSION,
+        "started_at": "1",
+        "reason": None,
+        "git_commit": "old",
+        "settings_sha256": value,
+        "state": "counted",
+        "result": None,
+    }
+    (folder / f"{'a' * 32}.json").write_text(json.dumps(bad))
+    refused("check_record_unreadable", env.run)
+    assert env.decoded == []
