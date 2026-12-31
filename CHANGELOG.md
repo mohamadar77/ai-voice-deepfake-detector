@@ -6,6 +6,11 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 ## Unreleased
 
+Phase 2: the protocol and settings of the ASVspoof 2021 DF transfer test are declared
+([`docs/df-transfer-protocol.md`](docs/df-transfer-protocol.md), `configs/phase2/`), with the
+host runbook in [`docs/reproduction.md`](docs/reproduction.md) section 13. No DF audio has been
+downloaded and nothing has been scored. No Phase 1 record, setting or model changed.
+
 Evaluation lifecycle ([#163](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/163),
 [#172](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/172)). Every
 evaluation-partition run is now recorded in a local ledger outside the repository.

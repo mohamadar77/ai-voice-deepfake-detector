@@ -1,0 +1,203 @@
+# Settings of the ASVspoof 2021 DF transfer test (Phase 2), pinned by eval-freeze.
+# Its rules, reading order and what each result changes: docs/df-transfer-protocol.md.
+#
+# This folder is what eval-freeze pins and what eval-score reads: pass both
+# --config configs/phase2/default.yaml and
+# --evaluation-config configs/phase2/evaluation_protocol.yaml.
+# default.yaml, robustness_spec.yaml and cnn_study.yaml beside this file are exact copies of
+# the files the v0.1.0 freeze record pins. Do not edit them. A later change to the top-level
+# files does not belong here without a new protocol.
+#
+# Audio, preprocessing, mel, silence-trim, parity and bootstrap settings equal Phase 1's.
+# The candidates are not listed here: eval-freeze takes them with --expect-candidates.
+
+version: evaluation-v2
+declared_on: "2026-12-30"
+
+# Code constants. A freeze writes the constants, not these lines; a test compares them.
+metrics_version: metrics-v1
+score_direction: higher_more_spoof
+decision_rule: "spoof if score >= threshold, compared in float64"
+
+# The first condition is the one the parity gate and the wiring check read.
+# silence_trim is a shortcut diagnostic, not a robustness claim.
+conditions: [clean, silence_trim]
+
+# The primary endpoint is the EER of this slice under clean, per model.
+primary_slice: vcc
+
+# Tags of the 533,928 DF eval trials, computed from the keys and file maps (docs/data.md).
+clip_tags:
+  sha256: b0b5e99a2a2f4244b833eea02b9fae174f19341fb59b866e13a24df8d9ded337
+  values:
+    source: [asvspoof, vcc2018, vcc2020]
+    codec:
+      - nocodec
+      - low_mp3
+      - high_mp3
+      - low_m4a
+      - high_m4a
+      - low_ogg
+      - high_ogg
+      - mp3m4a
+      - oggm4a
+    vocoder:
+      - neural_vocoder_autoregressive
+      - neural_vocoder_nonautoregressive
+      - traditional_vocoder
+      - waveform_concatenation
+      - unknown
+    # Only the 2019 attacks that a slice names.
+    attack_id: [A07, A08, A09, A10, A11, A12, A13, A14, A15, A16, A17, A18, A19]
+
+# Speaker resampling. For slices where every clip links to a source recording the report
+# adds a second interval by recording; the protocol says to read the wider one.
+bootstrap:
+  confidence_level: 0.95
+  n_resamples: 10000
+  seed: 20261015
+  resampling_unit: speaker_id
+  method: percentile
+
+dev_parity:
+  roc_auc_abs_tolerance: 1.0e-5
+  eer_abs_tolerance: 1.0e-4
+  max_abs_confusion_delta_total: 2
+
+# Run by eval-score after clean, before any report. The reference values are the pooled
+# Phase 1 evaluation EERs; the targets and the tolerance never change after a failure.
+wiring_check:
+  slice_id: la2019_nocodec
+  condition: clean
+  max_abs_eer_difference: 0.05
+  reference_eer:
+    lr_baseline: 0.2153
+    cnn_clean_seed1: 0.0745
+    cnn_clean_seed2: 0.0618
+    cnn_augmented_seed1: 0.1074
+    cnn_augmented_seed2: 0.0694
+
+candidates: []
+
+tag_slices:
+  # Primary: the only new evidence about new data
+  - slice_id: vcc
+    description: "PRIMARY on clean: VCC 2018 and VCC 2020"
+    where: {source: [vcc2018, vcc2020]}
+
+  # One source each, and the 2019 part (reuses Phase 1 evaluation recordings)
+  - slice_id: vcc2018
+    description: "VCC 2018"
+    where: {source: [vcc2018]}
+  - slice_id: vcc2020
+    description: "VCC 2020"
+    where: {source: [vcc2020]}
+  - slice_id: la2019
+    description: "2019 LA; reuses 2019 evaluation recordings"
+    where: {source: [asvspoof]}
+  - slice_id: la2019_unseen
+    description: "2019 LA unseen attacks; reuses 2019 evaluation recordings"
+    where: {source: [asvspoof]}
+    attack_ids: [A07, A08, A09, A10, A11, A12, A13, A14, A15, A17, A18]
+  - slice_id: la2019_known
+    description: "2019 LA known algorithms; reuses 2019 evaluation recordings"
+    where: {source: [asvspoof]}
+    attack_ids: [A16, A19]
+  - slice_id: la2019_nocodec
+    description: "2019 LA without codec; wiring check; reuses 2019 evaluation recordings"
+    where: {source: [asvspoof], codec: [nocodec]}
+  - slice_id: pooled
+    description: "Everything; mixed independent and reused"
+
+  # One codec, all sources. Their 2019 and VCC mixes differ: compare codecs on the VCC slices
+  - slice_id: codec_nocodec
+    description: "Codec nocodec, all sources; mixed independent and reused"
+    where: {codec: [nocodec]}
+  - slice_id: codec_low_mp3
+    description: "Codec low_mp3, all sources; mixed independent and reused"
+    where: {codec: [low_mp3]}
+  - slice_id: codec_high_mp3
+    description: "Codec high_mp3, all sources; mixed independent and reused"
+    where: {codec: [high_mp3]}
+  - slice_id: codec_low_m4a
+    description: "Codec low_m4a, all sources; mixed independent and reused"
+    where: {codec: [low_m4a]}
+  - slice_id: codec_high_m4a
+    description: "Codec high_m4a, all sources; mixed independent and reused"
+    where: {codec: [high_m4a]}
+  - slice_id: codec_low_ogg
+    description: "Codec low_ogg, all sources; mixed independent and reused"
+    where: {codec: [low_ogg]}
+  - slice_id: codec_high_ogg
+    description: "Codec high_ogg, all sources; mixed independent and reused"
+    where: {codec: [high_ogg]}
+  - slice_id: codec_mp3m4a
+    description: "Codec mp3m4a, all sources; mixed independent and reused"
+    where: {codec: [mp3m4a]}
+  - slice_id: codec_oggm4a
+    description: "Codec oggm4a, all sources; mixed independent and reused"
+    where: {codec: [oggm4a]}
+
+  # One codec, VCC only
+  - slice_id: vcc_codec_nocodec
+    description: "Codec nocodec, VCC"
+    where: {source: [vcc2018, vcc2020], codec: [nocodec]}
+  - slice_id: vcc_codec_low_mp3
+    description: "Codec low_mp3, VCC"
+    where: {source: [vcc2018, vcc2020], codec: [low_mp3]}
+  - slice_id: vcc_codec_high_mp3
+    description: "Codec high_mp3, VCC"
+    where: {source: [vcc2018, vcc2020], codec: [high_mp3]}
+  - slice_id: vcc_codec_low_m4a
+    description: "Codec low_m4a, VCC"
+    where: {source: [vcc2018, vcc2020], codec: [low_m4a]}
+  - slice_id: vcc_codec_high_m4a
+    description: "Codec high_m4a, VCC"
+    where: {source: [vcc2018, vcc2020], codec: [high_m4a]}
+  - slice_id: vcc_codec_low_ogg
+    description: "Codec low_ogg, VCC"
+    where: {source: [vcc2018, vcc2020], codec: [low_ogg]}
+  - slice_id: vcc_codec_high_ogg
+    description: "Codec high_ogg, VCC"
+    where: {source: [vcc2018, vcc2020], codec: [high_ogg]}
+  - slice_id: vcc_codec_mp3m4a
+    description: "Codec mp3m4a, VCC"
+    where: {source: [vcc2018, vcc2020], codec: [mp3m4a]}
+  - slice_id: vcc_codec_oggm4a
+    description: "Codec oggm4a, VCC"
+    where: {source: [vcc2018, vcc2020], codec: [oggm4a]}
+
+  # Fakes of one vocoder class against all real speech
+  - slice_id: vocoder_neural_vocoder_autoregressive
+    description: "Fakes of autoregressive neural vocoder, all sources; mixed independent and reused"
+    spoof_where: {vocoder: [neural_vocoder_autoregressive]}
+  - slice_id: vocoder_neural_vocoder_nonautoregressive
+    description: "Fakes of non-autoregressive neural vocoder, all sources; mixed independent and reused"
+    spoof_where: {vocoder: [neural_vocoder_nonautoregressive]}
+  - slice_id: vocoder_traditional_vocoder
+    description: "Fakes of traditional vocoder, all sources; mixed independent and reused"
+    spoof_where: {vocoder: [traditional_vocoder]}
+  - slice_id: vocoder_waveform_concatenation
+    description: "Fakes of waveform concatenation, all sources; mixed independent and reused"
+    spoof_where: {vocoder: [waveform_concatenation]}
+  - slice_id: vocoder_unknown
+    description: "Fakes of unknown vocoder, all sources; mixed independent and reused"
+    spoof_where: {vocoder: [unknown]}
+
+  # The same, VCC only. VCC has no waveform concatenation, so that slice does not exist
+  - slice_id: vcc_vocoder_neural_vocoder_autoregressive
+    description: "Fakes of autoregressive neural vocoder, VCC"
+    where: {source: [vcc2018, vcc2020]}
+    spoof_where: {vocoder: [neural_vocoder_autoregressive]}
+  - slice_id: vcc_vocoder_neural_vocoder_nonautoregressive
+    description: "Fakes of non-autoregressive neural vocoder, VCC"
+    where: {source: [vcc2018, vcc2020]}
+    spoof_where: {vocoder: [neural_vocoder_nonautoregressive]}
+  - slice_id: vcc_vocoder_traditional_vocoder
+    description: "Fakes of traditional vocoder, VCC"
+    where: {source: [vcc2018, vcc2020]}
+    spoof_where: {vocoder: [traditional_vocoder]}
+  - slice_id: vcc_vocoder_unknown
+    description: "Fakes of unknown vocoder, VCC"
+    where: {source: [vcc2018, vcc2020]}
+    spoof_where: {vocoder: [unknown]}
