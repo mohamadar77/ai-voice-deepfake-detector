@@ -41,7 +41,7 @@ ATTEMPTS_DIR_NAME = "attempts"
 ATTEMPT_VERSION = "silence-probe-attempt-v1"
 _ATTEMPT_FILE = re.compile(r"[0-9a-f]{32}\.json")
 
-# The conditions WP3a implements, in the order they run. ``treated`` is WP3b's.
+# E0's conditions, in the order they run.
 CONDITIONS = (
     "natural",
     "shuffle-control",
@@ -53,6 +53,8 @@ CONDITIONS = (
     "tone-fake",
     "add-1s",
 )
+# Added by silence-probes-v3, for the models trained after E0 (revision 2, rule C).
+TREATED_CONDITIONS = ("treated", "treated-no-fill")
 EDITED = "edited"
 SKIP_REASONS = ("short_core", "no_edges", "kept_original")
 
@@ -328,7 +330,10 @@ def load_store(out_dir: Path) -> StoredRun:
 def _load(out_dir: Path, meta: Mapping[str, Any], sha256: str) -> StoredRun:
     conditions = list(meta["conditions"])
     _require(
-        sorted(conditions) == sorted(CONDITIONS), STORE_META_NAME, "conditions are not E0's set"
+        sorted(conditions)
+        in (sorted(CONDITIONS), sorted(CONDITIONS + TREATED_CONDITIONS)),
+        STORE_META_NAME,
+        "conditions are not a declared set",
     )
     texts = {
         name: _verified(out_dir, name, meta)

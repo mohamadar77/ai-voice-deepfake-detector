@@ -1,0 +1,42 @@
+# Silence probes of the E1 and E2 models (#84, revision 2 decision 11): E0's settings
+# plus the two treated conditions. Phase 1 bundles are refused here; probes.yaml, which
+# E0's report is rebuilt with, stays as it is. Every other value equals probes.yaml.
+version: silence-probes-v3
+edge_policy: edge_policy.yaml  # the treatment ``treated`` is built from
+declared_on: "2026-12-30"
+sample_rate_hz: 16000  # the frame sizes below are in samples
+# Draws donors and room tone. Never a training run seed (configs/cnn_study.yaml):
+# a run that picked its checkpoint on these donors would then be judged on them.
+seed: 20261228
+cut:  # finer than the frozen silence_trim diagnostic, so less background stays in the core
+  top_db: 30.0
+  frame_length: 400   # 25 ms at 16 kHz
+  hop_length: 160     # 10 ms
+  min_core_seconds: 0.3  # below this a clip is left as it is
+pool:
+  min_segment_seconds: 0.25
+crossfade_seconds: 0.01  # every junction, and every loop of a short segment
+add_seconds: 1.0         # room tone prepended by the add-1s condition
+
+# --- E0 (design 5.1): read and validated by voice_detector.silence_probes -----------
+conditions: [natural, shuffle-control, shuffle-test, trim-30, trim-20, trim-40, tone-real, tone-fake, add-1s,
+             treated, treated-no-fill]
+subset: {role: select, bonafide: all, spoof_per_attack: 500}
+donors: scored_clips  # donors are clips of the subset, never the clip itself
+# The frozen silence_trim rule at three top_db values; trim-30 must equal
+# silence_trim.top_db in configs/robustness_spec.yaml.
+trims: {trim-30: 30, trim-20: 20, trim-40: 40}
+column_split: {edges: frozen_silence_trim, edge_column: any_overlap}
+# design Appendix B (M1): two or more scoring windows, the last one 90% or more edge.
+silent_last_window: {min_windows: 2, min_edge_share: 0.9}
+operating_point: {target_fpr: 0.05, condition: natural}
+# 10,000 as in evaluation_protocol.yaml and data_exploration.yaml: 2.5% tails of a
+# percentile interval need thousands of resamples to be stable.
+bootstrap:
+  unit: speaker
+  n_resamples: 10000
+  confidence_level: 0.95
+  seed: 20261228  # the probe seed
+readings:  # design 5.1, as fractions of EER
+  large: {pooled: 0.03, pooled_lower: 0.01, attack: 0.05, attack_lower: 0.02}
+  small: {pooled_upper: 0.02, attack: 0.03}

@@ -1,0 +1,17 @@
+# The training treatment I2'' (design 4.2, #84): every treated window has a drawn,
+# label-blind share of room tone. It holds no seed: training draws from the run
+# seed and the probe from the probe seed. Any change to the rule needs a new
+# version, which WP4 records with the model.
+version: edge-policy-v1
+declared_on: "2026-12-30"
+sample_rate_hz: 16000
+cut:  # as in probes.yaml, so one room-tone pool serves the probes and the treatment
+  top_db: 30.0
+  frame_length: 400
+  hop_length: 160
+  min_core_seconds: 0.3
+pool:
+  min_segment_seconds: 0.25
+crossfade_seconds: 0.01
+window_seconds: 4.0          # the CNN's window (configs/cnn_study.yaml)
+max_non_speech_share: 0.65   # s ~ U[0, 0.65]

@@ -6,6 +6,12 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 ## Unreleased
 
+Silence-robust training, work package 3b ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)):
+the training treatment (`edge-policy-v1`), the new `check-treatment` command, which computes
+the design 6.1 manipulation check and counts one run, and the `treated` and `treated-no-fill`
+probe conditions (`silence-probes-v3`, not for Phase 1 bundles). No training or scoring
+changes, and nothing has run on real audio. `configs/silence/probes.yaml` is unchanged.
+
 Phase 2: the protocol and settings of the ASVspoof 2021 DF transfer test are declared
 ([`docs/df-transfer-protocol.md`](docs/df-transfer-protocol.md), `configs/phase2/`), with the
 host runbook in [`docs/reproduction.md`](docs/reproduction.md) section 13. No DF audio has been

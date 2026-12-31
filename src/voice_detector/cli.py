@@ -2470,6 +2470,32 @@ def _probe_dev(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_treatment(args: argparse.Namespace) -> int:
+    """The design 6.1 check of the treated windows (#84); the body is in check_treatment."""
+
+    from voice_detector.check_treatment import CheckInputs, check_only, run_check
+    from voice_detector.silence_probes import ProbeRefused
+
+    inputs = CheckInputs(
+        settings_path=args.settings,
+        edge_policy_path=args.edge_policy,
+        manifest_dir=args.manifest_dir,
+        reservation_path=args.reservation,
+        report_path=args.report,
+        rerun_reason=args.rerun_reason,
+        max_clips=args.max_clips,
+    )
+    try:
+        if args.check:
+            result = check_only(inputs)
+        else:
+            result = run_check(inputs, progress=lambda line: print(line, file=sys.stderr))
+    except ProbeRefused as refusal:
+        return _refuse(refusal.reason, **refusal.details)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def _build_df_manifest(args: argparse.Namespace) -> int:
     """The ASVspoof 2021 DF transfer manifest; the checks and the build are in df_manifest."""
 
@@ -3190,6 +3216,39 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="smoke only: the first N clips of each group; the report is marked smoke",
     )
+    treatment = subparsers.add_parser(
+        "check-treatment",
+        help="check the treated training windows against design 6.1; one run counts (#84)",
+    )
+    treatment.add_argument(
+        "--settings", type=Path, required=True, help="configs/silence/check_treatment.yaml"
+    )
+    treatment.add_argument(
+        "--edge-policy", type=Path, required=True, help="configs/silence/edge_policy.yaml"
+    )
+    treatment.add_argument("--manifest-dir", type=Path, required=True, help="holds manifest.sqlite")
+    treatment.add_argument(
+        "--reservation", type=Path, required=True, help="reports/dev_reservation_frozen.json"
+    )
+    treatment.add_argument(
+        "--report", type=Path, required=True, help="git-ignored or outside the repository"
+    )
+    treatment.add_argument(
+        "--check",
+        action="store_true",
+        help="verify settings, rows and every checksum; read no samples and write nothing",
+    )
+    treatment.add_argument(
+        "--rerun-reason",
+        default=None,
+        help="why a run starts again after one that stopped early, or after a counted run",
+    )
+    treatment.add_argument(
+        "--max-clips",
+        type=int,
+        default=None,
+        help="smoke only: the first N clips of each group; writes and shows no value",
+    )
     df_build = subparsers.add_parser(
         "build-df-manifest",
         help="build the ASVspoof 2021 DF transfer manifest, or check its text files only",
@@ -3366,6 +3425,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "probe-dev":
         return _probe_dev(args)
+    if args.command == "check-treatment":
+        return _check_treatment(args)
     if args.command == "build-df-manifest":
         return _build_df_manifest(args)
     if args.command == "serve":
