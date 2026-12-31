@@ -33,10 +33,11 @@ import socket
 import sqlite3
 import subprocess
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from voice_detector.edge_policy import (
@@ -88,8 +89,11 @@ REPORT_VERSION = "silence-probe-report-v2"
 TRIM_CONDITIONS = ("trim-30", "trim-20", "trim-40")
 # The trim the published silence_trim diagnostic used; it must equal the frozen rule.
 FROZEN_TRIM = "trim-30"
-PIN_STAGES = ("phase1",)
+# A stage fixes the arm: E1 is the control arm, E2 the treated one (design 5.3).
+PIN_ARM_OF_STAGE = {"e1": "control", "e2": "treated"}
+PIN_STAGES = ("phase1", *PIN_ARM_OF_STAGE)
 PIN_FAMILIES = ("clean", "augmented")
+PIN_CHECKPOINTS = ("natural_best", "shuffle_best")
 # The donor draw needs two donors in every group, and a short core never donates.
 MIN_SMOKE_CLIPS = 3
 
@@ -531,7 +535,8 @@ def edges_left_out(window_scores: Any, column_scores: Any, mask: Any) -> LeftOut
 class BundlePin:
     """The hash a bundle directory must have, and what it is.
 
-    WP4 adds arm and checkpoint fields; until then a pin has exactly these.
+    ``arm`` and ``checkpoint`` are None for a Phase 1 bundle and set for an E1 or
+    E2 one, whose run record must say the same.
     """
 
     name: str
@@ -539,9 +544,12 @@ class BundlePin:
     stage: str
     family: str
     seed: int
+    arm: str | None = None
+    checkpoint: str | None = None
 
 
 _PIN_KEYS = ("bundle_hash", "stage", "family", "seed")
+_STUDY_PIN_KEYS = (*_PIN_KEYS, "arm", "checkpoint")
 
 
 def load_bundle_pins(path: Path) -> dict[str, BundlePin]:
@@ -561,9 +569,12 @@ def load_bundle_pins(path: Path) -> dict[str, BundlePin]:
         raise ProbeRefused("bundle_pins_invalid", detail="pins must be a non-empty mapping")
     pins: dict[str, BundlePin] = {}
     for name, entry in raw["pins"].items():
-        if not isinstance(entry, dict) or set(entry) != set(_PIN_KEYS):
+        if not isinstance(entry, dict):
+            raise ProbeRefused("bundle_pins_invalid", pin=str(name), detail="not a mapping")
+        keys = _STUDY_PIN_KEYS if entry.get("stage") in PIN_ARM_OF_STAGE else _PIN_KEYS
+        if set(entry) != set(keys):
             raise ProbeRefused(
-                "bundle_pins_invalid", pin=str(name), detail=f"needs exactly {list(_PIN_KEYS)}"
+                "bundle_pins_invalid", pin=str(name), detail=f"needs exactly {list(keys)}"
             )
         digest = entry["bundle_hash"]
         if not (
@@ -580,8 +591,23 @@ def load_bundle_pins(path: Path) -> dict[str, BundlePin]:
             raise ProbeRefused(
                 "bundle_pins_invalid", pin=str(name), detail="seed must be an integer"
             )
+        if entry["stage"] in PIN_ARM_OF_STAGE:
+            if entry["arm"] != PIN_ARM_OF_STAGE[entry["stage"]]:
+                raise ProbeRefused(
+                    "bundle_pins_invalid", pin=str(name), detail="the arm does not match the stage"
+                )
+            if entry["checkpoint"] not in PIN_CHECKPOINTS:
+                raise ProbeRefused(
+                    "bundle_pins_invalid", pin=str(name), detail="unknown checkpoint"
+                )
         pins[str(name)] = BundlePin(
-            str(name), digest, entry["stage"], entry["family"], entry["seed"]
+            str(name),
+            digest,
+            entry["stage"],
+            entry["family"],
+            entry["seed"],
+            entry.get("arm"),
+            entry.get("checkpoint"),
         )
     if len({pin.bundle_hash for pin in pins.values()}) != len(pins):
         raise ProbeRefused("bundle_pins_invalid", detail="two pins share a hash")
@@ -957,6 +983,26 @@ def check_metric_totals(metrics: Mapping[str, Any], bundle: str) -> None:
             )
 
 
+def check_study_record(record: Mapping[str, Any], pin: BundlePin) -> None:
+    """An E1 or E2 bundle's run record says what its pin says.
+
+    The hash alone cannot tell a natural-best bundle pinned under the
+    shuffle-best name from the right one.
+    """
+
+    for key, pinned in (
+        ("arm", pin.arm),
+        ("family", pin.family),
+        ("checkpoint_role", pin.checkpoint),
+        ("seed", pin.seed),
+        ("run_label", pin.name),
+    ):
+        if record.get(key) != pinned:
+            raise ProbeRefused(
+                "bundle_invalid", bundle=pin.name, detail=f"{key} differs from its pin"
+            )
+
+
 def check_bundles(
     bundle_dirs: Sequence[Path],
     pins: Mapping[str, BundlePin],
@@ -1030,6 +1076,8 @@ def check_bundles(
             )
         if descriptor.seed != pin.seed:
             raise ProbeRefused("bundle_invalid", bundle=name, detail="seed differs from its pin")
+        if pin.stage in PIN_ARM_OF_STAGE:
+            check_study_record(descriptor.run_record, pin)
         try:
             check_mel_matches_study(descriptor, study_config)
         except ScoringPreflightError as exc:
@@ -1515,10 +1563,23 @@ def clip_group(row: Mapping[str, Any]) -> str:
 def draw_subset(
     rows: Sequence[Mapping[str, Any]], settings: ProbeSettings, *, all_spoof: bool = False
 ) -> list[Mapping[str, Any]]:
+    """The probe subset: :func:`draw_subset_rows` with the probe settings' numbers."""
+
+    return draw_subset_rows(
+        rows,
+        spoof_per_attack=settings.spoof_per_attack,
+        seed=settings.edge.seed,
+        all_spoof=all_spoof,
+    )
+
+
+def draw_subset_rows(
+    rows: Sequence[Mapping[str, Any]], *, spoof_per_attack: int, seed: int, all_spoof: bool = False
+) -> list[Mapping[str, Any]]:
     """Every bona fide clip and ``spoof_per_attack`` clips of each attack, sorted by ID.
 
-    Each attack's draw comes from the probe seed and the attack alone, over its
-    clips sorted by ID, so neither row order nor the other attacks change it.
+    Each attack's draw comes from ``seed`` and the attack alone, over its clips
+    sorted by ID, so neither row order nor the other attacks change it.
     ``all_spoof`` takes every spoof clip (the declared rescoring of design 5.1).
     """
 
@@ -1537,15 +1598,15 @@ def draw_subset(
         if all_spoof:
             chosen += members
             continue
-        if len(members) < settings.spoof_per_attack:
+        if len(members) < spoof_per_attack:
             raise ProbeRefused(
                 "subset_invalid",
                 attack=attack,
                 available=len(members),
-                declared=settings.spoof_per_attack,
+                declared=spoof_per_attack,
             )
-        rng = np.random.default_rng(derive_clip_seed(f"subset|{attack}", settings.edge.seed))
-        picks = rng.choice(len(members), size=settings.spoof_per_attack, replace=False)
+        rng = np.random.default_rng(derive_clip_seed(f"subset|{attack}", seed))
+        picks = rng.choice(len(members), size=spoof_per_attack, replace=False)
         chosen += [members[i] for i in sorted(picks)]
     return sorted(chosen, key=lambda r: str(r["clip_id"]))
 
@@ -1615,20 +1676,31 @@ def draw_donors(
     settings: ProbeSettings,
     condition: str,
 ) -> dict[str, str]:
+    """Each clip's donor for one shuffle condition, drawn with the probe seed."""
+
+    short_core = [clip_id for clip_id, fact in facts.items() if fact.short_core]
+    return draw_donor_ids(rows, short_core, settings.edge.seed, condition)
+
+
+def draw_donor_ids(
+    rows: Sequence[Mapping[str, Any]], short_core: Collection[str], seed: int, condition: str
+) -> dict[str, str]:
     """Each clip's donor for one shuffle condition, from ``clip_rng`` alone.
 
     ``shuffle-control`` takes a clip of the same group; ``shuffle-test`` a bona
-    fide or a spoof clip with even odds, whatever the clip is. Clips whose probe
-    cut leaves a short core never donate. No label, model or order is an input.
+    fide or a spoof clip with even odds, whatever the clip is. ``short_core`` names
+    the clips whose cut leaves a short core: they never donate. No label, model or
+    order is an input.
     """
 
     from voice_detector.edge_policy import DonorIndex, clip_rng
 
-    index = DonorIndex(rows, short_core=[c for c, f in facts.items() if f.short_core])
+    index = DonorIndex(rows, short_core=short_core)
     pick = {"shuffle-control": index.same_group, "shuffle-test": index.label_blind}[condition]
+    seeded = SimpleNamespace(seed=seed)  # clip_rng reads nothing but the seed
     return {
         str(row["clip_id"]): pick(
-            str(row["clip_id"]), clip_rng(settings.edge, condition, str(row["clip_id"]))
+            str(row["clip_id"]), clip_rng(seeded, condition, str(row["clip_id"]))
         )
         for row in sorted(rows, key=lambda r: str(r["clip_id"]))
     }

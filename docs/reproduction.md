@@ -209,6 +209,98 @@ bundle hashes (e.g. `999bd10a…` for `cnn_augmented_seed1`), are **not** claime
 verified; to reproduce the reported numbers exactly, use the archived bundles
 (section 12).
 
+### E1 and E2 training runs (#84; not to be run yet)
+
+**Nothing here is authorised.** Each host step, `check-treatment` and each stage below
+included, needs the owner's own yes. What a run does and refuses is in
+[`pipeline.md`](pipeline.md).
+
+Before the first run:
+
+- `check-treatment` must have **passed on the host**, on the settings and **at the commit**
+  that will train. Its report is an input of every run, control arm included.
+- Use a separate checkout of the merged commit, with its own `artifacts/`. **Do not move it
+  to another commit** and keep its tracked files clean until the last training run has
+  ended: a run refuses a report of another commit, and a counted check is shown again, not
+  scored again. Probes or comparisons that need newer code run from another checkout.
+- Do not train E1 or E2 while DF scoring runs on the host.
+- The programme's limits: **14 runs, 36 device-hours and 12 hours per run**. They are not
+  enforced in code. A failed run (`run_started.json`, no `result/`) counts. The estimate of
+  about 24 hours for the ten runs below comes from Phase 1 epoch times; with the slowest
+  Phase 1 augmented epoch it is about 35.5 hours, E3 included. Recompute after the first
+  E1 run, from `train_seconds`, `natural_eval_seconds` and `shuffle_eval_seconds`.
+
+```bash
+uv run voice-detector check-treatment \
+  --settings configs/silence/check_treatment.yaml \
+  --edge-policy configs/silence/edge_policy.yaml \
+  --manifest-dir artifacts/manifest \
+  --reservation reports/dev_reservation_frozen.json \
+  --report artifacts/check_treatment_report.json
+```
+
+Define this once. Run one command at a time, in `tmux` or another session that survives a
+disconnect. An output folder is used once: after a failed run, choose a new one.
+
+```bash
+study() {
+  uv run voice-detector train-cnn \
+    --study-config configs/silence/cnn_study_e1e2.yaml \
+    --check-report artifacts/check_treatment_report.json "$@"
+}
+treated=(--arm treated --edge-policy configs/silence/edge_policy.yaml)
+```
+
+**The runs go in three stages, with a stop after each.** The stop rules were recorded before
+any run (#84); do not start a stage until the reading before it is recorded and the owner has
+said yes.
+
+**Stage 1: the control, clean.**
+
+```bash
+study --arm control --seed 20261004 --out-dir artifacts/silence_runs/control_clean_20261004
+study --arm control --seed 20261005 --out-dir artifacts/silence_runs/control_clean_20261005
+```
+
+Stop. Probe these bundles (the comparison work, WP3c, must be merged first, and their pins
+need their own yes), then:
+
+| Reading of E1 | Next |
+| --- | --- |
+| "Small" reliance at natural-best | Stop: the crop fix was enough |
+| `select` EER above 5% at natural-best | Stop: the control is broken; find out why |
+| "Small" at shuffle-best in both seeds, not at natural-best | Stop before E2: the epoch rule was enough |
+| The same in one seed only | Tell the owner before E2 |
+
+**Stage 2: the treatment, clean.**
+
+```bash
+study "${treated[@]}" --seed 20261004 --out-dir artifacts/silence_runs/treated_clean_20261004
+study "${treated[@]}" --seed 20261005 --out-dir artifacts/silence_runs/treated_clean_20261005
+```
+
+Stop. Compare E2 with E1 at shuffle-best, then:
+
+| Reading of E2 | Next |
+| --- | --- |
+| The primary comparison and every guard rail pass in both seeds | Stage 3 |
+| Pooled `select` EER above 10%, or any attack above 20% | Stop: collapse |
+| Pooled above 5% up to 10%, or an attack above 10% up to 20% | The owner decides |
+| The comparison or another guard rail fails in either seed | No new settings and no retry; at most one E3 variant |
+
+**Stage 3, only after a pass: the augmented pairs and the third seed.**
+
+```bash
+study --arm control --seed 20261004 --augmented --out-dir artifacts/silence_runs/control_augmented_20261004
+study "${treated[@]}" --seed 20261004 --augmented --out-dir artifacts/silence_runs/treated_augmented_20261004
+study --arm control --seed 20261005 --augmented --out-dir artifacts/silence_runs/control_augmented_20261005
+study "${treated[@]}" --seed 20261005 --augmented --out-dir artifacts/silence_runs/treated_augmented_20261005
+study --arm control --seed 20261006 --out-dir artifacts/silence_runs/control_clean_20261006
+study "${treated[@]}" --seed 20261006 --out-dir artifacts/silence_runs/treated_clean_20261006
+```
+
+E3 is not part of this command; it needs its own work.
+
 ### Silence probes of the CNNs (E0, optional)
 
 [#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84) asks how much

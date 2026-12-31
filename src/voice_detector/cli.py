@@ -2116,15 +2116,44 @@ def _train_cnn(
     frozen_record_path: Path,
     out_dir: Path | None,
     seed: int | None,
-    run_label: str,
+    run_label: str | None,
     robustness_config_path: Path | None = None,
+    arm: str | None = None,
+    edge_policy_path: Path | None = None,
+    check_report_path: Path | None = None,
 ) -> int:
-    """Train the compact log-Mel CNN (#33).
+    """Train the compact log-Mel CNN (#33), or one E1 or E2 study run (#84).
 
-    Lazy imports keep cli.py importable without torch.
+    The study file's version says which. Lazy imports keep cli.py importable
+    without torch.
     """
 
     import yaml
+
+    from voice_detector.silence_store import ProbeRefused
+    from voice_detector.training_study import STUDY_VERSION, study_version
+
+    try:
+        is_study = study_version(study_config_path) == STUDY_VERSION
+    except ProbeRefused as refusal:
+        return _refuse(refusal.reason, **refusal.details)
+    study_flags = {"--arm": arm, "--edge-policy": edge_policy_path,
+                   "--check-report": check_report_path}
+    if is_study:
+        needed = {"--arm": arm, "--seed": seed, "--out-dir": out_dir,
+                  "--check-report": check_report_path}
+        if missing := [flag for flag, value in needed.items() if value is None]:
+            return _refuse("study_flags_missing", missing=missing)
+        if run_label is not None:
+            return _refuse("run_label_refused", hint="a study run names its own bundles")
+    elif given := [flag for flag, value in study_flags.items() if value is not None]:
+        return _refuse(
+            "study_flags_refused",
+            flags=given,
+            hint="they belong to a cnn-study-v2 --study-config",
+        )
+    if run_label is None:
+        run_label = "clean"
 
     config = load_config(config_path)
     if manifest_dir is None:
@@ -2188,6 +2217,25 @@ def _train_cnn(
             hint="choose an --out-dir whose parent folder can be written to",
         )
 
+    train_rows = [r for r in rows if r["official_split"] == "train"]
+    dev_rows = [r for r in rows if r["official_split"] == "development"]
+
+    if is_study:
+        return _train_study_cnn(
+            study_config_path,
+            rows,
+            train_rows,
+            dev_rows,
+            frozen_record,
+            record_bytes,
+            arm=arm,
+            seed=seed,
+            out_dir=out_dir,
+            edge_policy_path=edge_policy_path,
+            check_report_path=check_report_path,
+            robustness_config_path=robustness_config_path,
+        )
+
     # Imported only now so every refusal above works without torch.
     from voice_detector.cnn_train import train_and_save_cnn
 
@@ -2198,9 +2246,6 @@ def _train_cnn(
         robustness_raw = yaml.safe_load(
             Path(robustness_config_path).read_text(encoding="utf-8")
         )
-
-    train_rows = [r for r in rows if r["official_split"] == "train"]
-    dev_rows = [r for r in rows if r["official_split"] == "development"]
 
     run_record, outputs = train_and_save_cnn(
         train_rows, dev_rows, frozen_record, study_raw,
@@ -2228,6 +2273,76 @@ def _train_cnn(
                 },
                 "outputs": {k: str(v) for k, v in outputs.items()},
                 "total_seconds": run_record["total_seconds"],
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _train_study_cnn(
+    study_path: Path,
+    rows: list[dict[str, Any]],
+    train_rows: list[dict[str, Any]],
+    dev_rows: list[dict[str, Any]],
+    frozen_record: Mapping[str, Any],
+    record_bytes: bytes,
+    *,
+    arm: str,
+    seed: int,
+    out_dir: Path,
+    edge_policy_path: Path | None,
+    check_report_path: Path,
+    robustness_config_path: Path | None,
+) -> int:
+    """One E1 or E2 run: the gates, which need no torch, then the training."""
+
+    import yaml
+
+    from voice_detector.silence_store import ProbeRefused
+    from voice_detector.training_study import preflight, select_rows_of
+
+    record_sha256 = hashlib.sha256(record_bytes).hexdigest()
+    try:
+        run = preflight(
+            study_path,
+            arm=arm,
+            seed=seed,
+            augmented=robustness_config_path is not None,
+            edge_policy_path=edge_policy_path,
+            robustness_path=robustness_config_path,
+            check_report_path=check_report_path,
+            out_dir=out_dir,
+            select_rows=select_rows_of(dev_rows, frozen_record),
+            reservation_sha256=record_sha256,
+        )
+        from voice_detector.cnn_train import train_study_cnn
+
+        robustness_raw = None
+        if robustness_config_path is not None:
+            robustness_raw = yaml.safe_load(robustness_config_path.read_text(encoding="utf-8"))
+        study_run, outputs = train_study_cnn(
+            run, train_rows, dev_rows, frozen_record,
+            robustness_config=robustness_raw,
+            manifest_hash=compute_manifest_hash(rows),
+            reservation_record_sha256=record_sha256,
+            environment=_training_environment(),
+        )
+    except ProbeRefused as refusal:
+        return _refuse(refusal.reason, **refusal.details)
+
+    print(
+        json.dumps(
+            {
+                "status": "trained",
+                "arm": run.arm,
+                "family": run.family,
+                "seed": run.seed,
+                "selection": study_run["selection"],
+                "bundles": study_run["bundles"],
+                "outputs": {k: str(v) for k, v in outputs.items()},
+                "total_seconds": study_run["total_seconds"],
             },
             indent=2,
             sort_keys=True,
@@ -2878,8 +2993,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     train_cnn.add_argument(
         "--run-label",
-        default="clean",
-        help="label for this run (default: clean)",
+        default=None,
+        help="label for this run (default: clean); refused for a study run",
+    )
+    train_cnn.add_argument(
+        "--arm",
+        choices=("control", "treated"),
+        default=None,
+        help="study run only: E1 (control) or E2 (treated)",
+    )
+    train_cnn.add_argument(
+        "--edge-policy",
+        type=Path,
+        default=None,
+        help="study run, treated arm: the edge policy file the study declares",
+    )
+    train_cnn.add_argument(
+        "--check-report",
+        type=Path,
+        default=None,
+        help="study run: the passed check-treatment report for these settings",
     )
     train_cnn.add_argument(
         "--augmented",
@@ -3366,6 +3499,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.seed,
             args.run_label,
             robustness_config_path=args.robustness_config if args.augmented else None,
+            arm=args.arm,
+            edge_policy_path=args.edge_policy,
+            check_report_path=args.check_report,
         )
     if args.command == "eval-freeze":
         return _eval_freeze(

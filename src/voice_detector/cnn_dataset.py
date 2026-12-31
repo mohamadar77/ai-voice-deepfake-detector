@@ -19,7 +19,7 @@ import torch
 import torchaudio
 from torch.utils.data import Dataset
 
-from voice_detector.crop_policy import crop_rng
+from voice_detector.crop_policy import MAX_WINDOW_SHORTFALL, crop_rng
 from voice_detector.manifest import resolve_local_path
 from voice_detector.preprocessing import AudioConfig, load_waveform, window_spans
 
@@ -123,6 +123,18 @@ def _random_crop(waveform: np.ndarray, target_len: int, rng: np.random.Generator
     return waveform[start : start + target_len]
 
 
+def _fit_window(waveform: np.ndarray, target_len: int, clip_id: str) -> tuple[np.ndarray, bool]:
+    """A finished window at exactly ``target_len``, and whether it had to be changed."""
+
+    if waveform.size == target_len:
+        return waveform, False
+    if target_len - waveform.size > MAX_WINDOW_SHORTFALL:
+        raise ValueError(
+            f"clip {clip_id!r}: augmentation returned {waveform.size} of {target_len} samples"
+        )
+    return repeat_pad(waveform, target_len), True
+
+
 class MelDataset(Dataset):
     """Per-clip dataset: one log-Mel spectrogram per clip.
 
@@ -132,6 +144,10 @@ class MelDataset(Dataset):
     With ``training=False`` only the first ``window_seconds`` of each clip is used;
     it is not a scoring path. Use ``EvalWindowDataset`` for option-D deterministic
     windows.
+
+    ``window_fn(waveform, clip_id, epoch) -> (window, short_core)`` replaces the crop
+    in training (the treated arm, #84). Augmentation then runs on the window it made,
+    not on the clip, and each item also says ``short_core`` and ``length_fixed``.
     """
 
     def __init__(
@@ -144,7 +160,10 @@ class MelDataset(Dataset):
         mean: torch.Tensor | None = None,
         std: torch.Tensor | None = None,
         augment_fn: Callable[[np.ndarray, str], np.ndarray] | None = None,
+        window_fn: Callable[[np.ndarray, str, int], tuple[np.ndarray, bool]] | None = None,
     ) -> None:
+        if window_fn is not None and not training:
+            raise ValueError("window_fn makes training windows; it needs training=True")
         self.rows = list(rows)
         self.mel_spec = mel_spec
         self.training = training
@@ -157,6 +176,7 @@ class MelDataset(Dataset):
         self.mean = mean
         self.std = std
         self.augment_fn = augment_fn
+        self.window_fn = window_fn
         self.epoch = 0
 
     def set_epoch(self, epoch: int) -> None:
@@ -182,13 +202,18 @@ class MelDataset(Dataset):
             raise ValueError(f"clip {clip_id!r} has no local_path")
 
         waveform = load_waveform(resolve_local_path(local_path), self._audio_config)
-
-        if self.training and self.augment_fn is not None:
-            waveform = self.augment_fn(waveform, clip_id)
-
         target_len = self.mel_spec.window_samples
+        extra: dict[str, Any] = {}
 
-        if self.training:
+        if self.window_fn is not None:
+            segment, short_core = self.window_fn(waveform, clip_id, self.epoch)
+            if self.augment_fn is not None:
+                segment = self.augment_fn(segment, clip_id)
+            segment, length_fixed = _fit_window(segment, target_len, clip_id)
+            extra = {"short_core": short_core, "length_fixed": length_fixed}
+        elif self.training:
+            if self.augment_fn is not None:
+                waveform = self.augment_fn(waveform, clip_id)
             rng = crop_rng(self.seed, clip_id, self.epoch)
             segment = _random_crop(waveform, target_len, rng)
         else:
@@ -205,6 +230,7 @@ class MelDataset(Dataset):
             "spectrogram": log_mel.unsqueeze(0),  # (1, n_mels, n_frames)
             "label": label,
             "clip_id": clip_id,
+            **extra,
         }
 
 
@@ -213,7 +239,8 @@ class EvalWindowDataset(Dataset):
 
     Each item is one option-D window of one clip, repeat-padded to
     window_samples if needed. Window scores are aggregated to clip scores
-    downstream.
+    downstream. ``load(row)`` supplies the waveforms instead of the rows' files,
+    for audio that was edited in memory.
     """
 
     def __init__(
@@ -223,6 +250,7 @@ class EvalWindowDataset(Dataset):
         *,
         mean: torch.Tensor | None = None,
         std: torch.Tensor | None = None,
+        load: Callable[[Mapping[str, Any]], np.ndarray] | None = None,
     ) -> None:
         self.mel_spec = mel_spec
         self._mel_transform = mel_spec.transform()
@@ -234,11 +262,16 @@ class EvalWindowDataset(Dataset):
         self.std = std
 
         self._items: list[tuple[str, int, int, int, str]] = []
+        self._waveform_cache: dict[str, np.ndarray] = {}
         for row in rows:
             clip_id = str(row["clip_id"])
             label = LABEL_MAP[str(row["label"])]
-            local_path = str(row.get("local_path", ""))
-            waveform = load_waveform(resolve_local_path(local_path), self._audio_config)
+            if load is None:
+                local_path = str(row.get("local_path", ""))
+                waveform = load_waveform(resolve_local_path(local_path), self._audio_config)
+            else:  # cached now under the clip ID, so no file is ever read for it
+                local_path = clip_id
+                waveform = self._waveform_cache[local_path] = load(row)
             spans = window_spans(
                 waveform.size,
                 window_samples=mel_spec.window_samples,
@@ -246,8 +279,6 @@ class EvalWindowDataset(Dataset):
             )
             for start, stop in spans:
                 self._items.append((clip_id, label, start, stop, local_path))
-
-        self._waveform_cache: dict[str, np.ndarray] = {}
 
     def __len__(self) -> int:
         return len(self._items)
@@ -278,10 +309,12 @@ def compute_norm_stats(
     *,
     max_clips: int = 2000,
     seed: int = 20261004,
+    window_fn: Callable[[np.ndarray, str, int], tuple[np.ndarray, bool]] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute per-channel mean and std from a subset of training clips.
 
-    Returns (mean, std) tensors of shape (n_mels,).
+    Each clip gives its first window, or with ``window_fn`` its training window of
+    epoch 0, without augmentation. Returns (mean, std) tensors of shape (n_mels,).
     """
 
     rng = np.random.default_rng(seed)
@@ -302,7 +335,10 @@ def compute_norm_stats(
         if not local_path:
             continue
         waveform = load_waveform(resolve_local_path(local_path), audio_config)
-        segment = _repeat_pad(waveform, mel_spec.window_samples)
+        if window_fn is None:
+            segment = _repeat_pad(waveform, mel_spec.window_samples)
+        else:
+            segment, _ = window_fn(waveform, str(row["clip_id"]), 0)
         tensor = torch.from_numpy(segment)
         mel = mel_transform(tensor)
         log_mel = torch.log(mel.clamp(min=1e-9)).to(torch.float64)
