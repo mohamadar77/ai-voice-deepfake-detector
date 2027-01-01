@@ -182,6 +182,28 @@ No model, threshold, frozen record or published result changed.
 
 ### Fixed
 
+- `voice-detector serve` imported the development reservation code, which serving must
+  not load; `voice_detector.cli` now imports it only in the commands that use it
+  ([#147](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/147)).
+- `voice-detector smoke` skipped its import check, because a second function of the same
+  name replaced it, so it reported `ok` with a package missing. It again imports and
+  lists all nine required packages, and refuses with `required_import_failed` (exit 1)
+  when one cannot be loaded. Run records keep their dependency versions unchanged
+  ([#152](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/152)).
+- A float WAV with NaN or inf samples got 422 `unscorable_audio` at 16 kHz but 400
+  "could not be read" at any other rate. It now gets 422 at every accepted rate, as do
+  float values that the shared decoder turns into inf. Valid audio decodes exactly as
+  before ([#146](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/146)).
+- A full upload spool (`/tmp`) answered 500 `internal_error`; it now answers 503
+  `server_busy` and closes the connection. The API container's `/tmp` tmpfs grows from
+  256 MiB to 384 MiB, enough for `limit_concurrency` uploads of the maximum size at once,
+  and a test checks that the limits fit
+  ([#144](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/144)).
+- Connections that never sent a request could hold uvicorn's 16 connection slots until
+  they closed, so `/health` answered 503. The API now closes a connection that, while no
+  request is being handled, sends nothing for 5 s, or has not completed its request
+  headers 5 s after their first byte (at most about 10 s in all)
+  ([#143](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/143)).
 - The upload size cap and deadline applied only to the exact path `/predict`; the
   router also accepted `/predict%0A`. They now apply to every request.
 - A rejected or failed upload stayed in memory after the response until garbage

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import gc
+import json
 import time
 import tracemalloc
 from collections.abc import Iterator
@@ -249,19 +250,57 @@ def test_an_unmapped_exception_is_a_typed_500_with_the_usual_headers(
     assert "secret detail" not in caplog.text and "clip.wav" not in caplog.text
 
 
-def test_a_full_temp_disk_during_an_upload_is_a_typed_500_that_closes_the_connection(
+def _body(exchange: _Exchange) -> bytes:
+    bodies = (m for m in exchange.messages if m["type"] == "http.response.body")
+    return b"".join(m.get("body", b"") for m in bodies)
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT])
+@pytest.mark.parametrize("method", ["write", "seek"])
+def test_a_full_temp_disk_during_an_upload_is_a_busy_503_that_closes_the_connection(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, code: int, method: str
+):
+    # #144: spooling happens before the scoring queue, so a full /tmp is a capacity
+    # limit like a full queue, not a server fault. ``seek`` is where a buffered
+    # spool flushes at the end of the part.
+    async def no_space(self: Any, *args: Any) -> None:
+        raise OSError(code, "No space left on device: /tmp/secret-spool")
+
+    monkeypatch.setattr(UploadFile, method, no_space)
+    caplog.set_level("INFO", logger="voice_detector.serving")
+    settings = make_settings(input={"max_upload_bytes": 8_000_000})
+    app = create_app(settings, FakeScorer(), warmup=False)
+    data = b"\xab\xcd" * (2 * 1024 * 1024)
+    exchange = _Exchange(_upload_chunks(data))
+    _call(app, "/predict", exchange, _length(data))
+
+    assert exchange.status == 503
+    assert exchange.headers[b"connection"] == b"close"
+    if method == "write":
+        assert exchange.chunks_read < 10  # answered with most of the body still to come
+    body = json.loads(_body(exchange))
+    assert body["code"] == "server_busy"
+    assert body["detail"] == "The service is busy; retry shortly."
+    assert b"\xab\xcd" not in _body(exchange) and b"secret-spool" not in _body(exchange)
+    assert "upload_spool_full" in caplog.text
+    assert "unhandled_error" not in caplog.text
+    assert "secret-spool" not in caplog.text and "No space" not in caplog.text
+
+
+def test_another_disk_error_during_an_upload_stays_a_typed_500_that_closes_the_connection(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    async def no_space(self: Any, data: bytes) -> None:
-        raise OSError(errno.ENOSPC, "No space left on device")
+    async def broken_disk(self: Any, data: bytes) -> None:
+        raise OSError(errno.EIO, "Input/output error")
 
-    monkeypatch.setattr(UploadFile, "write", no_space)
+    monkeypatch.setattr(UploadFile, "write", broken_disk)
     settings = make_settings(input={"max_upload_bytes": 8_000_000})
     app = create_app(settings, FakeScorer(), warmup=False)
     data = bytes(4 * 1024 * 1024)
     exchange = _Exchange(_upload_chunks(data))
     _call(app, "/predict", exchange, _length(data))
 
-    assert exchange.chunks_read < 10  # answered with most of the body still to come
+    assert exchange.chunks_read < 10
     assert exchange.status == 500
     assert exchange.headers[b"connection"] == b"close"
+    assert json.loads(_body(exchange))["code"] == "internal_error"

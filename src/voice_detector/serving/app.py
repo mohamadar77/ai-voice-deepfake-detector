@@ -5,13 +5,18 @@ score with a decision at the frozen threshold. The response is never a probabili
 a confidence or a statement about authenticity. Uploaded audio exists only for the
 duration of the request: Starlette spools a file part larger than 1 MiB to an
 anonymous temporary file (in the container, ``/tmp`` is a RAM disk), which is closed
-before scoring; this code writes nothing to disk, caches nothing, keeps no reference to
-the upload after the response (failures included), and logs nothing derived from it.
+before scoring. Spooling happens before the scoring queue, so up to
+``server.limit_concurrency`` uploads can spool at once: the compose tmpfs is sized for
+that (``tests/test_serving_limits_fit.py``), and a full spool is answered 503
+``server_busy``, not 500 (#144). This code writes nothing to disk, caches nothing,
+keeps no reference to the upload after the response (failures included), and logs
+nothing derived from it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import errno
 import http
 import uuid
 from dataclasses import dataclass
@@ -56,6 +61,10 @@ _UPLOAD_BODY = {
 _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     code: {"model": ErrorResponse} for code in (400, 408, 413, 415, 422, 500, 503)
 }
+
+
+# Errors that mean the upload spool's file system is full: a transient capacity limit.
+_SPOOL_FULL_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})
 
 
 def _request_id(request: Request) -> str:
@@ -229,6 +238,20 @@ def create_app(
             return _error(
                 request_id, 400, "invalid_request", "The multipart body could not be parsed."
             )
+        except OSError as error:
+            if error.errno not in _SPOOL_FULL_ERRNOS:
+                raise  # the middleware answers a typed 500 and closes the connection
+            # The temporary folder filled while the upload was spooled (#144). Starlette
+            # has closed the spooled files; only the request id is logged.
+            _drop_tracebacks(error)
+            del error
+            log_event("upload_spool_full", request_id=request_id)
+            response = _error(
+                request_id, 503, "server_busy", "The service is busy; retry shortly."
+            )
+            # Most of the body may still be on its way: close rather than drain it.
+            response.headers["connection"] = "close"
+            return response
         # The upload spool is closed here; only the bytes remain.
         if len(data) > max_bytes:
             return _error(request_id, 413, "payload_too_large", "The upload is too large.")

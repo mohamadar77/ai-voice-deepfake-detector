@@ -15,6 +15,12 @@ services:
     <<: *hardened
     build: .
     command: ["python", "-m", "voice_detector.serving"]
+    # Uploads spool to /tmp before the scoring queue, so the API's tmpfs holds
+    # server.limit_concurrency x (input.max_upload_bytes + input.multipart_overhead_bytes)
+    # from configs/serving.yaml, plus room for caches (#144,
+    # tests/test_serving_limits_fit.py). tmpfs is RAM, used only while files exist.
+    tmpfs:
+      - /tmp:size=384m,mode=1777
     environment:
       VOICE_DETECTOR_API_ALLOWED_HOST: api
     volumes:

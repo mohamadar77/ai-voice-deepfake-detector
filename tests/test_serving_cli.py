@@ -58,3 +58,30 @@ def test_serve_disables_websockets_and_access_logs(tmp_path: Path, monkeypatch: 
     assert kwargs["log_config"] is None
     assert kwargs["host"] == "127.0.0.1"
     assert kwargs["limit_concurrency"] == _BASE_SETTINGS["server"]["limit_concurrency"]
+    # #143: the protocol that closes connections which never finish their headers.
+    from voice_detector.serving.http_deadline import HeaderDeadlineProtocol
+
+    assert kwargs["http"] is HeaderDeadlineProtocol
+    assert kwargs["timeout_keep_alive"] == _BASE_SETTINGS["server"]["timeout_keep_alive_seconds"]
+
+
+@pytest.mark.usefixtures("_restore_logging")
+def test_serve_check_loads_the_header_deadline_protocol(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    # --check stops before uvicorn starts; it must still prove the protocol loads.
+    import sys
+
+    serving_yaml = tmp_path / "serving.yaml"
+    serving_yaml.write_text(yaml.safe_dump(_BASE_SETTINGS), encoding="utf-8")
+    monkeypatch.setattr(cli, "build_scorer", lambda settings, root: FakeScorer())
+    monkeypatch.delitem(sys.modules, "voice_detector.serving.http_deadline", raising=False)
+
+    status = cli.run_serve(
+        config_path=REPO / "configs" / "default.yaml",
+        serving_config_path=serving_yaml,
+        check=True,
+    )
+
+    assert status == 0
+    assert "voice_detector.serving.http_deadline" in sys.modules

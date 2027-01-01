@@ -38,6 +38,9 @@ _WAVE_FORMAT_EXTENSIBLE = 0xFFFE
 _UNCOMPRESSED_WAVE_FORMATS = frozenset({_WAVE_FORMAT_PCM, _WAVE_FORMAT_IEEE_FLOAT})
 # libsndfile reports the extensible WAV header as its own format; it is still WAV.
 _FORMAT_ALIASES = {"WAVEX": "WAV"}
+# The encodings that can store NaN or inf, or overflow float32 when the shared decoder
+# casts them or averages channels (FLAC holds integer PCM only).
+_FLOAT_SUBTYPES = frozenset({"FLOAT", "DOUBLE"})
 
 _UNREADABLE = "The upload could not be read as audio."
 _NO_SAMPLES = "The audio contains no samples."
@@ -65,6 +68,10 @@ class AudioProbe:
 
 def _unreadable() -> InputRejected:
     return InputRejected("undecodable_audio", 400, _UNREADABLE)
+
+
+def _non_finite() -> InputRejected:
+    return InputRejected("unscorable_audio", 422, "The audio contains non-finite samples.")
 
 
 def _unsupported_format(limits: InputSettings) -> InputRejected:
@@ -223,6 +230,12 @@ def decode_upload(
     try:
         waveform = load_waveform(io.BytesIO(data), AudioConfig(sample_rate_hz=target_rate_hz))
     except Exception as error:  # noqa: BLE001 - decoder errors may echo content; never forward
+        # The resampler refuses non-finite input, so at any rate but the target one a
+        # float clip with NaN or inf would fail here as "unreadable". Re-run the same
+        # decoder at the clip's own rate, which skips the resample, so the answer is the
+        # one the target rate gives (#146). Valid audio never reaches this branch.
+        if probe.subtype in _FLOAT_SUBTYPES and _decodes_to_non_finite(data, probe):
+            raise _non_finite() from None
         raise _unreadable() from error
 
     if waveform.size == 0:
@@ -237,7 +250,24 @@ def decode_upload(
             "duration_out_of_range", 422, "Decoded audio is longer than the accepted range."
         )
     if not np.all(np.isfinite(waveform)):
-        raise InputRejected(
-            "unscorable_audio", 422, "The audio contains non-finite samples."
-        )
+        raise _non_finite()
     return waveform
+
+
+def _decodes_to_non_finite(data: bytes, probe: AudioProbe) -> bool:
+    """Whether the shared decoder, run without resampling, yields non-finite samples.
+
+    Any failure of this second decode counts as "no", so the upload stays unreadable. So
+    does a decoded length that disagrees with the header, which the target-rate path
+    reports as unreadable before it looks at the values.
+    """
+
+    try:
+        native = load_waveform(
+            io.BytesIO(data), AudioConfig(sample_rate_hz=probe.sample_rate_hz)
+        )
+    except Exception:  # noqa: BLE001 - the caller reports the original failure
+        return False
+    if native.size == 0 or abs(native.size - probe.frames) > DECODED_LENGTH_TOLERANCE_SAMPLES:
+        return False
+    return not bool(np.all(np.isfinite(native)))
