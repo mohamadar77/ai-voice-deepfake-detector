@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SCORE_RESPONSE_VERSION = "score-response-v1"
 
@@ -69,8 +69,38 @@ class ErrorResponse(_Model):
     request_id: str
 
 
+class MelInfo(_Model):
+    """The deployed bundle's log-Mel settings, as its run record publishes them.
+
+    A display and provenance contract, not a second copy of the feature pipeline: the
+    UI draws its spectrogram with these so the picture cannot contradict the model
+    (#137). The Mel epoch itself is not repeated here; ``ModelInfo.preprocessing_version``
+    already carries the run record's ``mel_config.mel_version``.
+    """
+
+    # The upper bounds are sanity, not policy: far above any audio rate or transform
+    # size, they keep a published value in a range arithmetic can hold.
+    sample_rate_hz: int = Field(gt=0, le=10_000_000)
+    n_fft: int = Field(gt=0, le=10_000_000)
+    hop_length: int = Field(gt=0, le=10_000_000)
+    n_mels: int = Field(gt=0, le=10_000_000)
+    fmin: float = Field(ge=0, allow_inf_nan=False)
+    fmax: float = Field(gt=0, allow_inf_nan=False)
+    window_seconds: float = Field(gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _check_band(self) -> MelInfo:
+        if self.fmin >= self.fmax:
+            raise ValueError("fmin must be below fmax")
+        # Multiplied, not divided: dividing an unbounded int raises OverflowError, which
+        # pydantic does not wrap, so it would escape the caller's ValueError handling.
+        if 2 * self.fmax > self.sample_rate_hz:
+            raise ValueError("fmax must not exceed the Nyquist frequency")
+        return self
+
+
 class ModelInfo(_Model):
-    schema_version: Literal["model-info-v1"] = "model-info-v1"
+    schema_version: Literal["model-info-v2"] = "model-info-v2"
     model_id: str
     model_version: str
     model_family: str
@@ -89,6 +119,10 @@ class ModelInfo(_Model):
     notice: str
     limitations: list[str]
     evidence_refs: list[str]
+    # Last, so that a tool reading only the first bytes of this payload
+    # (``scripts/docker_smoke.sh``) sees what it always did. ``None`` means a model
+    # family with no Mel front end, which is not the same as an older server.
+    mel: MelInfo | None = None
 
 
 class ReadyResponse(_Model):

@@ -18,6 +18,8 @@ from voice_detector.preprocessing import (
     AudioConfig,
     MfccConfig,
     PreprocessingConfig,
+    PreprocessingConfigError,
+    check_audio_section,
     clip_feature_matrix,
     clip_features_from_source,
     load_waveform,
@@ -79,6 +81,53 @@ def test_from_mapping_uses_defaults_when_sections_absent() -> None:
     assert config.audio == AudioConfig()
     assert config.mfcc == MfccConfig()
     assert config.version == PREPROCESSING_VERSION
+
+
+# --- audio.mono must be true on every path (#137) ---------------------------
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {},
+        {"audio": None},
+        {"audio": {}},
+        {"audio": {"mono": True}},
+        {"audio": {"sample_rate_hz": 16000, "mono": True, "window_seconds": 4.0}},
+    ],
+)
+def test_check_audio_section_accepts_mono_or_its_absence(raw) -> None:
+    assert check_audio_section(raw) is None
+
+
+@pytest.mark.parametrize("mono", [False, 1, 0, "true", "yes", None, [], {}])
+def test_check_audio_section_refuses_anything_but_the_boolean_true(mono) -> None:
+    # Only averaging is applied, and only ``True`` asks for it: a truthy ``1`` or the
+    # string ``"true"`` an environment variable expands to are refused as well.
+    with pytest.raises(PreprocessingConfigError, match="audio.mono"):
+        check_audio_section({"audio": {"mono": mono}})
+
+
+@pytest.mark.parametrize("section", ["nonsense", ["mono"], 3, [], 0, "", 0.0])
+def test_check_audio_section_refuses_a_section_that_is_not_a_mapping(section) -> None:
+    # A malformed section must refuse clearly, not raise AttributeError from .get.
+    with pytest.raises(PreprocessingConfigError, match="audio"):
+        check_audio_section({"audio": section})
+
+
+def test_the_refusal_names_the_setting_the_reason_and_the_preprocessing_version() -> None:
+    with pytest.raises(PreprocessingConfigError) as refusal:
+        check_audio_section({"audio": {"mono": False}})
+    message = str(refusal.value)
+    assert "audio.mono" in message
+    assert "averages channels" in message
+    assert PREPROCESSING_VERSION in message
+    assert "False" in message
+
+
+def test_from_mapping_refuses_a_config_that_asks_for_anything_but_mono() -> None:
+    with pytest.raises(PreprocessingConfigError, match="audio.mono"):
+        PreprocessingConfig.from_mapping({"audio": {"mono": False}})
 
 
 def test_from_mapping_rejects_version_mismatch() -> None:
@@ -202,6 +251,21 @@ def test_features_are_deterministic() -> None:
 
 
 # --- decoding ---------------------------------------------------------------
+
+
+def test_load_waveform_still_takes_channel_zero_when_asked_not_to_average(
+    tmp_path: Path,
+) -> None:
+    # R2 of #137: the configuration route is guarded, the library API is not. This is
+    # the behaviour the guard promises to leave alone, so it is pinned here.
+    path = tmp_path / "stereo.wav"
+    left = _sine(0.5, 16000, freq=200.0)
+    right = _sine(0.5, 16000, freq=900.0)
+    sf.write(path, np.stack([left, right], axis=1), 16000)
+
+    waveform = load_waveform(path, AudioConfig(sample_rate_hz=16000, mono=False))
+
+    assert np.allclose(waveform, left, atol=1e-4)
 
 
 def test_load_waveform_averages_channels_to_mono(tmp_path: Path) -> None:

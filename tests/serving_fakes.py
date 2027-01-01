@@ -22,6 +22,18 @@ WINDOW_SAMPLES = 64000  # 4 s at 16 kHz, the deployed model's window
 N_FFT = 400
 BUNDLE_HASH = "a" * 64
 
+# What a real CNN bundle's run record publishes about its Mel front end
+# (``cnn_scoring._describe_record``), matching WINDOW_SAMPLES and N_FFT above.
+FAKE_MEL: dict[str, Any] = {
+    "sample_rate_hz": 16000,
+    "n_fft": N_FFT,
+    "hop_length": 160,
+    "n_mels": 64,
+    "fmin": 20.0,
+    "fmax": 8000.0,
+    "window_seconds": 4.0,
+}
+
 
 class FakeScorer:
     """Deterministic stand-in for the CNN scorer; records what it was given."""
@@ -40,11 +52,20 @@ class FakeScorer:
         threshold: float = 0.0,
         raises: Exception | None = None,
         gate: threading.Event | None = None,
+        mel: Any = None,
+        describe_mel: bool = True,
     ) -> None:
         self.score = score
         self.threshold = threshold
         self.raises = raises
         self.gate = gate
+        # ``describe_mel=False`` stands for a family with no Mel front end, whose
+        # ``/model`` carries ``mel: null``. ``mel=`` replaces the settings, verbatim and
+        # unvalidated, so a test can describe something the service must refuse.
+        if not describe_mel:
+            self.mel = None
+        else:
+            self.mel = dict(FAKE_MEL) if mel is None else mel
         self.calls = 0
         self.last_waveform: np.ndarray | None = None
 
@@ -64,10 +85,13 @@ class FakeScorer:
         )
 
     def describe(self) -> dict[str, Any]:
-        return {
+        described: dict[str, Any] = {
             "candidate_id": "cnn_fake",
             "threshold_basis": {"value": self.threshold, "target_fpr": 0.05},
         }
+        if self.mel is not None:
+            described["mel"] = dict(self.mel) if isinstance(self.mel, dict) else self.mel
+        return described
 
 
 _BASE_SETTINGS: dict[str, Any] = {

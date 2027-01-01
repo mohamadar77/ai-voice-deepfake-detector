@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from voice_detector.config import expand_environment_values, load_config
+from voice_detector.preprocessing import PreprocessingConfigError
 
 
 def test_default_config_uses_repository_local_paths() -> None:
@@ -72,3 +73,27 @@ def test_plain_form_requires_the_variable_but_allows_empty(
     monkeypatch.delenv("VOICE_DETECTOR_TEST_VAR")
     with pytest.raises(ValueError, match="required but not set"):
         expand_environment_values({"key": "${VOICE_DETECTOR_TEST_VAR}"})
+
+
+# --- the shared audio settings, checked for every path (#137) ---------------
+
+
+@pytest.mark.parametrize(
+    "name", ["configs/default.yaml", "configs/example.local.yaml", "configs/phase2/default.yaml"]
+)
+def test_every_committed_config_with_an_audio_section_still_loads(name: str) -> None:
+    # The pinned Phase 2 copy included: the guard must not refuse what is committed.
+    root = Path(__file__).parents[1]
+    assert load_config(root / name, project_root=root).raw["audio"]["mono"] is True
+
+
+def test_load_config_refuses_a_config_that_asks_for_anything_but_mono(tmp_path: Path) -> None:
+    # The only loader every path shares: CNN training, serving and the scripts never
+    # call PreprocessingConfig.from_mapping, so the refusal has to happen here.
+    root = Path(__file__).parents[1]
+    source = (root / "configs/default.yaml").read_text(encoding="utf-8")
+    config = tmp_path / "stereo.yaml"
+    config.write_text(source.replace("mono: true", "mono: false"), encoding="utf-8")
+
+    with pytest.raises(PreprocessingConfigError, match="audio.mono"):
+        load_config(config, project_root=root)

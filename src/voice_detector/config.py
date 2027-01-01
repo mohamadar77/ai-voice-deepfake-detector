@@ -76,6 +76,14 @@ def load_config(path: Path, *, project_root: Path | None = None) -> ProjectConfi
         raise ValueError(f"Configuration must be a mapping: {config_path}")
     expanded = _expand_values(raw)
 
+    # The shared audio settings are checked here, after expansion and before anything
+    # reads audio, because this is the only loader every path shares: CNN training,
+    # serving and the scripts never call ``PreprocessingConfig.from_mapping`` (#137).
+    # Imported inside the function so that importing this module stays free of numpy.
+    from voice_detector.preprocessing import check_audio_section
+
+    check_audio_section(expanded)
+
     try:
         project = expanded["project"]
         paths = expanded["paths"]

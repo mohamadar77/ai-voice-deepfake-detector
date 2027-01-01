@@ -72,7 +72,12 @@ def _page(mode):
             return response
 
     def factory(url):
-        scorer = FakeScorer(raises=RuntimeError("boom")) if mode == "fails" else FakeScorer()
+        if mode == "fails":
+            scorer = FakeScorer(raises=RuntimeError("boom"))
+        elif mode == "no_mel":
+            scorer = FakeScorer(describe_mel=False)  # a family with no Mel front end
+        else:
+            scorer = FakeScorer()
         return Client(create_app(make_settings(), scorer, warmup=False))
 
     ui.render("http://testserver", client_factory=factory)
@@ -258,3 +263,12 @@ def test_a_model_endpoint_failure_after_scoring_is_shown_not_raised():
     at = _score_once("model_down")
     assert at.metric  # the score is still shown
     assert "limitations could not be loaded" in _texts(at.info)
+
+
+def test_a_clip_is_scored_and_said_to_have_no_picture_when_the_model_publishes_no_mel():
+    # #137: the page never falls back to MelSpec's defaults; it says so and keeps the score.
+    at = _score_once("no_mel")
+    assert at.metric[0].value == "Flagged: spoof-like score"
+    assert "No spectrogram: the model's display settings are unavailable." in _texts(at.info)
+    # It is the settings that are missing, not a picture that failed to draw.
+    assert "could not be drawn" not in _texts(at.info)

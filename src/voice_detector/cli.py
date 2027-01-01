@@ -3522,8 +3522,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "smoke":
         return _smoke(args.config)
     if args.command == "protocol-audit":
@@ -3663,6 +3662,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             port=args.port,
         )
     return 2
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        return _dispatch(build_parser().parse_args(argv))
+    except ValueError as error:
+        # Imported in the handler, not at entry: this module keeps numpy and librosa out
+        # of a command that does not need them (see ``_extract_features``).
+        from voice_detector.preprocessing import PreprocessingConfigError
+
+        if not isinstance(error, PreprocessingConfigError):
+            raise
+        # Every command loads its configuration through ``load_config``, which refuses an
+        # audio section no path can honour (#137). None of those call sites is inside a
+        # ``try``, so the refusal arrives here; keep it that way. The error subclasses
+        # ValueError, so a future ``try`` around a ``load_config`` call would relabel it
+        # as that command's own reason and lose R1's message.
+        return _refuse("config_invalid", detail=str(error))
 
 
 if __name__ == "__main__":
