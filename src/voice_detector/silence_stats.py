@@ -12,7 +12,7 @@ difference, not as two independent numbers.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -247,6 +247,43 @@ def paired_difference(
             "minuend": int((~np.isfinite(both[0])).sum()),
             "subtrahend": int((~np.isfinite(both[1])).sum()),
         },
+    }
+
+
+def combined_difference(
+    clips: Clips,
+    terms: Sequence[tuple[float, Mapping[str, float | None], str, float]],
+    boot: Bootstrap | Resampler,
+) -> dict[str, Any]:
+    """Σ weight × metric(scores), with a paired speaker-grouped interval (WP3c).
+
+    ``terms`` are ``(weight, scores, metric, threshold)``; ``metric`` is ``eer``
+    or a rate at ``threshold`` (each model keeps its own). Every term is computed
+    on the same clips, those with a finite score in every term, so every term
+    has the same speakers and reads the same resample rows: the combination is
+    resampled as one value. With two terms of weights +1 and −1 this is
+    :func:`paired_difference`. ``n_excluded`` counts each term's missing scores.
+    """
+
+    resampler = boot if isinstance(boot, Resampler) else Resampler(boot)
+    values = [scores_of(clips, scores) for _, scores, _, _ in terms]
+    keep = np.ones(len(clips.ids), dtype=bool)
+    for value in values:
+        keep &= np.isfinite(value)
+    paired = clips.where(keep)
+    point, draws = 0.0, None
+    for (weight, _, metric, threshold), value in zip(terms, values, strict=True):
+        p, d = resampler.metric(paired, value[keep], metric, threshold)
+        point += weight * p
+        draws = weight * d if draws is None else draws + weight * d
+    interval = resampler.interval(np.array([]) if draws is None else draws)
+    return {
+        "difference": finite(point),
+        **interval,
+        "n_speakers": len(set(paired.speakers)),
+        "n_clips": len(clips.ids),
+        "n_paired": int(keep.sum()),
+        "n_excluded": [int((~np.isfinite(value)).sum()) for value in values],
     }
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +110,15 @@ def test_v2_does_not_accept_a_treated_condition(tmp_path):
 # -- which bundles -----------------------------------------------------------
 
 
+def compare_settings(folder: Path) -> Path:
+    """Filled compare settings beside a byte-identical copy of probes_e1e2.yaml."""
+
+    from test_silence_compare import write_filled
+
+    folder.mkdir(parents=True, exist_ok=True)
+    return write_filled(folder)
+
+
 @pytest.fixture
 def env(tmp_path) -> Env:
     return Env(tmp_path)
@@ -120,7 +130,12 @@ def test_a_phase1_bundle_is_refused_before_it_is_hashed(env, monkeypatch):
     monkeypatch.setattr(
         hashing, "hash_directory", lambda _: pytest.fail("the bundle was hashed")
     )
-    error = refused("treated_refused_for_phase1", env.preflight, probes_path=V3)
+    error = refused(
+        "treated_refused_for_phase1",
+        env.preflight,
+        probes_path=V3,
+        compare_settings_path=compare_settings(env.tmp / "compare"),
+    )
     assert error.details["bundle"] == env.names[0]
 
 
@@ -130,9 +145,21 @@ def test_v3_needs_no_phase1_bundle(env):
     new = env.names[1]
     env.edit_record(new, arm="control", family="augmented", checkpoint_role="natural_best")
     env.pin_as_study(new, stage="e1", checkpoint="natural_best")
-    pre = env.preflight(probes_path=V3, bundle_dirs=(env.bundles / new,))
+    compare = compare_settings(env.tmp / "compare")
+    pre = env.preflight(
+        probes_path=V3, bundle_dirs=(env.bundles / new,), compare_settings_path=compare
+    )
     assert [b.pin.name for b in pre.bundles] == [new]
     assert pre.hashes["edge_policy"] == load(V3).treatment_sha256
+    assert pre.hashes["compare"] == hashlib.sha256(compare.read_bytes()).hexdigest()
+    # The committed compare settings still lack the Phase 1 trim rises (Q5).
+    refused(
+        "compare_settings_incomplete",
+        env.preflight,
+        probes_path=V3,
+        bundle_dirs=(env.bundles / new,),
+        compare_settings_path=V3.parent / "compare_e1e2.yaml",
+    )
     # v2 still wants every Phase 1 pin.
     refused("missing_bundles", env.preflight, bundle_dirs=(env.bundles / new,))
 

@@ -6,6 +6,15 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 ## Unreleased
 
+Silence-robust training, work package 3c ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)):
+the new `compare-silence` command reads `probe-dev` stores of E1 and E2 and writes one
+aggregate report with each stage's reading (design 6.2 to 6.5 as revision 2 reads them) and
+the matching row of the stage tables. Its rules are in `configs/silence/compare_e1e2.yaml`,
+whose Phase 1 trim rises are still to be declared. `probe-dev` runs of `silence-probes-v3`
+now need `--compare-settings` and record its hash, each bundle's stage, arm and checkpoint
+role, and a fingerprint of the edited audio per condition; E0's store and report are
+unchanged. Nothing has been probed or compared on real stores.
+
 Silence-robust training, work package 4 ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)):
 `train-cnn` can run the control arm (E1) and the treated arm (E2), declared in
 `configs/silence/cnn_study_e1e2.yaml`. A run keeps a natural-best and a shuffle-best bundle,

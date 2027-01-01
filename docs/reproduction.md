@@ -293,6 +293,33 @@ need their own yes), then:
 | "Small" at shuffle-best in both seeds, not at natural-best | Stop before E2: the epoch rule was enough |
 | The same in one seed only | Tell the owner before E2 |
 
+The probe run and the comparison, once WP3c is merged, the Phase 1 trim rises are declared
+in `configs/silence/compare_e1e2.yaml` and the four pins are added. Nothing here authorises
+a probe run: it and the pins each need their own yes. `<bundle>` stands for each bundle
+folder of the stage-1 runs, natural-best and shuffle-best of both seeds.
+
+```bash
+probe_v3() {
+  uv run voice-detector probe-dev \
+    --probes configs/silence/probes_e1e2.yaml \
+    --compare-settings configs/silence/compare_e1e2.yaml \
+    --bundle-pins configs/silence/bundle_pins.yaml \
+    --manifest-dir "$MANIFEST" \
+    --reservation reports/dev_reservation_frozen.json "$@"
+}
+probe_v3 --bundle <bundle> ... --out-dir artifacts/silence_probes_e1 \
+  --report artifacts/silence_probes_e1_report.json --check
+probe_v3 --bundle <bundle> ... --out-dir artifacts/silence_probes_e1 \
+  --report artifacts/silence_probes_e1_report.json
+uv run voice-detector compare-silence --settings configs/silence/compare_e1e2.yaml \
+  --stage 1 --store artifacts/silence_probes_e1 --report artifacts/silence_compare_stage1.json
+```
+
+The report's `outcome.rows` names the matching rows of this table by key
+(`stop_crop_fix_enough`, `stop_control_broken`, `stop_epoch_rule_enough`,
+`tell_owner_one_seed`, or `continue_to_e2`), and `no_reading` when a value it needs could
+not be computed.
+
 **Stage 2: the treatment, clean.**
 
 ```bash
@@ -308,6 +335,23 @@ Stop. Compare E2 with E1 at shuffle-best, then:
 | Pooled `select` EER above 10%, or any attack above 20% | Stop: collapse |
 | Pooled above 5% up to 10%, or an attack above 10% up to 20% | The owner decides |
 | The comparison or another guard rail fails in either seed | No new settings and no retry; at most one E3 variant |
+
+Probe the two E2 bundles at shuffle-best into their own store, with the same `probe_v3` and
+its own yes, then compare them with the E1 store. The stores may come from different
+commits; `compare-silence` refuses them unless they scored the same clips with the same
+edits, donors and settings hashes.
+
+```bash
+uv run voice-detector compare-silence --settings configs/silence/compare_e1e2.yaml \
+  --stage 2 --store artifacts/silence_probes_e1 --store artifacts/silence_probes_e2 \
+  --report artifacts/silence_compare_stage2.json
+```
+
+Keys: `stage3`, `stop_collapse`, `owner_decides_costly`, `no_retry_at_most_one_e3`, or
+`no_reading`; every matching row is listed. If E2 misses the 2-point reliance rule and fake
+room tone raises its false alarms by 3 points or more, the report says I8 is the variant to
+design next (revision 2, section 4); that approves no building. `--stage 3` prints the same
+tables for the stage-3 pairs and names no next step.
 
 **Stage 3, only after a pass: the augmented pairs and the third seed.**
 

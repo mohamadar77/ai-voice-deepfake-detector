@@ -1,0 +1,49 @@
+# How compare-silence reads E1 and E2 (#84): the stop rules of design 5.3 and 6.2 to 6.5,
+# as revision 2 sections 4 to 6 read them. Every value is from those records; none is
+# chosen here. probe-dev records this file's SHA-256 in every E1 and E2 store, so it is
+# fixed when E1 is first scored: a rule change is a new version file, and stores
+# scored under this one cannot be read with it.
+version: silence-compare-v1
+declared_on: "2026-12-31"
+probes: probes_e1e2.yaml  # every store must carry this file's SHA-256 as probes_sha256
+checkpoint_compared: shuffle_best  # stages 2 and 3; stage 1 reads both checkpoints
+bootstrap: {n_resamples: 10000, confidence_level: 0.95, seed: 20261228}  # = probes_e1e2.yaml
+stage1:
+  family: clean
+  seeds: [20261004, 20261005]
+  control_broken_select_eer: 0.05  # natural-best, whole select role, pooled; above it fails
+stage2:
+  family: clean
+  seeds: [20261004, 20261005]
+stage3:  # described only: the comparison is printed, no next step is named
+  pairs:
+    - {family: augmented, seed: 20261004}
+    - {family: augmented, seed: 20261005}
+    - {family: clean, seed: 20261006}
+primary:  # 6.2, with revision 2 section 5; the E0 subset, pooled
+  e2_reliance_max: 0.02  # the point estimate, as posted
+  small_reading_upper: 0.02  # above it: "meets the 6.2 rule; not shown to be small"
+accuracy:  # 6.3, the whole select role, natural EER
+  acceptable: {pooled: 0.05, attack: 0.10}  # at most
+  collapse: {pooled: 0.10, attack: 0.20}  # above
+trim:  # 6.4, at each model's own 5% point
+  conditions: [trim-30, trim-20, trim-40]
+  free_rise: 0.03  # a rise this small passes whatever E1 did
+  share_of_e1: 0.5
+  share_of_phase1: 0.5
+  max_rise: 0.10
+  attacks: [A04, A05]  # EER rise at most half of E1's, or free_rise
+  # The raw rise in false alarms (trim minus natural, own 5% point, E0 subset, pooled),
+  # mean of each Phase 1 family, from the E0 report posted on #84. Half of each value
+  # must be 0.10 or more (revision 2 section 5). Null until the owner supplies them;
+  # probe-dev refuses a v3 run while any is null.
+  phase1_family_mean_rise:
+    source_report_sha256: null
+    source_path: models.<model>.conditions.<trim>.pooled.minus_natural.at_own_5pct_point.false_alarm_rate.difference
+    clean: {trim-30: null, trim-20: null, trim-40: null}
+    augmented: {trim-30: null, trim-20: null, trim-40: null}
+seam:  # 6.5, treated minus natural, at the own 5% point; gates E2 only
+  max_rise: 0.03
+  not_testable_above_detection: 0.97  # natural detection above this: "not testable"
+i8_trigger: {tone_false_alarm_rise: 0.03}  # revision 2 section 4: tone-fake minus tone-real
+length_bins_seconds: [0.0, 2.0, 3.0, 4.0, 6.0, null]  # reported only; null is open-ended
