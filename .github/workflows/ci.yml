@@ -10,6 +10,9 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write  # the test report's check run
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -30,4 +33,14 @@ jobs:
       - name: Lint
         run: uv run ruff check .
       - name: Test
-        run: uv run pytest
+        run: uv run pytest --junitxml=pytest-report.xml
+      # A job summary with the counts, and a check run that lists failed and skipped
+      # tests. On pull requests from forks the token is read-only, so this step fails
+      # there without failing the build; those runs have no report.
+      - name: Test report
+        if: always()
+        continue-on-error: true
+        uses: EnricoMi/publish-unit-test-result-action/linux@da5b7be67623cd59bbbd1a0ce4f022050a55605f  # v2.26.0
+        with:
+          files: pytest-report.xml
+          comment_mode: off
