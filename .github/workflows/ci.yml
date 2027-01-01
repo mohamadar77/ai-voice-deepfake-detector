@@ -1,8 +1,12 @@
 name: ci
 
+# One run per PR update: pushes run CI on main only, pull requests run it for their
+# branch. To test a branch without a PR: gh workflow run ci.yml --ref <branch>
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -48,3 +52,28 @@ jobs:
           comment_mode: always
           check_name: Test Results
           comment_title: Test Results
+      # A browser-readable copy of the same pytest-report.xml (no JavaScript, no network).
+      # A missing or unreadable XML gives a warning, never a changed build result.
+      - name: HTML test report
+        if: (!cancelled())
+        continue-on-error: true
+        run: |
+          if [ ! -f pytest-report.xml ]; then
+            echo "::warning::pytest-report.xml is missing, so there is no HTML report"
+            exit 0
+          fi
+          if ! uvx --from junit2html==31.1.4 --with jinja2==3.1.6 \
+              junit2html pytest-report.xml pytest-report.html; then
+            rm -f pytest-report.html
+            echo "::warning::junit2html could not convert pytest-report.xml, so there is no HTML report"
+          fi
+      - name: Upload test reports
+        if: (!cancelled())
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-test-reports
+          path: |
+            pytest-report.xml
+            pytest-report.html
+          if-no-files-found: warn
+          retention-days: 14

@@ -19,8 +19,10 @@ CI hardening is tracked in issues #15 to #29.
 ## Read first
 
 - `.claude/skills/shared/project-context.md`.
-- `.github/workflows/ci.yml`: one job on Ubuntu that runs `uv sync --frozen --all-groups`,
-  `ruff check` and `pytest`, without data, GPU or a model bundle.
+- `.github/workflows/ci.yml`: one job on Ubuntu, on pull requests, pushes to `main` and
+  manual dispatch. It installs ffmpeg, runs `uv sync --frozen --all-groups`, `ruff check`
+  and `pytest`, without data, GPU or a model bundle, then publishes a "Test Results" check
+  and the `pytest-test-reports` artifact (JUnit XML and HTML).
 - "Continuous integration" in `docs/repository-guide.md`.
 
 ## Steps
