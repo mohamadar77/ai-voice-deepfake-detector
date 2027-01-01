@@ -6,7 +6,8 @@ completion. Those remain with the authorities listed in [`README.md`](README.md)
 
 ## Repository identity
 
-Verified against the connected repository on 9 November 2026:
+Verified against the connected repository on 9 November 2026 (the continuous
+integration row updated on 2 January 2027):
 
 | Setting | Current value / status |
 | --- | --- |
@@ -14,7 +15,7 @@ Verified against the connected repository on 9 November 2026:
 | Visibility | Public |
 | Default branch | `main` |
 | Code owners | `.github/CODEOWNERS` assigns all paths to `@mohamadar77` |
-| Continuous integration | `.github/workflows/ci.yml` runs on pull requests, pushes to `main` and manual dispatch |
+| Continuous integration | `.github/workflows/ci.yml` runs on pull requests, pushes to `main` and `v*` tags, and manual dispatch |
 | Python | 3.12 |
 | Environment / lock | `uv`, `uv.lock` |
 | Project board | [AI Voice Deepfake Detector — Delivery](https://github.com/users/mohamadar77/projects/3) |
@@ -114,15 +115,18 @@ GitHub Issues are the work-in-flight coordination surface. They do not replace
 
 The existing `.github/workflows/ci.yml` workflow is the baseline. It:
 
-1. runs for every pull request update, every push to `main`, and on request
-   (`gh workflow run ci.yml --ref <branch>`), so a pull request gets one run per push, not two;
+1. runs for every pull request update, every push to `main` or a `v*` tag, and on request
+   (`gh workflow run ci.yml --ref <branch>`), so a pull request gets one run per push, not two
+   (#16);
 2. checks out the repository and installs ffmpeg with the libopus encoder (#210);
 3. installs Python 3.12 and the locked dependencies with `uv sync --frozen --all-groups`;
 4. runs `uv run ruff check .`;
 5. runs `uv run pytest --junitxml=pytest-report.xml`;
 6. reports the results, even when tests fail.
 
-The reports never change the build result: the pytest step alone decides it.
+The report steps never change the build result: the install, lint and test steps decide it.
+The report steps need no project dependency beyond `uv.lock`: `junit2html` is added only
+for that step, on top of the locked jinja2 and markupsafe.
 
 | Where | What it shows |
 | --- | --- |
@@ -135,11 +139,12 @@ To read the artifact, download it from the run page or with
 `gh run download <run-id> -n pytest-test-reports`, then open `pytest-report.html` in a
 browser; it needs no network. To make the same files locally:
 `uv run pytest --junitxml=pytest-report.xml`, then
-`uvx --from junit2html==31.1.4 --with jinja2==3.1.6 junit2html pytest-report.xml pytest-report.html`.
+`uv run --with junit2html==31.1.4 junit2html pytest-report.xml pytest-report.html`.
 Both files are ignored by Git.
 
-Pull requests from forks get a read-only token, so they get no check, comment or
-summary; their tests still decide the build, and the artifact is still uploaded.
+Pull requests from forks get a read-only token, so they get no check or comment (a job
+summary may still appear); their tests still decide the build, and the artifact is still
+uploaded. After a lint or install failure there is no XML, so no report is published.
 
 Keep routine CI dataset-free, credential-free and CPU-only. Do not download ASVspoof
 or other large datasets in public CI, expose evaluation audio, require private model
