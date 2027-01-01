@@ -13,6 +13,7 @@ jobs:
     permissions:
       contents: read
       checks: write  # the test report's check run
+      pull-requests: write  # the test report's PR comment
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -34,13 +35,16 @@ jobs:
         run: uv run ruff check .
       - name: Test
         run: uv run pytest --junitxml=pytest-report.xml
-      # A job summary with the counts, and a check run that lists failed and skipped
-      # tests. On pull requests from forks the token is read-only, so this step fails
-      # there without failing the build; those runs have no report.
+      # A PR comment (updated in place on later runs), a check run that lists failed and
+      # skipped tests, and a job summary. Runs after test failures, not after a
+      # cancellation. On pull requests from forks the token is read-only, so this step
+      # fails there without failing the build; those runs have no report.
       - name: Test report
-        if: always()
+        if: (!cancelled())
         continue-on-error: true
         uses: EnricoMi/publish-unit-test-result-action/linux@da5b7be67623cd59bbbd1a0ce4f022050a55605f  # v2.26.0
         with:
           files: pytest-report.xml
-          comment_mode: off
+          comment_mode: always
+          check_name: Test Results
+          comment_title: Test Results
