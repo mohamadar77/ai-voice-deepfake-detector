@@ -293,8 +293,8 @@ need their own yes), then:
 | "Small" at shuffle-best in both seeds, not at natural-best | Stop before E2: the epoch rule was enough |
 | The same in one seed only | Tell the owner before E2 |
 
-The probe run and the comparison, once WP3c is merged, the Phase 1 trim rises are declared
-in `configs/silence/compare_e1e2.yaml` and the four pins are added. Nothing here authorises
+The probe run and the comparison, once the four pins are added. WP3c is merged and the Phase 1
+trim rises are declared in `configs/silence/compare_e1e2.yaml` (1 Jan 2027, from the E0 report). Nothing here authorises
 a probe run: it and the pins each need their own yes. `<bundle>` stands for each bundle
 folder of the stage-1 runs, natural-best and shuffle-best of both seeds.
 

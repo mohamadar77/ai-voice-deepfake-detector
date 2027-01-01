@@ -152,13 +152,19 @@ def test_v3_needs_no_phase1_bundle(env):
     assert [b.pin.name for b in pre.bundles] == [new]
     assert pre.hashes["edge_policy"] == load(V3).treatment_sha256
     assert pre.hashes["compare"] == hashlib.sha256(compare.read_bytes()).hexdigest()
-    # The committed compare settings still lack the Phase 1 trim rises (Q5).
+    # Compare settings without the Phase 1 trim rises (as before Q5) are refused.
+    from test_silence_compare import BLANK_TEXT
+
+    blank = env.tmp / "blank"
+    blank.mkdir()
+    (blank / "probes_e1e2.yaml").write_bytes(V3.read_bytes())
+    (blank / "compare_e1e2.yaml").write_text(BLANK_TEXT, encoding="utf-8")
     refused(
         "compare_settings_incomplete",
         env.preflight,
         probes_path=V3,
         bundle_dirs=(env.bundles / new,),
-        compare_settings_path=V3.parent / "compare_e1e2.yaml",
+        compare_settings_path=blank / "compare_e1e2.yaml",
     )
     # v2 still wants every Phase 1 pin.
     refused("missing_bundles", env.preflight, bundle_dirs=(env.bundles / new,))

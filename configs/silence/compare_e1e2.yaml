@@ -34,14 +34,15 @@ trim:  # 6.4, at each model's own 5% point
   max_rise: 0.10
   attacks: [A04, A05]  # EER rise at most half of E1's, or free_rise
   # The raw rise in false alarms (trim minus natural, own 5% point, E0 subset, pooled),
-  # mean of each Phase 1 family, from the E0 report posted on #84. Half of each value
-  # must be 0.10 or more (revision 2 section 5). Null until the owner supplies them;
-  # probe-dev refuses a v3 run while any is null.
+  # mean of the two seeds of each Phase 1 family, from the E0 report posted on #84
+  # (run 3ad74c39). Half of each value must be 0.10 or more (revision 2 section 5); the
+  # halves are revision 2's "18 to 25" (clean) and "13 to 21" (augmented) points.
+  # Declared by the owner 1 Jan 2027, before any E1 probe.
   phase1_family_mean_rise:
-    source_report_sha256: null
+    source_report_sha256: 8633f3510aa7414f7b0673975f4f6d08794a49aa8bf1989eb95360a880cb4153
     source_path: models.<model>.conditions.<trim>.pooled.minus_natural.at_own_5pct_point.false_alarm_rate.difference
-    clean: {trim-30: null, trim-20: null, trim-40: null}
-    augmented: {trim-30: null, trim-20: null, trim-40: null}
+    clean: {trim-30: 0.4582066869300912, trim-20: 0.49544072948328266, trim-40: 0.3657548125633232}
+    augmented: {trim-30: 0.3500506585612968, trim-20: 0.4090678824721378, trim-40: 0.2621580547112462}
 seam:  # 6.5, treated minus natural, at the own 5% point; gates E2 only
   max_rise: 0.03
   not_testable_above_detection: 0.97  # natural detection above this: "not testable"

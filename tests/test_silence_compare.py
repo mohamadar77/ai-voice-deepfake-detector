@@ -71,15 +71,38 @@ def test_every_value_is_the_recorded_one():
     assert (s.seam_max_rise, s.not_testable_above_detection) == (0.03, 0.97)
     assert s.tone_false_alarm_rise == 0.03
     assert s.length_bins_seconds == (0.0, 2.0, 3.0, 4.0, 6.0, None)
-    # Q5 is open: the Phase 1 rises are not declared yet, so no v3 run can start.
-    assert s.phase1_rise is None and not s.complete
+
+
+def test_the_committed_phase1_rises_are_the_e0_reports():
+    """Q5, declared 1 Jan 2027: family means of the raw rises in the E0 report."""
+
+    s = sc.load_compare_settings(COMPARE)
+    assert s.complete
+    assert s.phase1_source_sha256 == (
+        "8633f3510aa7414f7b0673975f4f6d08794a49aa8bf1989eb95360a880cb4153"
+    )
+    assert s.phase1_rise == {
+        "clean": {
+            "trim-30": 0.4582066869300912,
+            "trim-20": 0.49544072948328266,
+            "trim-40": 0.3657548125633232,
+        },
+        "augmented": {
+            "trim-30": 0.3500506585612968,
+            "trim-20": 0.4090678824721378,
+            "trim-40": 0.2621580547112462,
+        },
+    }
+    # Revision 2's halves: 18 to 25 points (clean) and 13 to 21 (augmented).
+    halves = {f: [round(50 * v) for v in t.values()] for f, t in s.phase1_rise.items()}
+    assert halves == {"clean": [23, 25, 18], "augmented": [18, 20, 13]}
 
 
 def test_the_committed_bytes_are_the_ones_this_loader_was_written_for():
     """C-1: once E1 is probed, these bytes are fixed; a rule change is a new version file."""
 
     assert hashlib.sha256(COMPARE.read_bytes()).hexdigest() == (
-        "91f6ccf5428bc2da1eaca46baa4ab59cd200345d3dc4ca48636de9f35091cf4f"
+        "4e14672a3c568c8d9165f39ff4f79eee62f57915de0c6ff0825c7e51b3dd4324"
     )
 
 
@@ -94,6 +117,40 @@ def copy_settings(tmp_path: Path, old: str = "", new: str = "", *, v3: str | Non
     path = tmp_path / "compare_e1e2.yaml"
     path.write_text(text, encoding="utf-8")
     return path
+
+
+PHASE1_LINES = tuple(
+    line
+    for line in COMPARE.read_text(encoding="utf-8").splitlines()
+    if line.startswith(
+        ("    source_report_sha256: ", "    clean: {trim-30", "    augmented: {trim-30")
+    )
+)
+
+
+def blank(text: str) -> str:
+    """The committed settings with the Phase 1 rises undeclared again, as before Q5."""
+
+    nulls = (
+        "    source_report_sha256: null",
+        "    clean: {trim-30: null, trim-20: null, trim-40: null}",
+        "    augmented: {trim-30: null, trim-20: null, trim-40: null}",
+    )
+    assert len(PHASE1_LINES) == 3
+    for old, new in zip(PHASE1_LINES, nulls, strict=True):
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
+
+
+BLANK_TEXT = blank(COMPARE.read_text(encoding="utf-8"))
+
+
+def test_blank_settings_are_incomplete(tmp_path):
+    (tmp_path / "probes_e1e2.yaml").write_bytes(PROBES_V3.read_bytes())
+    (path := tmp_path / "compare_e1e2.yaml").write_text(BLANK_TEXT, encoding="utf-8")
+    s = sc.load_compare_settings(path)
+    assert s.phase1_rise is None and not s.complete
 
 
 FILLED = (
@@ -113,7 +170,7 @@ def filled(text: str, values: dict[str, dict[str, float]] = PHASE1) -> str:
 
 
 def write_filled(tmp_path: Path, values=PHASE1, **replace: str) -> Path:
-    text = filled(COMPARE.read_text(encoding="utf-8"), values)
+    text = filled(BLANK_TEXT, values)
     for old, new in replace.items():
         assert text.count(old) == 1, old
         text = text.replace(old, new)
@@ -181,7 +238,9 @@ def test_a_halved_phase1_value_is_refused(tmp_path):
 
 
 def test_partly_filled_phase1_values_are_refused(tmp_path):
-    path = copy_settings(tmp_path, *FILLED)  # a source, but every value still null
+    (tmp_path / "probes_e1e2.yaml").write_bytes(PROBES_V3.read_bytes())
+    path = tmp_path / "compare_e1e2.yaml"  # a source, but every value still null
+    path.write_text(BLANK_TEXT.replace(*FILLED), encoding="utf-8")
     refused("compare_settings_invalid", sc.load_compare_settings, path)
 
 
@@ -821,7 +880,7 @@ def probe_config(folder: Path) -> tuple[Path, Path]:
     (folder / "probes_e1e2.yaml").write_text(text, encoding="utf-8")
     (folder / "edge_policy.yaml").write_bytes((PROBES_V3.parent / "edge_policy.yaml").read_bytes())
     compare = (
-        filled(COMPARE.read_text(encoding="utf-8"))
+        filled(BLANK_TEXT)
         .replace("n_resamples: 10000, confidence_level", "n_resamples: 60, confidence_level")
         .replace("attacks: [A04, A05]", "attacks: [A01, A02]")  # the fixture's attacks
     )
@@ -1042,7 +1101,7 @@ def test_incomplete_settings_read_stage1_but_never_stage2(stores, tmp_path):
     probes, _ = probe_config(tmp_path)
     blank = tmp_path / "compare_e1e2.yaml"
     blank.write_text(
-        COMPARE.read_text(encoding="utf-8").replace(
+        BLANK_TEXT.replace(
             "n_resamples: 10000, confidence_level", "n_resamples: 60, confidence_level"
         ),
         encoding="utf-8",
@@ -1115,7 +1174,7 @@ def test_probe_dev_needs_complete_committed_compare_settings_for_v3_only(tmp_pat
     blank.parent.mkdir()
     (blank.parent / "probes_e1e2.yaml").write_bytes(probes.read_bytes())
     blank.write_text(
-        COMPARE.read_text(encoding="utf-8").replace(
+        BLANK_TEXT.replace(
             "n_resamples: 10000, confidence_level", "n_resamples: 60, confidence_level"
         ),
         encoding="utf-8",
