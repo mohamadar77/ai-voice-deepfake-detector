@@ -19,7 +19,7 @@ import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from voice_detector import __version__
 from voice_detector.config import load_config
@@ -38,16 +38,11 @@ from voice_detector.manifest import (
 )
 from voice_detector.manifest import tracked_files_clean as _tracked_files_clean
 from voice_detector.protocol import parse_protocol_file, summarize_protocol
-from voice_detector.reservation import (
-    ReservationPlan,
-    ReservationSpec,
-    build_reservation_record,
-    load_reservation_spec,
-    parse_frozen_record,
-    plan_reservation,
-    read_frozen_record,
-    verify_frozen_reservation,
-)
+
+if TYPE_CHECKING:
+    # Annotations only. The reservation code is imported inside the commands that use
+    # it, so `voice-detector serve` never loads it (#147, tests/test_serving_boundary.py).
+    from voice_detector.reservation import ReservationPlan, ReservationSpec
 
 _REQUIRED_IMPORTS = {
     "fastapi": "fastapi",
@@ -62,16 +57,42 @@ _REQUIRED_IMPORTS = {
 }
 
 
-def _dependency_versions() -> dict[str, str]:
+class _RequiredImportFailed(Exception):
+    """A package that ``smoke`` requires is missing or fails to import."""
+
+    def __init__(self, distribution: str, error_type: str) -> None:
+        super().__init__(distribution)
+        self.distribution = distribution
+        self.error_type = error_type
+
+
+def _required_import_versions() -> dict[str, str]:
+    """Import every required package and return its installed version.
+
+    Only ``smoke`` uses this. Run records use ``_dependency_versions``, which reads
+    package metadata without importing anything (#152).
+    """
+
     versions: dict[str, str] = {}
     for distribution, module in _REQUIRED_IMPORTS.items():
-        importlib.import_module(module)
-        versions[distribution] = importlib.metadata.version(distribution)
+        try:
+            importlib.import_module(module)
+            versions[distribution] = importlib.metadata.version(distribution)
+        except Exception as error:  # noqa: BLE001 - a broken native library is not an ImportError
+            raise _RequiredImportFailed(distribution, type(error).__name__) from None
     return versions
 
 
 def _smoke(config_path: Path) -> int:
     config = load_config(config_path)
+    try:
+        dependencies = _required_import_versions()
+    except _RequiredImportFailed as failed:
+        return _refuse(
+            "required_import_failed",
+            package=failed.distribution,
+            error_type=failed.error_type,
+        )
     payload = {
         "status": "ok",
         "package": "voice_detector",
@@ -84,7 +105,7 @@ def _smoke(config_path: Path) -> int:
             "data_root": str(config.paths.data_root),
             "artifacts_root": str(config.paths.artifacts_root),
         },
-        "dependencies": _dependency_versions(),
+        "dependencies": dependencies,
     }
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0
@@ -294,6 +315,14 @@ def _reserve_development(
     provenance the catalog would cite, is refused, and only ``--force`` rewrites
     a committed record.
     """
+
+    from voice_detector.reservation import (
+        build_reservation_record,
+        load_reservation_spec,
+        parse_frozen_record,
+        plan_reservation,
+        verify_frozen_reservation,
+    )
 
     spec = load_reservation_spec(reservation_config)
     if manifest_dir is None:
@@ -723,6 +752,7 @@ def _eval_freeze(
         hash_directory,
         save_freeze_record,
     )
+    from voice_detector.reservation import parse_frozen_record
 
     config = load_config(config_path)
     if manifest_dir is None:
@@ -2130,6 +2160,7 @@ def _train_cnn(
 
     import yaml
 
+    from voice_detector.reservation import parse_frozen_record, verify_frozen_reservation
     from voice_detector.silence_store import ProbeRefused
     from voice_detector.training_study import STUDY_VERSION, study_version
 
@@ -2643,6 +2674,7 @@ def _build_df_manifest(args: argparse.Namespace) -> int:
         load_df_settings,
         load_df_trials,
     )
+    from voice_detector.reservation import read_frozen_record
     from voice_detector.silence_probes import writes_into_repository
 
     always = {"--metadata": args.metadata, "--source-map": args.source_map}

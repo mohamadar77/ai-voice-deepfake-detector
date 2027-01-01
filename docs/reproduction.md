@@ -67,7 +67,9 @@ uv run ruff check .
 uv run pytest
 ```
 
-`smoke` and `pytest` need no dataset, network or trained checkpoint.
+`smoke` and `pytest` need no dataset, network or trained checkpoint. `smoke` imports
+every required package and refuses (`required_import_failed`, exit 1) if one is missing
+or fails to load.
 
 ## 2. Protocol audit and manifest
 
@@ -576,6 +578,13 @@ Streamlit reads from beside the script); reach a remote host through an SSH tunn
 only passes with the original pinned bundle; with a retrained bundle, update the
 two pins in `configs/serving.yaml` in a reviewed change (a recorded decision).
 
+`voice-detector serve` and `python -m voice_detector.serving` start the same service;
+both are supported. While no request is being handled, the API closes a connection
+that sends nothing for `server.timeout_keep_alive_seconds` (5 s), or has not completed
+its request headers 5 s after their first byte (at most about 10 s in all), so connections that never send a request cannot fill uvicorn's
+`limit_concurrency` slots for long. uvicorn counts the connection that asks, so
+`/health` answers while at most `limit_concurrency` − 2 other connections are open.
+
 ## 9. Docker
 
 ```bash
@@ -587,6 +596,15 @@ smoke test, which also prints image size and cold start, is
 `VOICE_DETECTOR_BUNDLE_DIR=... scripts/docker_smoke.sh`. Measured results and the
 host they came from: [`model-card.md`](model-card.md) section 6 and
 [`environment.md`](environment.md).
+
+Run the image through compose. The root filesystem is read-only and `/tmp` is a tmpfs
+that compose provides. The `api` service's tmpfs (384 MiB) holds every upload that can
+spool at once, `server.limit_concurrency` × (`input.max_upload_bytes` +
+`input.multipart_overhead_bytes`), plus 32 MiB for the caches the image keeps there;
+`tests/test_serving_limits_fit.py` fails if a change to either file breaks that. If
+`/tmp` fills anyway, the request gets 503 `server_busy`. With a plain `docker run`,
+pass `--read-only --tmpfs /tmp:size=384m,mode=1777`; without a writable `/tmp`, every
+upload over 1 MiB fails.
 
 ## 10. Benchmarks and parity checks
 
@@ -903,7 +921,9 @@ allowlisted fields only. Non-WAV/FLAC bytes are refused before the audio library
 them, because its MP3 decoder prints upload bytes to stderr.
 
 The Streamlit UI also spools uploads over 1 MiB to a temporary file, then holds the clip
-in memory. "Score clip" first removes the clip from Streamlit's upload store and widget
+in memory. Streamlit caps each upload at 20 MiB but not how many spool at once, so the
+UI container's 256 MiB `/tmp` is sized for the single-user demo, not by construction.
+"Score clip" first removes the clip from Streamlit's upload store and widget
 state, then scores it; the page that follows shows the result with a new, empty
 uploader. The clip's name, result and spectrogram (not its audio) stay in the session
 until another clip is chosen.

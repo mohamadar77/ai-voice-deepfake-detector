@@ -85,7 +85,8 @@ Git is the only path between the two:
 1. **Local (laptop).** Branch, edit, `uvx ruff@0.16.10 check .`, and run dataset-free
    tests in an isolated env (the full locked env cannot install on an Intel Mac). Tests that need `torch`
    use `pytest.importorskip("torch")`, so they skip cleanly where `torch` is not
-   installed. On an Intel Mac `uv sync --frozen --all-groups` fails (the locked
+   installed. `voice-detector smoke` refuses in such an env (`required_import_failed`
+   for `torch`), by design. On an Intel Mac `uv sync --frozen --all-groups` fails (the locked
    `torch` has no macOS x86_64 wheel; re-observed 27 October 2026, the resolver
    reports wheels for macOS arm64 only). Commit and push.
 2. **CI (GitHub Actions).** Every push runs `uv sync --frozen --all-groups`, ruff and

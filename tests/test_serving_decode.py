@@ -161,6 +161,105 @@ def test_non_finite_samples_are_unscorable():
     assert caught.value.code == "unscorable_audio"
 
 
+def _float_wav(samples: np.ndarray, rate: int, subtype: str) -> bytes:
+    buffer = io.BytesIO()
+    sf.write(buffer, samples, rate, format="WAV", subtype=subtype)
+    return buffer.getvalue()
+
+
+def _non_finite_signal(kind: str, rate: int) -> tuple[np.ndarray, str]:
+    frames = 2 * rate
+    if kind == "stereo_float_overflow":
+        # Finite in the file; the shared decoder's float32 channel mean overflows to inf.
+        samples = np.zeros((frames, 2), dtype=np.float64)
+        samples[100] = 3e38
+        return samples, "FLOAT"
+    samples = np.zeros(frames, dtype=np.float64)
+    samples[100] = {"float_nan": np.nan, "float_inf": np.inf, "double_huge": 1e300}[kind]
+    # A finite 1e300 becomes inf when the shared decoder casts to float32.
+    return samples, "DOUBLE" if kind == "double_huge" else "FLOAT"
+
+
+@requires_librosa
+@pytest.mark.parametrize("rate", [8000, 16000, 22050, 44100, 96000])
+@pytest.mark.parametrize(
+    "kind", ["float_nan", "float_inf", "double_huge", "stereo_float_overflow"]
+)
+def test_non_finite_samples_are_unscorable_at_every_accepted_rate(kind: str, rate: int):
+    # #146: at rates other than 16 kHz the resampler raised first, which was reported
+    # as "could not be read" (400) instead of the 422 the 16 kHz path gives.
+    samples, subtype = _non_finite_signal(kind, rate)
+    data = _float_wav(samples, rate, subtype)
+    with pytest.raises(InputRejected) as caught:
+        decode_upload(data, probe_upload(data, LIMITS), 16000, LIMITS)
+    assert (caught.value.code, caught.value.status) == ("unscorable_audio", 422)
+    assert caught.value.message == "The audio contains non-finite samples."
+    assert caught.value.__cause__ is None  # no decoder exception chained on this path
+
+
+def test_an_integer_pcm_decode_failure_stays_unreadable_without_a_second_decode(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    data = audio_bytes(2.0, sample_rate=44100)
+    probe = probe_upload(data, LIMITS)
+    calls: list[int] = []
+
+    def failing(source, config):
+        calls.append(config.sample_rate_hz)
+        raise ValueError("decoder detail")
+
+    monkeypatch.setattr(decode, "load_waveform", failing)
+    with pytest.raises(InputRejected) as caught:
+        decode_upload(data, probe, 16000, LIMITS)
+    assert (caught.value.code, caught.value.status) == ("undecodable_audio", 400)
+    assert calls == [16000]
+
+
+def test_a_float_decode_failure_with_finite_samples_stays_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    data = _float_wav(np.full(88200, 0.1), 44100, "FLOAT")
+    probe = probe_upload(data, LIMITS)
+    real = load_waveform
+
+    def fail_when_resampling(source, config):
+        if config.sample_rate_hz == 16000:
+            raise ValueError("decoder detail")
+        return real(source, config)
+
+    monkeypatch.setattr(decode, "load_waveform", fail_when_resampling)
+    with pytest.raises(InputRejected) as caught:
+        decode_upload(data, probe, 16000, LIMITS)
+    assert (caught.value.code, caught.value.status) == ("undecodable_audio", 400)
+
+
+def test_a_non_finite_float_clip_whose_length_disagrees_with_its_header_stays_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # The target-rate path checks the decoded length before the values, so the
+    # native-rate check must not answer 422 where that path would answer 400.
+    data = _float_wav(np.full(88200, 0.1), 44100, "FLOAT")
+    probe = probe_upload(data, LIMITS)
+
+    def fake_decode(source, config):
+        if config.sample_rate_hz == 16000:
+            raise ValueError("decoder detail")
+        return np.full(probe.frames // 2, np.nan, dtype=np.float32)
+
+    monkeypatch.setattr(decode, "load_waveform", fake_decode)
+    with pytest.raises(InputRejected) as caught:
+        decode_upload(data, probe, 16000, LIMITS)
+    assert (caught.value.code, caught.value.status) == ("undecodable_audio", 400)
+
+
+@requires_librosa
+def test_a_finite_float_clip_at_44k_decodes_exactly_like_evaluation():
+    data = audio_bytes(2.0, sample_rate=44100, subtype="FLOAT")
+    got = decode_upload(data, probe_upload(data, LIMITS), 16000, LIMITS)
+    want = load_waveform(io.BytesIO(data), AudioConfig(sample_rate_hz=16000))
+    assert np.array_equal(got, want)
+
+
 # --- container sniffing and encodings (issue #89) ---------------------------------
 
 ALL_ENCODINGS = make_settings().input.accepted_encodings

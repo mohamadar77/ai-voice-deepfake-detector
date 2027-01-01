@@ -73,6 +73,10 @@ def run_serve(
     except Exception as error:  # noqa: BLE001 - report the class only, never decoder text
         return _refuse("warmup_failed", error_type=type(error).__name__)
 
+    # Imported before the --check return, so a check also proves that the protocol
+    # serving depends on (uvicorn's httptools protocol, #143) loads on this host.
+    from voice_detector.serving.http_deadline import HeaderDeadlineProtocol
+
     if check:
         print(
             json.dumps(
@@ -112,6 +116,9 @@ def run_serve(
         # No WebSocket support: uvicorn's WebSocket handler logs the client address,
         # path and query. An Upgrade request is answered as plain HTTP instead.
         ws="none",
+        # Named, not "auto": the header deadline (#143) is built on this protocol, and
+        # "auto" would quietly fall back to h11 without httptools.
+        http=HeaderDeadlineProtocol,
         limit_concurrency=server.limit_concurrency,
         timeout_keep_alive=server.timeout_keep_alive_seconds,
         timeout_graceful_shutdown=server.timeout_graceful_shutdown_seconds,
