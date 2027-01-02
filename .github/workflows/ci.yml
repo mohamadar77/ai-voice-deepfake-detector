@@ -1,8 +1,13 @@
 name: ci
 
+# One run per PR update: pushes run CI on main and v* tags only, pull requests run it
+# for their branch (#16). To test a branch without a PR: gh workflow run ci.yml --ref <branch>
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,11 +15,25 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write  # the test report's check run
+      pull-requests: write  # the test report's PR comment
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false  # keep the write token out of .git/config
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
+      # The Opus codec tests (augmentation, the codec study run) skip without ffmpeg
+      # (#210). Fail here if the libopus encoder is missing, so they cannot skip again.
+      - name: Install ffmpeg with libopus
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -version | head -n 1
+          ffmpeg -hide_banner -encoders | grep -q libopus
       - name: Install Python
         run: uv python install 3.12
       - name: Install locked dependencies
@@ -22,4 +41,45 @@ jobs:
       - name: Lint
         run: uv run ruff check .
       - name: Test
-        run: uv run pytest
+        run: uv run pytest --junitxml=pytest-report.xml
+      # A PR comment (updated in place on later runs), a check run that lists failed and
+      # skipped tests, and a job summary. Runs after test failures, not after a
+      # cancellation, and only when pytest wrote its report (not after a lint failure).
+      # On pull requests from forks the token is read-only, so publishing fails there
+      # without failing the build.
+      - name: Test report
+        if: (!cancelled()) && hashFiles('pytest-report.xml') != ''
+        continue-on-error: true
+        uses: EnricoMi/publish-unit-test-result-action/linux@da5b7be67623cd59bbbd1a0ce4f022050a55605f  # v2.26.0
+        with:
+          files: pytest-report.xml
+          comment_mode: always
+          check_name: Test Results
+          comment_title: Test Results
+      # A browser-readable copy of the same pytest-report.xml (no JavaScript, no network).
+      # A missing or unreadable XML gives a warning, never a changed build result.
+      - name: HTML test report
+        if: (!cancelled())
+        continue-on-error: true
+        run: |
+          if [ ! -f pytest-report.xml ]; then
+            echo "::warning::pytest-report.xml is missing, so there is no HTML report"
+            exit 0
+          fi
+          # uv resolves junit2html's jinja2 and markupsafe to their uv.lock versions.
+          if ! uv run --no-sync --with junit2html==31.1.4 \
+              junit2html pytest-report.xml pytest-report.html; then
+            rm -f pytest-report.html
+            echo "::warning::junit2html could not convert pytest-report.xml, so there is no HTML report"
+          fi
+      - name: Upload test reports
+        if: (!cancelled())
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: pytest-test-reports
+          path: |
+            pytest-report.xml
+            pytest-report.html
+          if-no-files-found: warn
+          retention-days: 14

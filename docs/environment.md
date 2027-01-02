@@ -89,8 +89,10 @@ Git is the only path between the two:
    for `torch`), by design. On an Intel Mac `uv sync --frozen --all-groups` fails (the locked
    `torch` has no macOS x86_64 wheel; re-observed 27 October 2026, the resolver
    reports wheels for macOS arm64 only). Commit and push.
-2. **CI (GitHub Actions).** Every push runs `uv sync --frozen --all-groups`, ruff and
-   the full pytest suite on Linux x86_64, the same platform as the host, without data.
+2. **CI (GitHub Actions).** Every pull request update and every push to `main` runs
+   `uv sync --frozen --all-groups`, ruff and the full pytest suite on Linux x86_64, the
+   same platform as the host, without data. A branch without a pull request gets no CI
+   on push: open a draft pull request, or run `gh workflow run ci.yml --ref <branch>`.
 3. **Target (this host, over SSH).** On the pushed commit:
    `git fetch && git checkout <branch> && git pull`, then
    `uv sync --frozen --all-groups && uv run ruff check . && uv run pytest`.
