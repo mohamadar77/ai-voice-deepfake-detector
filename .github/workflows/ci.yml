@@ -66,7 +66,7 @@ jobs:
             echo "::warning::pytest-report.xml is missing, so there is no HTML report"
             exit 0
           fi
-          # --with adds only junit2html; jinja2 and markupsafe come from uv.lock.
+          # uv resolves junit2html's jinja2 and markupsafe to their uv.lock versions.
           if ! uv run --no-sync --with junit2html==31.1.4 \
               junit2html pytest-report.xml pytest-report.html; then
             rm -f pytest-report.html

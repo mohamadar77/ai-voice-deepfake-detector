@@ -125,8 +125,9 @@ The existing `.github/workflows/ci.yml` workflow is the baseline. It:
 6. reports the results, even when tests fail.
 
 The report steps never change the build result: the install, lint and test steps decide it.
-The report steps need no project dependency beyond `uv.lock`: `junit2html` is added only
-for that step, on top of the locked jinja2 and markupsafe.
+The report steps add no project dependency: `junit2html` is installed only for that step,
+and uv resolves its jinja2 and markupsafe to the versions in `uv.lock` (by version, not
+by the lock's hashes).
 
 | Where | What it shows |
 | --- | --- |
