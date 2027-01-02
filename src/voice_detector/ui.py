@@ -171,7 +171,9 @@ def no_spectrogram_message() -> str:
         import voice_detector.cnn_dataset  # noqa: F401
     except Exception:  # noqa: BLE001 - any import failure means no picture either way
         return "No spectrogram: this build cannot draw one, so the picture is unavailable."
-    return "No spectrogram: the model's display settings are unavailable."
+    # "or unusable": the settings may have arrived and been refused by the bounds above,
+    # which is not the same as the API never publishing them.
+    return "No spectrogram: the model's display settings are unavailable or unusable."
 
 
 def mel_from_model_info(info: Mapping[str, Any] | None) -> MelSpec | None:

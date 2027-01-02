@@ -289,7 +289,10 @@ def test_the_page_blames_the_api_when_the_drawing_library_is_there(stub_melspec)
     # library importable, a blank space really does mean the API told us nothing.
     from voice_detector.ui import no_spectrogram_message
 
-    assert "display settings" in no_spectrogram_message()
+    message = no_spectrogram_message()
+    # Both halves: settings that never arrived, and settings the bounds refused.
+    assert "display settings" in message
+    assert "unavailable or unusable" in message
 
 
 def test_the_page_blames_itself_when_the_drawing_library_is_missing(
