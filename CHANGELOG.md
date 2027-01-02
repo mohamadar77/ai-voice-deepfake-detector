@@ -6,6 +6,11 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 ## Unreleased
 
+Logistic-regression scoring ([#164](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/164)):
+`eval-score` now averages window margins in float64, as training does. Stored
+predictions and published results are unchanged. New LR scores can differ from
+earlier stores by about 1e-7, which can move a clip exactly on the decision threshold.
+
 Continuous integration ([#210](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/210),
 [#16](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/16)): CI installs
 ffmpeg with libopus, so the Opus codec tests run instead of skipping. Pushes now run CI only

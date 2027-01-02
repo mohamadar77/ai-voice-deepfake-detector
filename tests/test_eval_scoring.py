@@ -8,6 +8,7 @@ import json
 import os
 import pickle
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -15,8 +16,10 @@ import pytest
 import yaml
 from test_evaluation import _candidate, _draft_record
 
+from voice_detector.baseline import score_split
 from voice_detector.eval_scoring import (
     AudioChecksumError,
+    LrClipScorer,
     ParallelConfig,
     ParityTolerances,
     ScoringPreflightError,
@@ -37,6 +40,7 @@ from voice_detector.eval_scoring import (
     validate_scoring_rows,
 )
 from voice_detector.evaluation import freeze_identity_hash, freeze_record, mark_scored
+from voice_detector.features import SplitFeatures
 from voice_detector.metrics import METRICS_VERSION
 from voice_detector.prediction_store import (
     completed_pairs,
@@ -46,6 +50,7 @@ from voice_detector.prediction_store import (
     read_predictions,
     set_metadata_once,
 )
+from voice_detector.preprocessing import PreprocessingConfig
 from voice_detector.scoring import (
     CNN_AGGREGATION_RULE,
     DECISION_RULE,
@@ -53,6 +58,40 @@ from voice_detector.scoring import (
     SCORE_DIRECTION,
     WaveformScore,
 )
+
+# ---------------------------------------------------------------------------
+# Scorers
+# ---------------------------------------------------------------------------
+
+
+def test_lr_clip_score_uses_float64_aggregation(monkeypatch):
+    # Stub float32 margins: separate clips with unequal window counts.
+    clips = [
+        np.array([[0.1], [0.2], [0.3]], dtype=np.float32),
+        np.array([[0.4], [0.5]], dtype=np.float32),
+    ]
+    pipeline = SimpleNamespace(decision_function=lambda x: x[:, 0])
+    config = PreprocessingConfig()
+    split = SplitFeatures(
+        split="development",
+        clip_ids=np.array(["c0", "c1"]),
+        labels=np.array(["bonafide", "spoof"]),
+        window_counts=np.array([len(clip) for clip in clips]),
+        features=np.concatenate(clips),
+        cache_key="test-key",
+        preprocessing_version=config.version,
+        feature_dim=1,
+    )
+    _, _, training_scores = score_split(pipeline, split)
+    scorer = LrClipScorer(pipeline, config, threshold=0.2)
+    for i, clip in enumerate(clips):
+        monkeypatch.setattr(
+            "voice_detector.preprocessing.clip_feature_matrix", lambda *_, clip=clip: clip
+        )
+        scored = scorer.score_waveform(np.zeros(1, dtype=np.float32))
+        assert scored.clip_score == training_scores[i]
+        assert scored.n_windows == len(clip)
+
 
 # ---------------------------------------------------------------------------
 # Bundles
