@@ -78,15 +78,19 @@ class MelInfo(_Model):
     already carries the run record's ``mel_config.mel_version``.
     """
 
-    # The upper bounds are sanity, not policy: far above any audio rate or transform
-    # size, they keep a published value in a range arithmetic can hold.
-    sample_rate_hz: int = Field(gt=0, le=10_000_000)
-    n_fft: int = Field(gt=0, le=10_000_000)
-    hop_length: int = Field(gt=0, le=10_000_000)
-    n_mels: int = Field(gt=0, le=10_000_000)
+    # The bounds are sanity, not policy: far above any audio rate or transform size, they
+    # keep a published value in a range arithmetic can hold and a window a client can
+    # allocate. ``strict`` so that ``true`` is not read as 1: pydantic's lax mode coerces
+    # a bool into an int field, and a published setting must be the number it looks like.
+    sample_rate_hz: int = Field(gt=0, le=10_000_000, strict=True)
+    n_fft: int = Field(gt=0, le=10_000_000, strict=True)
+    hop_length: int = Field(gt=0, le=10_000_000, strict=True)
+    n_mels: int = Field(gt=0, le=10_000_000, strict=True)
     fmin: float = Field(ge=0, allow_inf_nan=False)
     fmax: float = Field(gt=0, allow_inf_nan=False)
-    window_seconds: float = Field(gt=0, allow_inf_nan=False)
+    # 60 s is twice the longest upload ``configs/serving.yaml`` accepts: a window no real
+    # bundle exceeds, and small enough that a client can hold one.
+    window_seconds: float = Field(gt=0, le=60.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _check_band(self) -> MelInfo:
@@ -96,6 +100,15 @@ class MelInfo(_Model):
         # pydantic does not wrap, so it would escape the caller's ValueError handling.
         if 2 * self.fmax > self.sample_rate_hz:
             raise ValueError("fmax must not exceed the Nyquist frequency")
+        # A transform cannot be wider than the window it runs on. Without this a client
+        # that pads to one window allocates sample_rate_hz * window_seconds samples for a
+        # spectrogram of nothing, which is how a hostile pair of legal-looking values
+        # becomes a MemoryError rather than a refusal.
+        window_samples = self.sample_rate_hz * self.window_seconds
+        if self.n_fft > window_samples:
+            raise ValueError("n_fft must not exceed the number of samples in one window")
+        if self.hop_length > window_samples:
+            raise ValueError("hop_length must not exceed the number of samples in one window")
         return self
 
 

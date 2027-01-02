@@ -269,6 +269,11 @@ def test_a_clip_is_scored_and_said_to_have_no_picture_when_the_model_publishes_n
     # #137: the page never falls back to MelSpec's defaults; it says so and keeps the score.
     at = _score_once("no_mel")
     assert at.metric[0].value == "Flagged: spoof-like score"
-    assert "No spectrogram: the model's display settings are unavailable." in _texts(at.info)
+    # The exact sentence depends on whether this machine can import the drawing library,
+    # so pin the page to the helper that decides it rather than to one environment.
+    from voice_detector.ui import no_spectrogram_message
+
+    assert no_spectrogram_message() in _texts(at.info)
+    assert "No spectrogram:" in _texts(at.info)
     # It is the settings that are missing, not a picture that failed to draw.
     assert "could not be drawn" not in _texts(at.info)

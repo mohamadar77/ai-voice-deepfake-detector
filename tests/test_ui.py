@@ -270,12 +270,41 @@ def test_mel_from_model_info_reads_the_settings_with_a_stubbed_melspec(stub_mels
         {**FAKE_MEL, "fmax": float("nan")},
         {**FAKE_MEL, "sample_rate_hz": 10**400},  # float() raises OverflowError
         {**FAKE_MEL, "n_mels": None},
+        {**FAKE_MEL, "window_seconds": 1e6},  # a window the page could not allocate
+        {**FAKE_MEL, "window_seconds": 60.1},
+        {**FAKE_MEL, "n_fft": 100_000},  # wider than one 4 s window at 16 kHz
+        {**FAKE_MEL, "hop_length": 100_000},
+        {**FAKE_MEL, "n_fft": True},  # float(True) is 1.0, which is not a transform size
+        {**FAKE_MEL, "n_mels": False},
         {key: value for key, value in FAKE_MEL.items() if key != "fmax"},
     ],
 )
 def test_the_validation_itself_refuses_bad_settings(mel, stub_melspec) -> None:
     # With MelSpec importable, only the checks in mel_from_model_info can return None.
     assert mel_from_model_info({"mel": mel}) is None
+
+
+def test_the_page_blames_the_api_when_the_drawing_library_is_there(stub_melspec) -> None:
+    # The stub stands in for torchaudio, which this machine does not have: with the
+    # library importable, a blank space really does mean the API told us nothing.
+    from voice_detector.ui import no_spectrogram_message
+
+    assert "display settings" in no_spectrogram_message()
+
+
+def test_the_page_blames_itself_when_the_drawing_library_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Saying "the model's display settings are unavailable" here would send a reader to
+    # the API for a fault that is in this build.
+    import sys
+
+    from voice_detector.ui import no_spectrogram_message
+
+    monkeypatch.setitem(sys.modules, "voice_detector.cnn_dataset", None)
+    message = no_spectrogram_message()
+    assert "this build cannot draw one" in message
+    assert "display settings" not in message
 
 
 def test_mel_from_model_info_raises_on_nothing_a_server_could_send(stub_melspec) -> None:

@@ -147,6 +147,7 @@ def fetch_model_info(client: HttpClient) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+_MAX_WINDOW_SECONDS = 60.0  # as serving.schema.MelInfo caps it
 _MEL_KEYS = (
     "sample_rate_hz",
     "n_fft",
@@ -156,6 +157,21 @@ _MEL_KEYS = (
     "fmax",
     "window_seconds",
 )
+
+
+def no_spectrogram_message() -> str:
+    """Why this page is drawing no spectrogram.
+
+    Two different failures reach the same blank space, and saying "the settings are
+    unavailable" when it is the drawing library that is missing sends a reader to the
+    API for a fault that is in this build (#137).
+    """
+
+    try:
+        import voice_detector.cnn_dataset  # noqa: F401
+    except Exception:  # noqa: BLE001 - any import failure means no picture either way
+        return "No spectrogram: this build cannot draw one, so the picture is unavailable."
+    return "No spectrogram: the model's display settings are unavailable."
 
 
 def mel_from_model_info(info: Mapping[str, Any] | None) -> MelSpec | None:
@@ -179,6 +195,10 @@ def mel_from_model_info(info: Mapping[str, Any] | None) -> MelSpec | None:
     mel = info.get("mel")
     if not isinstance(mel, Mapping) or any(key not in mel for key in _MEL_KEYS):
         return None
+    # Before float(): ``float(True)`` is 1.0, and a published setting must be the number
+    # it looks like. MelInfo refuses a bool with ``strict``; this is that check here.
+    if any(isinstance(mel[key], bool) for key in _MEL_KEYS):
+        return None
     try:
         values = {key: float(mel[key]) for key in _MEL_KEYS}
     except (TypeError, ValueError, OverflowError):
@@ -193,6 +213,15 @@ def mel_from_model_info(info: Mapping[str, Any] | None) -> MelSpec | None:
     if values["fmin"] >= values["fmax"]:
         return None
     if values["fmax"] > values["sample_rate_hz"] / 2:
+        return None
+    if values["window_seconds"] > _MAX_WINDOW_SECONDS:
+        return None
+    # A transform cannot be wider than the window it runs on, and without this the
+    # padding below would allocate sample_rate_hz * window_seconds samples for a
+    # spectrogram of nothing: a hostile pair of legal-looking values turning into a
+    # MemoryError instead of an empty picture. MelInfo refuses the same pair.
+    window_samples = values["sample_rate_hz"] * values["window_seconds"]
+    if values["n_fft"] > window_samples or values["hop_length"] > window_samples:
         return None
     # Whole numbers only, read from the converted values: re-reading the payload here
     # could raise, and this function promises never to.
@@ -562,7 +591,7 @@ def _render_outcome(st: Any, page: ClipPage) -> None:  # pragma: no cover - UI g
             st.warning(warning["message"])
         st.write({name: result[name] for name in _DETAIL_FIELDS})
         if outcome.mel is None:
-            st.info("No spectrogram: the model's display settings are unavailable.")
+            st.info(no_spectrogram_message())
         else:
             try:
                 if outcome.spectrogram is None:

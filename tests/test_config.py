@@ -1,6 +1,8 @@
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+import yaml
 
 from voice_detector.config import expand_environment_values, load_config
 from voice_detector.preprocessing import PreprocessingConfigError
@@ -78,13 +80,36 @@ def test_plain_form_requires_the_variable_but_allows_empty(
 # --- the shared audio settings, checked for every path (#137) ---------------
 
 
+def _configs_with_an_audio_section() -> list[Path]:
+    """Every committed config that declares ``audio``, found rather than listed, so a
+    config added later is covered without editing this test. Reads YAML only: no
+    network, no dataset, no checkpoint."""
+
+    root = Path(__file__).parents[1]
+    found = []
+    for path in sorted((root / "configs").glob("**/*.yaml")):
+        try:
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError:  # a fixture that is deliberately not valid YAML
+            continue
+        if isinstance(loaded, Mapping) and "audio" in loaded:
+            found.append(path)
+    return found
+
+
+def test_the_search_for_committed_audio_sections_finds_something() -> None:
+    # Guards the guard: a glob that matched nothing would make the test below vacuous.
+    names = {path.name for path in _configs_with_an_audio_section()}
+    assert "default.yaml" in names
+
+
 @pytest.mark.parametrize(
-    "name", ["configs/default.yaml", "configs/example.local.yaml", "configs/phase2/default.yaml"]
+    "path", _configs_with_an_audio_section(), ids=lambda path: str(path.name)
 )
-def test_every_committed_config_with_an_audio_section_still_loads(name: str) -> None:
+def test_every_committed_config_with_an_audio_section_still_loads(path: Path) -> None:
     # The pinned Phase 2 copy included: the guard must not refuse what is committed.
     root = Path(__file__).parents[1]
-    assert load_config(root / name, project_root=root).raw["audio"]["mono"] is True
+    assert load_config(path, project_root=root).raw["audio"]["mono"] is True
 
 
 def test_load_config_refuses_a_config_that_asks_for_anything_but_mono(tmp_path: Path) -> None:
