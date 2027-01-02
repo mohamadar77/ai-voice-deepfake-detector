@@ -20,6 +20,14 @@ published Mel settings cannot describe a spectrogram is refused at startup
 score, threshold, preprocessing fingerprint, frozen record or `/predict` response changes, and
 the `/ready` body is byte-identical.
 
+Continuous integration ([#210](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/210),
+[#16](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/16)): CI installs
+ffmpeg with libopus, so the Opus codec tests run instead of skipping. Pushes now run CI only
+on `main` and `v*` tags; a branch without a pull request gets CI with
+`gh workflow run ci.yml --ref <branch>` or a draft pull request. Each run publishes a
+"Test Results" check and pull request comment, and keeps the JUnit XML and an HTML copy as
+the `pytest-test-reports` artifact for 14 days (`docs/repository-guide.md`).
+
 Silence-robust training, work package 3c ([#84](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/84)):
 the new `compare-silence` command reads `probe-dev` stores of E1 and E2 and writes one
 aggregate report with each stage's reading (design 6.2 to 6.5 as revision 2 reads them) and
