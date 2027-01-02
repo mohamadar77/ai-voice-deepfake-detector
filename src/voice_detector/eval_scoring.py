@@ -520,7 +520,7 @@ class LrClipScorer:
         from voice_detector.preprocessing import clip_feature_matrix
 
         features = clip_feature_matrix(waveform, self._pre_config)
-        window_scores = self._pipeline.decision_function(features)
+        window_scores = self._pipeline.decision_function(features).astype(np.float64)
         return WaveformScore(
             clip_score=float(window_scores.mean()), n_windows=int(len(window_scores))
         )
