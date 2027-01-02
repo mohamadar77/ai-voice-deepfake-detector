@@ -21,9 +21,10 @@ never scored stays in the UI process's memory.
 from __future__ import annotations
 
 import io
+import math
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -134,7 +135,7 @@ def score_clip(client: HttpClient, filename: str, data: bytes) -> dict[str, Any]
 
 
 def fetch_model_info(client: HttpClient) -> dict[str, Any] | None:
-    """Fetch ``/model`` (notice, limitations, threshold basis); ``None`` if unavailable."""
+    """Fetch ``/model`` (limitations, threshold basis, Mel settings); ``None`` if unavailable."""
 
     response = client.get("/model")
     if response.status_code != 200:
@@ -146,6 +147,108 @@ def fetch_model_info(client: HttpClient) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+_MAX_WINDOW_SECONDS = 60.0  # as serving.schema.MelInfo caps it
+_MEL_KEYS = (
+    "sample_rate_hz",
+    "n_fft",
+    "hop_length",
+    "n_mels",
+    "fmin",
+    "fmax",
+    "window_seconds",
+)
+
+
+def no_spectrogram_message() -> str:
+    """Why this page is drawing no spectrogram.
+
+    Two different failures reach the same blank space, and saying "the settings are
+    unavailable" when it is the drawing library that is missing sends a reader to the
+    API for a fault that is in this build (#137).
+    """
+
+    try:
+        import voice_detector.cnn_dataset  # noqa: F401
+    except Exception:  # noqa: BLE001 - any import failure means no picture either way
+        return "No spectrogram: this build cannot draw one, so the picture is unavailable."
+    # "or unusable": the settings may have arrived and been refused by the bounds above,
+    # which is not the same as the API never publishing them.
+    return "No spectrogram: the model's display settings are unavailable or unusable."
+
+
+def mel_from_model_info(info: Mapping[str, Any] | None) -> MelSpec | None:
+    """The deployed model's log-Mel settings from a ``/model`` payload, or ``None``.
+
+    ``None`` whenever the API cannot tell us what the model saw: no payload, a family
+    with no Mel front end (``mel: null``), an older server without the field, or values
+    that cannot describe a spectrogram. The page then draws no picture rather than one
+    with :class:`MelSpec`'s defaults, which need not be this bundle's (#137).
+
+    The service validates the same invariants before it serves them
+    (``serving.schema.MelInfo``); they are repeated here because this client cannot
+    assume the API it is talking to is of its own generation.
+
+    This never raises: a clip that was scored keeps its score even where the settings
+    cannot be read or :class:`MelSpec` cannot be imported at all.
+    """
+
+    if info is None:
+        return None
+    mel = info.get("mel")
+    if not isinstance(mel, Mapping) or any(key not in mel for key in _MEL_KEYS):
+        return None
+    # Before float(): ``float(True)`` is 1.0, and a published setting must be the number
+    # it looks like. MelInfo refuses a bool with ``strict``; this is that check here.
+    if any(isinstance(mel[key], bool) for key in _MEL_KEYS):
+        return None
+    try:
+        values = {key: float(mel[key]) for key in _MEL_KEYS}
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError too: ``float()`` raises it for an integer too large to convert,
+        # and this function must not raise on any payload a server could send.
+        return None
+    if not all(math.isfinite(value) for value in values.values()):
+        return None
+    positive = set(_MEL_KEYS) - {"fmin"}  # fmin may be 0 Hz, as MelInfo allows
+    if not all(values[key] > 0.0 for key in positive) or values["fmin"] < 0.0:
+        return None
+    if values["fmin"] >= values["fmax"]:
+        return None
+    if values["fmax"] > values["sample_rate_hz"] / 2:
+        return None
+    if values["window_seconds"] > _MAX_WINDOW_SECONDS:
+        return None
+    # A transform cannot be wider than the window it runs on, and without this the
+    # padding below would allocate sample_rate_hz * window_seconds samples for a
+    # spectrogram of nothing: a hostile pair of legal-looking values turning into a
+    # MemoryError instead of an empty picture. MelInfo refuses the same pair.
+    window_samples = values["sample_rate_hz"] * values["window_seconds"]
+    if values["n_fft"] > window_samples or values["hop_length"] > window_samples:
+        return None
+    # Whole numbers only, read from the converted values: re-reading the payload here
+    # could raise, and this function promises never to.
+    whole = ("sample_rate_hz", "n_fft", "hop_length", "n_mels")
+    if any(values[key] != int(values[key]) for key in whole):
+        return None
+
+    try:
+        # MelSpec lives beside torchaudio; where that cannot be imported the page can
+        # draw no spectrogram anyway, so "no settings" is the honest answer.
+        from voice_detector.cnn_dataset import MelSpec as _MelSpec
+
+        return _MelSpec(
+            sample_rate_hz=int(values["sample_rate_hz"]),
+            n_fft=int(values["n_fft"]),
+            hop_length=int(values["hop_length"]),
+            n_mels=int(values["n_mels"]),
+            fmin=values["fmin"],
+            fmax=values["fmax"],
+            window_seconds=values["window_seconds"],
+        )
+    except Exception:  # noqa: BLE001 - the score stands even if the picture cannot
+        return None
+
+
 @dataclass(frozen=True)
 class ClipOutcome:
     """What the page shows about one clip: an API result or an error, never the audio."""
@@ -154,6 +257,7 @@ class ClipOutcome:
     result: dict[str, Any] | None = None
     error: str | None = None
     spectrogram: np.ndarray | None = None
+    mel: MelSpec | None = None
 
 
 @dataclass
@@ -192,12 +296,30 @@ def api_client(api_url: str) -> Any:
 def score_outcome(
     client_factory: Callable[[str], Any], api_url: str, filename: str, data: bytes
 ) -> ClipOutcome:
-    """Score one clip and prepare what the page shows; API failures become an error."""
+    """Score one clip and prepare what the page shows; API failures become an error.
+
+    Two calls per clip: ``/model`` for the settings the picture is drawn with, then
+    ``/predict``. The page also reads ``/model`` once per run for the limitations, so a
+    scored clip costs one extra request against the local API; the alternative, passing
+    settings from the page run into this callback, would draw a clip with the settings of
+    whichever bundle was deployed when the button was drawn.
+    """
 
     import httpx
 
+    mel: MelSpec | None = None
     try:
         with client_factory(api_url) as client:
+            # On the client that is already open, so the picture's settings and the score
+            # come from the same round of calls, and in its own ``try``: a display setting
+            # must never cost a score (#137). Before the score, not after, because a page
+            # run that is stopped while scoring must still end with its outcome stored
+            # (see :class:`ClipPage`); another request after the score can be interrupted
+            # between obtaining the score and keeping it.
+            try:
+                mel = mel_from_model_info(fetch_model_info(client))
+            except Exception:  # noqa: BLE001 - nothing about the picture may cost a score
+                mel = None
             result = score_clip(client, filename, data)
     except ApiError as error:
         return ClipOutcome(filename, error=error.detail)
@@ -205,11 +327,13 @@ def score_outcome(
         return ClipOutcome(
             filename, error="The clip was not scored: the scoring API did not answer."
         )
-    try:
-        spectrogram = display_spectrogram(data)
-    except Exception:  # noqa: BLE001 - the score stands even if the picture fails
-        spectrogram = None
-    return ClipOutcome(filename, result=result, spectrogram=spectrogram)
+    spectrogram = None
+    if mel is not None:
+        try:
+            spectrogram = display_spectrogram(data, mel)
+        except Exception:  # noqa: BLE001 - the score stands even if the picture fails
+            spectrogram = None
+    return ClipOutcome(filename, result=result, spectrogram=spectrogram, mel=mel)
 
 
 def score_upload(page: ClipPage, client_factory: Callable[[str], Any], api_url: str) -> None:
@@ -341,7 +465,13 @@ def display_spectrogram(
 
 
 def spectrogram_figure(spectrogram: np.ndarray, mel: MelSpec | None = None) -> Any:
-    """Matplotlib figure of a log-Mel array; the caller closes it."""
+    """Matplotlib figure of a log-Mel array; the caller closes it.
+
+    ``mel`` must be the settings the array was computed with, so the axes and the label
+    describe the deployed model's window rather than a default one. The fallback is for
+    a caller that built the array with :class:`MelSpec`'s own defaults; the page always
+    passes the settings it took from ``/model`` (#137).
+    """
 
     from matplotlib.figure import Figure
 
@@ -357,7 +487,7 @@ def spectrogram_figure(spectrogram: np.ndarray, mel: MelSpec | None = None) -> A
         aspect="auto",
         extent=(0.0, seconds, 0.0, mel.n_mels),
     )
-    axis.set_xlabel("Time (s), first 4 s window")
+    axis.set_xlabel(f"Time (s), first {mel.window_seconds:g} s window")
     axis.set_ylabel("Mel bin")
     axis.set_title("Log-Mel spectrogram (display only, not normalized)")
     figure.colorbar(image, ax=axis, label="log energy")
@@ -462,14 +592,23 @@ def _render_outcome(st: Any, page: ClipPage) -> None:  # pragma: no cover - UI g
         for warning in result["warnings"]:
             st.warning(warning["message"])
         st.write({name: result[name] for name in _DETAIL_FIELDS})
-        try:
-            if outcome.spectrogram is None:
-                raise ValueError("no spectrogram")
-            figure = spectrogram_figure(outcome.spectrogram)
-            st.pyplot(figure)
-            figure.clear()
-        except Exception:  # noqa: BLE001 - the score stands even if the picture fails
-            st.info("The spectrogram could not be drawn for this clip.")
+        if outcome.mel is None:
+            st.info(no_spectrogram_message())
+        else:
+            try:
+                if outcome.spectrogram is None:
+                    raise ValueError("no spectrogram")
+                figure = spectrogram_figure(outcome.spectrogram, outcome.mel)
+                st.pyplot(figure)
+                figure.clear()
+            except Exception:  # noqa: BLE001 - the score stands even if the picture fails
+                st.info("The spectrogram could not be drawn for this clip.")
+            else:
+                # Outside the drawing block: a caption is not a drawing failure, and
+                # ``n_windows`` is only guaranteed to be present, not to be a number.
+                windows = result["n_windows"]
+                if isinstance(windows, int) and windows > 1:
+                    st.caption(f"The picture is the first window of {windows} scored.")
     st.caption("The clip has been removed from this page. Upload it again to rescore.")
 
 

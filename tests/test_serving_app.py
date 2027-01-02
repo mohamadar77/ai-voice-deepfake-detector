@@ -15,7 +15,7 @@ import pytest
 import soundfile as sf
 from conftest import requires_librosa
 from fastapi.testclient import TestClient
-from serving_fakes import BUNDLE_HASH, FakeScorer, audio_bytes, make_settings
+from serving_fakes import BUNDLE_HASH, FAKE_MEL, FakeScorer, audio_bytes, make_settings
 from starlette import formparsers
 
 from voice_detector.preprocessing import AudioConfig, load_waveform
@@ -361,3 +361,148 @@ def test_responses_are_valid_json_without_nan():
     with _client(FakeScorer()) as client:
         text = _post(client, audio_bytes(2.0)).text
     json.loads(text, parse_constant=lambda c: pytest.fail(f"non-finite constant {c}"))
+
+
+# --- /model publishes the deployed bundle's Mel settings (#137) -------------
+
+
+def test_model_info_publishes_the_bundles_mel_settings_under_schema_v2():
+    # So a client (the UI) can draw what the model saw instead of guessing. A field
+    # added under extra="forbid" is a contract change, hence the version bump.
+    with _client(FakeScorer()) as client:
+        info = client.get("/model").json()
+
+    assert info["schema_version"] == "model-info-v2"
+    assert info["mel"] == FAKE_MEL
+    assert set(info["mel"]) == {
+        "sample_rate_hz",
+        "n_fft",
+        "hop_length",
+        "n_mels",
+        "fmin",
+        "fmax",
+        "window_seconds",
+    }
+
+
+def test_model_info_carries_no_mel_for_a_family_without_one():
+    # null, not an absent key: "this family has no Mel front end" is not "an old server".
+    with _client(FakeScorer(describe_mel=False)) as client:
+        payload = client.get("/model").json()
+
+    assert payload["mel"] is None
+    assert "mel" in payload
+
+
+def test_model_info_never_publishes_normalization_statistics_or_paths():
+    # The mel block is an allowlist: nothing model-internal and nothing from disk.
+    with _client(FakeScorer()) as client:
+        payload = client.get("/model").json()
+
+    assert not {"mean", "std", "checkpoint", "state_dict", "path"} & set(payload["mel"])
+    for forbidden in ("state_dict", ".pt", "artifacts/", "/private/"):
+        assert forbidden not in client.get("/model").text
+
+
+def test_the_published_settings_cannot_ask_a_client_for_an_impossible_window():
+    # sample_rate_hz * window_seconds is what a client allocates to pad one window, so
+    # two individually legal-looking values must not multiply into 10**13 samples.
+    from voice_detector.serving.service import ModelDescriptionError, ScoringService
+
+    hostile = {**FAKE_MEL, "sample_rate_hz": 10_000_000, "window_seconds": 1e6}
+    with pytest.raises(ModelDescriptionError):
+        ScoringService(FakeScorer(mel=hostile), make_settings())
+
+
+def test_the_deployed_bundles_own_settings_are_still_accepted():
+    # The bounds above must not exclude what is actually deployed: configs/cnn_study.yaml.
+    from voice_detector.serving.schema import MelInfo
+
+    deployed = MelInfo(
+        sample_rate_hz=16000,
+        n_fft=400,
+        hop_length=160,
+        n_mels=64,
+        fmin=20.0,
+        fmax=8000.0,
+        window_seconds=4.0,
+    )
+    assert (deployed.n_fft, deployed.fmax) == (400, 8000.0)
+
+
+def test_a_bundle_whose_description_is_not_a_mapping_of_settings_is_refused():
+    # Its own exception type, so an operator is sent to the description, not the hashes.
+    from voice_detector.serving.service import ModelDescriptionError, ScoringService
+
+    for mel in ("nonsense", [FAKE_MEL], 7, {1: 2}, {}):
+        with pytest.raises(ModelDescriptionError):
+            ScoringService(FakeScorer(mel=mel), make_settings())
+
+
+def test_an_unverified_bundle_is_not_reported_as_a_description_problem():
+    # The hash guard predates #137 and keeps its own behaviour: it is the bundle that is
+    # wrong, not what the bundle says about itself.
+    from voice_detector.serving.service import ModelDescriptionError, ScoringService
+
+    scorer = FakeScorer()
+    scorer.bundle_hash = None
+
+    with pytest.raises(ValueError) as refusal:
+        ScoringService(scorer, make_settings())
+    assert not isinstance(refusal.value, ModelDescriptionError)
+    assert "hash-verified" in str(refusal.value)
+
+
+def test_a_bundle_with_impossible_mel_settings_cannot_build_a_service():
+    # Fails when the service is built, not per request: /model and /ready must never
+    # answer 500 because of what a bundle published about itself.
+    from voice_detector.serving.service import ScoringService
+
+    broken = (
+        {**FAKE_MEL, "fmax": 10.0},  # below fmin
+        {**FAKE_MEL, "fmax": 9000.0},  # above Nyquist at 16 kHz
+        {**FAKE_MEL, "n_mels": 0},
+        {**FAKE_MEL, "window_seconds": float("nan")},
+        {**FAKE_MEL, "sample_rate_hz": 10**400},  # dividing this would overflow
+        {**FAKE_MEL, "fmin": None},
+        {**FAKE_MEL, "window_seconds": 1e6},  # a window no client could allocate
+        {**FAKE_MEL, "window_seconds": 60.1},  # just over the cap
+        {**FAKE_MEL, "n_fft": 100_000},  # wider than one 4 s window at 16 kHz
+        {**FAKE_MEL, "hop_length": 100_000},
+        {**FAKE_MEL, "n_fft": True},  # a bool is not a transform size
+        {**FAKE_MEL, "n_mels": False},
+    )
+    from voice_detector.serving.service import ModelDescriptionError
+
+    for mel in broken:
+        with pytest.raises(ModelDescriptionError):
+            ScoringService(FakeScorer(mel=mel), make_settings())
+
+
+def test_a_mel_at_exactly_nyquist_is_accepted():
+    # The deployed bundle is 8000 Hz at 16 kHz; the bound is inclusive.
+    from voice_detector.serving.service import ScoringService
+
+    service = ScoringService(FakeScorer(mel={**FAKE_MEL, "fmax": 8000.0}), make_settings())
+    assert service.model_info().mel is not None
+
+
+def test_ready_does_not_depend_on_the_whole_model_payload():
+    # /ready is a readiness probe: a problem in the heavier payload must not turn it
+    # into a 500, and its body is unchanged.
+    with _client(FakeScorer()) as client:
+        app = client.app
+
+        def _broken() -> None:
+            raise RuntimeError("model_info must not be called by /ready")
+
+        app.state.service.model_info = _broken
+        ready = client.get("/ready")
+
+    assert ready.status_code == 200
+    assert ready.json() == {
+        "status": "ready",
+        "model_id": "cnn_fake",
+        "model_version": "cnn:fake",
+        "preprocessing_version": "mel-v1",
+    }

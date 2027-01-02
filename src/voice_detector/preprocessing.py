@@ -36,6 +36,50 @@ AudioSource = str | Path | BinaryIO
 PREPROCESSING_VERSION = "mfcc-v2"
 
 
+class PreprocessingConfigError(ValueError):
+    """The configuration asks for preprocessing this code does not apply on every path.
+
+    A ``ValueError`` so that callers which already refuse on one keep working.
+    """
+
+
+def check_audio_section(raw: Mapping[str, Any]) -> None:
+    """Refuse an ``audio`` section no path can honour (#137).
+
+    ``audio.mono`` is read into :class:`AudioConfig` by
+    :meth:`PreprocessingConfig.from_mapping`, which only the MFCC/LR and eval-score
+    commands call. Every CNN-era caller builds ``AudioConfig(sample_rate_hz=...)``
+    and therefore averages channels whatever the configuration says, so
+    ``mono: false`` would change MFCC features alone and silently give the two model
+    families different audio. Refusing here keeps one audio path.
+
+    This guards the configuration route only: ``load_waveform`` and
+    ``AudioConfig.mono`` are unchanged as a library API.
+
+    Note that ``features.preprocessing_fingerprint`` already records ``mono=``,
+    ``sr=`` and ``win=``, so an eval-score against a frozen record is separately
+    protected; this guard is what the CNN paths, which read none of those keys, lack.
+    Widening it to ``audio.sample_rate_hz`` and ``audio.window_seconds`` is #72.
+    """
+
+    section = raw.get("audio")
+    if section is None:  # no section, or ``audio:`` with nothing under it: the defaults
+        return
+    if not isinstance(section, Mapping):
+        raise PreprocessingConfigError(
+            f"the audio section must be a mapping of settings, got {type(section).__name__}"
+        )
+    mono = section.get("mono", AudioConfig.mono)
+    if mono is not True:
+        raise PreprocessingConfigError(
+            "audio.mono must be the literal boolean true: every CNN path (training, "
+            "eval-score, serving, UI) averages channels to mono whatever this setting "
+            f"says, and it is part of the frozen preprocessing ({PREPROCESSING_VERSION}). "
+            f"Got {mono!r} ({type(mono).__name__}); note that ${{VAR}} expansion yields "
+            "a string, not a boolean."
+        )
+
+
 @dataclass(frozen=True)
 class AudioConfig:
     """Decoding and windowing settings shared across the project."""
@@ -100,6 +144,12 @@ class PreprocessingConfig:
         Reads the top-level ``audio`` section and the ``preprocessing`` section;
         both are optional and fall back to the documented defaults.
         """
+
+        # Belt and braces: ``config.load_config`` has already refused a bad section for
+        # every path that loads a configuration file, but a mapping built in code
+        # reaches this method directly. Do not remove either call: neither covers the
+        # other's callers (#137).
+        check_audio_section(raw)
 
         audio_raw = dict(raw.get("audio") or {})
         audio = AudioConfig(

@@ -137,3 +137,53 @@ def test_run_record_dependency_versions_read_metadata_without_importing(monkeypa
         "torch": "1.0",
         "torchaudio": "not installed",
     }
+
+
+# --- the shared audio settings, refused as data, not as a traceback (#137) ---
+
+
+def _stereo_config(tmp_path) -> str:
+    from pathlib import Path
+
+    source = (Path("configs/default.yaml")).read_text(encoding="utf-8")
+    path = tmp_path / "stereo.yaml"
+    path.write_text(source.replace("mono: true", "mono: false"), encoding="utf-8")
+    return str(path)
+
+
+def test_a_command_refuses_a_config_that_asks_for_anything_but_mono(tmp_path, capsys) -> None:
+    import json
+
+    from voice_detector.cli import main
+
+    assert main(["smoke", "--config", _stereo_config(tmp_path)]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "refused"
+    assert payload["reason"] == "config_invalid"
+    assert "audio.mono" in payload["detail"]
+
+
+def test_the_refusal_is_not_relabelled_by_a_command_that_catches_value_errors(
+    tmp_path, capsys
+) -> None:
+    # eval-score wraps its own work in ``except ValueError``; PreprocessingConfigError
+    # subclasses ValueError, so the reason would be lost if that handler ever saw it.
+    # It must not: load_config refuses before the command's own try is entered.
+    import json
+
+    from voice_detector.cli import main
+
+    status = main(
+        [
+            "eval-score",
+            "--manifest-dir",
+            str(tmp_path / "manifest"),
+            "--config",
+            _stereo_config(tmp_path),
+            "--freeze-record",
+            str(tmp_path / "record.json"),
+        ]
+    )
+
+    assert status == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "config_invalid"

@@ -118,9 +118,23 @@ def _describe_record(record: dict[str, Any], candidate_id: str) -> dict[str, Any
         "candidate_id": candidate_id,
         "run_label": record.get("run_label"),
         "model_family": "cnn",
+        # The full Mel contract, so a client (the UI) can draw what the model saw
+        # instead of guessing with MelSpec's defaults (#137). ``_mel_spec_from_record``
+        # already requires every one of these keys, so a loadable bundle has them all.
+        # These keys and ``serving.schema.MelInfo`` are one pair: that model forbids
+        # extras, so an eighth key added here would make every bundle refuse to serve.
+        # Change both together, and bump the ``/model`` schema version with them.
         "mel": {
             key: mel.get(key)
-            for key in ("sample_rate_hz", "n_fft", "hop_length", "n_mels", "window_seconds")
+            for key in (
+                "sample_rate_hz",
+                "n_fft",
+                "hop_length",
+                "n_mels",
+                "fmin",
+                "fmax",
+                "window_seconds",
+            )
         },
         "threshold_basis": {k: threshold[k] for k in _THRESHOLD_BASIS_KEYS if k in threshold},
     }

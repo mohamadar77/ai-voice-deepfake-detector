@@ -193,7 +193,9 @@ def create_app(
         scorer_ = service.scorer
         return JSONResponse(
             ReadyResponse(
-                model_id=service.model_info().model_id,
+                # Not ``model_info()``: readiness must not depend on the whole payload,
+                # which re-reads the package versions and the live torch settings (#137).
+                model_id=service.model_id,
                 model_version=scorer_.model_version,
                 preprocessing_version=scorer_.preprocessing_version,
             ).model_dump(mode="json")

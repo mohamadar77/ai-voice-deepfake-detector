@@ -11,7 +11,9 @@ from __future__ import annotations
 import io
 import math
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import soundfile as sf
@@ -22,6 +24,7 @@ from voice_detector.serving.decode import InputRejected, decode_upload, probe_up
 from voice_detector.serving.quality import collect_warnings, reject_if_silent, summarize
 from voice_detector.serving.schema import (
     Decision,
+    MelInfo,
     ModelInfo,
     ScoreResponse,
 )
@@ -39,6 +42,30 @@ def decision_from_label(label: str) -> Decision:
         raise ValueError(f"unmapped scorer label {label!r}") from error
 
 
+class ModelDescriptionError(ValueError):
+    """The bundle loaded and its pins matched, but what it publishes about itself is not
+    usable. Its own type, so ``serving.cli`` can refuse with a reason that sends an
+    operator to the description and not back to the bundle's hashes (#137)."""
+
+
+def _validated_mel(mel: Any) -> MelInfo | None:
+    """The published Mel settings as a validated model, or ``None`` for a family
+    without a Mel front end. Raises :class:`ModelDescriptionError` and nothing else."""
+
+    if mel is None:
+        return None
+    if not isinstance(mel, Mapping) or not all(isinstance(key, str) for key in mel):
+        raise ModelDescriptionError(
+            f"the bundle describes mel as {type(mel).__name__}, not a mapping of settings"
+        )
+    try:
+        return MelInfo(**mel)
+    except (ValueError, TypeError, OverflowError) as error:
+        raise ModelDescriptionError(
+            f"the bundle's published mel settings do not describe a spectrogram: {error}"
+        ) from error
+
+
 @dataclass(frozen=True)
 class ScoreOutcome:
     response: ScoreResponse
@@ -52,11 +79,22 @@ class ScoringService:
             raise ValueError("serving requires a hash-verified model bundle")
         self._scorer = scorer
         self._settings = settings
-        self._model_id = str(scorer.describe().get("candidate_id") or settings.model.candidate_id)
+        described = scorer.describe()
+        self._model_id = str(described.get("candidate_id") or settings.model.candidate_id)
+        # Validated once, here, so a bundle that publishes impossible Mel settings stops
+        # the service from being built at all (``serving.cli`` turns that into a refusal)
+        # rather than making every ``/model`` and ``/ready`` request a 500 (#137).
+        self._mel = _validated_mel(described.get("mel"))
 
     @property
     def scorer(self) -> ServableScorer:
         return self._scorer
+
+    @property
+    def model_id(self) -> str:
+        """The served bundle's identifier; ``/ready`` needs this and nothing heavier."""
+
+        return self._model_id
 
     def score_bytes(self, data: bytes, *, request_id: str) -> ScoreOutcome:
         """Blocking: run in a worker thread. Raises ``InputRejected`` for bad input."""
@@ -162,6 +200,7 @@ class ScoringService:
             notice=s.framing.notice,
             limitations=list(s.framing.limitations),
             evidence_refs=list(s.framing.evidence_refs),
+            mel=self._mel,
         )
 
 

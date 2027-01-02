@@ -6,6 +6,20 @@ see [`docs/README.md`](docs/README.md) for the authoritative record for each top
 
 ## Unreleased
 
+Audio-path drift guards ([#137](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/137)):
+two settings could silently make training, evaluation, serving and the UI treat audio
+differently. `audio.mono` is now refused unless it is `true`, in `load_config`, which every
+path shares, and in `PreprocessingConfig.from_mapping`; the CLI and `serve` report it as a
+`config_invalid` refusal rather than a traceback, before a bundle is loaded or audio is read.
+`load_waveform(source, AudioConfig(mono=False))` is unchanged as a library call. `GET /model`
+becomes `model-info-v2` and publishes the deployed bundle's full log-Mel settings as `mel`
+(`null` for a family with no Mel front end), and the Streamlit page draws its spectrogram with
+those settings instead of `MelSpec`'s defaults, or draws none and says so. A bundle whose
+published Mel settings cannot describe a spectrogram is refused at startup
+(`model_description_invalid`), and `/ready` no longer builds the whole `/model` payload. No
+score, threshold, preprocessing fingerprint, frozen record or `/predict` response changes, and
+the `/ready` body is byte-identical.
+
 Logistic-regression scoring ([#164](https://github.com/mohamadar77/ai-voice-deepfake-detector/issues/164)):
 `eval-score` now averages window margins in float64, as training does. Stored
 predictions and published results are unchanged. New LR scores can differ from

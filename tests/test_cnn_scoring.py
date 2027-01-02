@@ -417,6 +417,20 @@ def test_describe_is_an_allowlisted_summary_without_paths(bundle, tmp_path: Path
     assert info["run_label"] == "unit"
     assert info["threshold_basis"]["value"] == _THRESHOLD
     assert str(tmp_path) not in str(info)
+    # The full Mel contract, fmin and fmax included, so /model can publish what the
+    # model saw (#137) -- and nothing outside that allowlist.
+    assert set(info["mel"]) == {
+        "sample_rate_hz",
+        "n_fft",
+        "hop_length",
+        "n_mels",
+        "fmin",
+        "fmax",
+        "window_seconds",
+    }
+    assert info["mel"]["fmin"] == 20.0
+    assert info["mel"]["fmax"] == 8000.0
+    assert not {"mean", "std", "mel_version"} & set(info["mel"])
 
 
 def test_a_record_with_the_crop_policy_and_codec_keys_loads_and_scores_alike(

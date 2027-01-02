@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any
 
 from voice_detector.config import load_config
+from voice_detector.preprocessing import PreprocessingConfigError
 from voice_detector.serving.loader import LoaderError, build_scorer
 from voice_detector.serving.observability import configure_logging, log_event
-from voice_detector.serving.service import ScoringService
+from voice_detector.serving.service import ModelDescriptionError, ScoringService
 from voice_detector.serving.settings import ServingSettings, load_serving_settings
 
 DEFAULT_CONFIG = Path("configs/default.yaml")
@@ -61,13 +62,26 @@ def run_serve(
         if mismatch is not None:
             return _refuse(mismatch, candidate_id=settings.model.candidate_id)
 
-    project = load_config(config_path)
+    try:
+        project = load_config(config_path)
+    except PreprocessingConfigError as error:
+        # Before the bundle and before any audio: the shared audio settings must be ones
+        # every path honours (#137). A traceback is not a refusal in this service.
+        return _refuse("config_invalid", detail=str(error))
+
     try:
         scorer = build_scorer(settings, project.paths.artifacts_root)
     except LoaderError as error:
         return _refuse(error.reason, detail=error.detail)
 
-    service = ScoringService(scorer, settings)
+    try:
+        service = ScoringService(scorer, settings)
+    except ModelDescriptionError as error:
+        # The bundle loaded and its hash and threshold match; what it publishes about
+        # itself does not validate (an out-of-range Mel setting, say). Its own type, not
+        # ValueError, so the service's other construction guard -- an unverified bundle --
+        # keeps its own behaviour instead of being reported as a description problem.
+        return _refuse("model_description_invalid", detail=str(error))
     try:
         warmup_ms = service.warmup() if settings.runtime.warmup.enabled else []
     except Exception as error:  # noqa: BLE001 - report the class only, never decoder text
